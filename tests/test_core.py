@@ -26,7 +26,8 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(config['mcp']['enabled'])
         self.assertEqual(config['trigger_tasks'], [])
         self.assertEqual(config['onetime_tasks'], [
-            ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask']])
+            ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
+                          ['src.tasks.DailyReadTask', 'DailyReadTask']])
 
     def test_optional_class(self):
         self.assertNotIn('hwnd_class', build_config('test.exe')['windows'])

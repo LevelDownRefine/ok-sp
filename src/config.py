@@ -2,7 +2,7 @@
 import os
 import re
 
-VERSION = 'v0.0.2'
+VERSION = 'v0.0.3'
 
 
 def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
@@ -35,7 +35,8 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
         'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
         'about': '非官方视觉测试版 · 基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
-        'onetime_tasks': [['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask']],
+        'onetime_tasks': [['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
+                          ['src.tasks.DailyReadTask', 'DailyReadTask']],
         'trigger_tasks': [],
     }
 

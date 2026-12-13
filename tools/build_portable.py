@@ -11,12 +11,14 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_URL = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
 PYTHON_HASH = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
-FILES = ('main.py', 'ok-sp.cmd', 'src', 'assets', 'i18n', 'README.md', 'THIRD_PARTY.md',
+FILES = ('main.py', 'ok-sp.cmd', 'src', 'docs', 'assets', 'i18n', 'README.md', 'THIRD_PARTY.md',
          'DEPENDENCIES.md', 'TEST-RESULT.txt', 'requirements.txt', 'pyappify.yml', 'licenses')
 
 
 def files(folder):
     for path in folder.rglob('*'):
+        if (ROOT / 'assets' / 'templates') in path.parents:
+            continue  # 本地裁图仅用于私有测试
         if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
             yield path
 
