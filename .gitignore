@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+configs/
+screenshots/
+logs/
+cache/
+runtime/
+dist/
+build/
+*.log
+.env
+*.zip
+*.okscript
+plugins/
+custom_tasks/

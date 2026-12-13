@@ -1,0 +1,46 @@
+"""通过 Qt 队列把任务结果传给主线程，复用框架截图查看器。"""
+from PySide6.QtCore import QObject, Signal, Slot, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit
+from ok.ui.qt.debug.diagnosis_page import ScreenshotView
+
+
+class Preview(QObject):
+    ready = Signal(object, str)
+
+    def __init__(self, exit_event):
+        super().__init__()
+        self.dialog = None
+        self.ready.connect(self.show_result, Qt.ConnectionType.QueuedConnection)
+
+    def on_show_main_window(self, window):
+        self.window = window
+        self.dialog = None
+
+    @Slot(object, str)
+    def show_result(self, frame, text):
+        if self.dialog is not None:
+            self.dialog.close()
+        dialog = QDialog(self.window)
+        self.dialog = dialog
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(lambda _: setattr(self, 'dialog', None))
+        layout = QVBoxLayout(dialog)
+        if frame is not None:
+            h, w = frame.shape[:2]
+            view = ScreenshotView()
+            fmt = QImage.Format.Format_BGR888 if frame.shape[2] == 3 else QImage.Format.Format_RGB32
+            view.set_image(None, QImage(frame.data, w, h, frame.strides[0], fmt).copy())
+            layout.addWidget(view, 3)
+            dialog.setWindowTitle(f'截图预览 · {w} × {h}')
+            screen = self.window.screen().availableGeometry()
+            dialog.resize(min(960, int(screen.width() * .8)), min(660, int(screen.height() * .8)))
+        else:
+            dialog.setWindowTitle('OCR 识别结果')
+            dialog.resize(560, 360)
+        if text:
+            result = QPlainTextEdit()
+            result.setReadOnly(True)
+            result.setPlainText(text)
+            layout.addWidget(result, 1)
+        dialog.show()

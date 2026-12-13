@@ -1,0 +1,12 @@
+name: "ok-sp"
+uac: false
+profiles:
+  - name: "Windows"
+    git_url: "https://github.com/Xicheng-Z/ok-sp.git"
+    main_script: "main.py"
+    requires_python: "3.12"
+    requirements: "requirements.txt"
+    pip_args: "--only-binary=:all: --require-hashes"
+    admin: false
+    use_pythonw: true
+    show_add_defender: false

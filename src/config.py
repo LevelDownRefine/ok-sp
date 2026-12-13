@@ -1,0 +1,45 @@
+"""纯视觉测试配置，按 ok-script 3.0.26 接口构造。"""
+import os
+import re
+
+VERSION = 'v0.0.2'
+
+
+def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
+    exe = exe.strip()
+    if not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+\.exe', exe, re.I):
+        raise ValueError('请填写任务管理器中的实际进程文件名（含 .exe），不要填写路径。')
+    windows = {
+        'exe': [exe],
+        'start_exe': False,
+        'capture_method': ['WGC', 'BitBlt_RenderFull', 'BitBlt'],
+        'require_bg': False,
+    }
+    if hwnd_class.strip():
+        windows['hwnd_class'] = hwnd_class.strip()
+    if title:
+        windows['title'] = title
+    return {
+        'gui': {'type': 'qt', 'window_size': {'width': 1200, 'height': 800, 'min_width': 900, 'min_height': 560}},
+        'gui_title': 'ok-sp · 白银之城视觉助手',
+        'version': VERSION,
+        'debug': False,
+        'custom_tasks': False,
+        'mcp': {'enabled': False},
+        'config_folder': 'configs',
+        'screenshots_folder': 'screenshots',
+        'windows': windows,
+        'my_app': ['src.preview', 'Preview'],
+        'locale': 'zh_CN',
+        'ocr': {'auto_simplify': True, 'default': {'lib': 'onnxocr', 'params': {'use_openvino': True}}},
+        'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
+        'about': '非官方视觉测试版 · 基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
+        'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
+        'onetime_tasks': [['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask']],
+        'trigger_tasks': [],
+    }
+
+
+def config_from_env() -> dict:
+    return build_config(os.getenv('OK_SP_GAME_EXE', ''), os.getenv('OK_SP_WINDOW_CLASS', ''),
+                        os.getenv('OK_SP_WINDOW_TITLE', ''))

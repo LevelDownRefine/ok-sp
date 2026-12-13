@@ -1,0 +1,19 @@
+# 版权与第三方声明
+
+ok-sp 在原 v0.0.1 工程上继续开发。自有代码版权归各权利人所有。仓库公开可见，未另行指定项目整体的开源许可证。第三方权利及适用许可保持不变。游戏名称、商标和作品权利归相应权利人。本项目未打包游戏素材、客户端或其他辅助项目的业务代码。
+
+## 框架与参考
+
+- [ok-script](https://github.com/ok-oldking/ok-script) 3.0.26，Copyright (c) 2026 ok-oldking。适用 [ok-script 许可证原文](licenses/ok-script.txt)，包含 [Apache 2.0](licenses/Apache-2.0.txt)、Commons Clause 及附加条款。保留可见署名和上游链接，遵守有关出售框架、竞争性产品、合法授权及 Qt 组件的限制。本应用只在自身运行时适配窗口信息查询，不修改上游安装文件。
+- [ok-script-app](https://github.com/ok-oldking/ok-script-app) 用于核对入口、依赖和打包配置。[ok-ap](https://github.com/ok-oldking/ok-ap) 仅用作布局参考。未复制这两个项目的源码、图标或识别素材。
+- [PyAppify Python 包](https://github.com/ok-oldking/pyappify-python) 1.0.28 的构建元数据标为 MIT，wheel 未附独立许可文件。随附 [MIT 条文](licenses/PyAppify-MIT.txt) 与出处。独立启动器不包含在内。
+
+## 本地测试环境
+
+[依赖清单](DEPENDENCIES.md)列出构建使用的 Python 包。上游 wheel 自带的 LICENSE、NOTICE、COPYING、元数据及随附组件声明保留在便携环境的 `runtime/Lib/site-packages/`，常见位置为各包的 `*.dist-info/licenses/`。pywin32 另见 win32 和 win32com 下的许可文件。Python 3.12.10 x64 使用[官方嵌入发行包](https://www.python.org/downloads/release/python-31210/)，见 `runtime/LICENSE.txt`。
+
+- Qt、PySide6 和 Shiboken6 的著作权归 The Qt Company Ltd. 及相关贡献者。Qt 运行库按可替换的动态库使用。ok-pyside-minimal 6.12.0.post2 为第三方精简发行版，见 [Qt NOTICE](licenses/Qt-NOTICE.txt)、[LGPLv3](licenses/LGPL-3.0.txt)、[GPLv3](licenses/GPL-3.0.txt) 和该 wheel 的 upstream.json。允许依照适用许可替换库和为调试修改进行逆向工程。[Qt 6.12.0 源码](https://download.qt.io/official_releases/qt/6.12/6.12.0/)，[PySide6 源码](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/)，[构建说明](https://doc.qt.io/qtforpython-6/building_from_source/index.html)。未另外引入 PyQt-Fluent-Widgets。
+- [pynput](https://pypi.org/project/pynput/1.8.2/) 为上游依赖，见其 LGPL 许可和[源代码](https://github.com/moses-palmer/pynput)。项目任务不调用输入接口。
+- OpenCV 精简包、OpenVINO、ONNX OCR、OpenCC 等依赖包含各自许可或第三方声明。OCR 模型来自 onnxocr-ppocrv6 发行文件，未另行导入游戏素材。
+
+当前公开仓库只提供本项目源码、配置、许可文本和构建步骤。便携环境供本机测试。公开分发二进制前需逐项核对所选二进制与模型的权利、NOTICE、对应源码和提供方式，尤其是 [Qt 的 LGPL 要求](https://www.qt.io/licensing/open-source-lgpl-obligations)。本文不代替各许可证原文。

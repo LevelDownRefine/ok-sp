@@ -1,0 +1,46 @@
+import os
+from pathlib import Path
+
+from src.config import config_from_env
+
+
+def create_app(config):
+    if not Path('.git').exists() and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION'):
+        os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
+    from src.windows import configure
+    from ok import OK
+    from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
+    from ok.ui.qt.common.config import cfg, Language
+
+    configure(config)
+    if not Path(cfg.path).exists():
+        cfg.set_language(Language.CHINESE_SIMPLIFIED)
+    first = not Path(config['config_folder'], basic_options.name + '.json').exists()
+    app = OK(config)
+    if first:
+        options = app.global_config.get_config(basic_options)
+        options['Start/Stop'] = 'None'
+        options['Auto Resize Game Window'] = False
+        options[CREATE_DESKTOP_SHORTCUT] = False
+        options[CREATE_START_MENU_SHORTCUT] = False
+    return app
+
+
+def main():
+    os.chdir(Path(__file__).resolve().parent)
+    from src.windows import choose
+    config = config_from_env() if os.getenv('OK_SP_GAME_EXE', '').strip() else choose()
+    if config:
+        create_app(config).start()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        import ctypes
+        import traceback
+        Path('logs').mkdir(exist_ok=True)
+        Path('logs/startup.log').write_text(traceback.format_exc(), encoding='utf-8')
+        ctypes.windll.user32.MessageBoxW(0, f'{exc}\n详情见 logs/startup.log', 'ok-sp 启动失败', 16)
+        raise

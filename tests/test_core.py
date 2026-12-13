@@ -1,0 +1,65 @@
+import ast
+import json
+import os
+from pathlib import Path
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from src.config import build_config, config_from_env
+from src.vision import recognized_text
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class CoreTests(unittest.TestCase):
+    def test_target_required(self):
+        for invalid in ('', 'game', '.exe', 'C:\\game.exe', 'foo/game.exe', '*.exe', 'a?.exe', 'a"b.exe'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                build_config(invalid)
+
+    def test_read_only_registration(self):
+        config = build_config(' test.EXE ')
+        self.assertEqual(config['windows']['exe'], ['test.EXE'])
+        self.assertFalse(config['windows']['start_exe'])
+        self.assertFalse(config['custom_tasks'])
+        self.assertFalse(config['mcp']['enabled'])
+        self.assertEqual(config['trigger_tasks'], [])
+        self.assertEqual(config['onetime_tasks'], [
+            ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask']])
+
+    def test_optional_class(self):
+        self.assertNotIn('hwnd_class', build_config('test.exe')['windows'])
+        self.assertEqual(build_config('test.exe', ' Example ')['windows']['hwnd_class'], 'Example')
+
+    def test_environment(self):
+        with patch.dict(os.environ, {'OK_SP_GAME_EXE': 'test.exe', 'OK_SP_WINDOW_TITLE': '测试 1',
+                                      'OK_SP_WINDOW_CLASS': 'Example'}):
+            cfg = config_from_env()
+        self.assertEqual(cfg['windows']['title'], '测试 1')
+        self.assertEqual(cfg['windows']['hwnd_class'], 'Example')
+        self.assertEqual(cfg['windows']['capture_method'][0], 'WGC')
+        self.assertTrue(cfg['ocr']['default']['params']['use_openvino'])
+
+    def test_no_game_templates(self):
+        path = build_config('test.exe')['template_matching']['coco_feature_json']
+        self.assertFalse(json.loads((ROOT / path).read_text())['annotations'])
+
+    def test_no_input_calls_in_tasks(self):
+        for file in (ROOT / 'src/tasks').glob('*.py'):
+            tree = ast.parse(file.read_text(encoding='utf-8'))
+            calls = {n.func.attr for n in ast.walk(tree)
+                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+            self.assertFalse(calls & {'click', 'send_key', 'swipe', 'move', 'input_text', 'scroll'})
+
+    def test_empty_ocr(self):
+        self.assertEqual(recognized_text(None), [])
+        self.assertEqual(recognized_text([]), [])
+
+    def test_ocr_text(self):
+        boxes = [SimpleNamespace(name=' 任务 '), SimpleNamespace(name=''), object(), SimpleNamespace(name='12')]
+        self.assertEqual(recognized_text(boxes), ['任务', '12'])
+
+
+if __name__ == '__main__':
+    unittest.main()
