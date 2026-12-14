@@ -1,12 +1,14 @@
 """通过 Qt 队列把任务结果传给主线程，复用框架截图查看器。"""
 from PySide6.QtCore import QObject, Signal, Slot, Qt
 from PySide6.QtGui import QImage
+from src.daily import Observation
+from src.overview import Overview
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit
 from ok.ui.qt.debug.diagnosis_page import ScreenshotView
 
 
 class Preview(QObject):
-    ready = Signal(object, str)
+    ready = Signal(object, object)
 
     def __init__(self, exit_event):
         super().__init__()
@@ -17,7 +19,7 @@ class Preview(QObject):
         self.window = window
         self.dialog = None
 
-    @Slot(object, str)
+    @Slot(object, object)
     def show_result(self, frame, text):
         if self.dialog is not None:
             self.dialog.close()
@@ -38,7 +40,12 @@ class Preview(QObject):
         else:
             dialog.setWindowTitle('OCR 识别结果')
             dialog.resize(560, 360)
-        if text:
+        if isinstance(text, Observation):
+            dialog.setWindowTitle('日常总览 · 当前截图')
+            result = Overview()
+            result.show_observation(text)
+            layout.addWidget(result, 3)
+        elif text:
             result = QPlainTextEdit()
             result.setReadOnly(True)
             result.setPlainText(text)

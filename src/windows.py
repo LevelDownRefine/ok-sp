@@ -53,6 +53,14 @@ def choose():
     layout.addLayout(row)
     row.addWidget(credit)
     row.addStretch()
+    offline = QPushButton('离线截图…')
+    def show_offline():
+        from src.offline import OfflineDialog
+        viewer = OfflineDialog(dialog)
+        viewer.exec()
+        viewer.deleteLater()
+    offline.clicked.connect(show_offline)
+    row.addWidget(offline)
     refresh = QPushButton('刷新')
     start = QPushButton('进入助手')
     start.setDefault(True)

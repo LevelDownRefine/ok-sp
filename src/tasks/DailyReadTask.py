@@ -1,6 +1,6 @@
 from ok import BaseTask, og
 from ok.ui.qt.kit import icon
-from src.daily import TITLES, observe
+from src.read_daily import analyze
 
 
 class DailyReadTask(BaseTask):
@@ -17,17 +17,9 @@ class DailyReadTask(BaseTask):
         if frame is None or not frame.size:
             self.log_error('没有收到画面，请检查绑定和窗口状态。')
             return
-        # OK 按画面尺寸加载本地裁图。模板与 OCR 共用一帧，避免翻页时混用证据。
-        hits = set()
-        features = self.executor.feature_set
-        if features and features.check_size(frame):
-            for key, page in TITLES.items():
-                if self.feature_exists(key):
-                    box = self.find_one(key, frame=frame, threshold=.92)
-                    if box and box.x < frame.shape[1] * .24 and box.y < frame.shape[0] * .14:
-                        hits.add(page)
-        boxes = self.ocr(frame=frame, threshold=self.config['最低置信度（%）'] / 100)
-        result = observe(boxes, frame.shape[1], frame.shape[0], hits)
+        threshold = self.config['最低置信度（%）'] / 100
+        result, _, _ = analyze(frame, self.executor.feature_set,
+                               lambda image: self.ocr(frame=image, threshold=threshold))
         self.info_set('识别页面', result.page)
         self.info_set('识别依据', result.source or '不足')
-        og.my_app.ready.emit(frame.copy() if self.config['同时预览截图'] else None, result.report())
+        og.my_app.ready.emit(frame.copy() if self.config['同时预览截图'] else None, result)

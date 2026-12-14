@@ -1,0 +1,35 @@
+"""在线窗口和离线检查共用的只读 Qt 总览。"""
+from html import escape
+
+from PySide6.QtWidgets import QTextEdit
+
+from src.daily import DONE, READY, STATES, TODO, UNKNOWN
+
+
+class Overview(QTextEdit):
+    def __init__(self):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setStyleSheet('QTextEdit {background:#ffffff;color:#203041;border:1px solid #d9e0e6;padding:5px;}')
+
+    def show_observation(self, result):
+        if result.page == UNKNOWN:
+            self.setPlainText(result.report())
+            return
+        colors = {READY: '#a14e00', TODO: '#1758a0', DONE: '#147052', UNKNOWN: '#576673'}
+        summary = '&nbsp; &nbsp; '.join(
+            f'<b style="color:{colors[s]}">{s} {sum(row.state == s for row in result.items)}</b>'
+            for s in STATES)
+        lines = [f'<b>{escape(result.page)}</b> · {escape(result.source)} &nbsp; &nbsp; {summary}']
+        if result.note:
+            lines.append('<br>' + escape(result.note))
+        lines.append('<table cellspacing="0" cellpadding="3" width="100%">'
+                     '<tr bgcolor="#e7eef6"><td width="14%">状态</td><td width="40%">当前画面</td>'
+                     '<td width="23%">进度或数值</td><td>识别依据</td></tr>')
+        for i, row in enumerate(result.items):
+            bg = '#f4f7fa' if i % 2 else '#ffffff'
+            lines.append(f'<tr bgcolor="{bg}"><td><b style="color:{colors[row.state]}">{row.state}</b></td>'
+                         f'<td>{escape(row.name)}</td><td>{escape(row.value)}</td>'
+                         f'<td>{escape(row.evidence)}</td></tr>')
+        lines.append('</table><small>仅统计本帧列出的项目。已领取只表示界面标记。</small>')
+        self.setHtml(''.join(lines))
