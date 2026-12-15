@@ -2,7 +2,7 @@
 import os
 import re
 
-VERSION = 'v0.0.5'
+VERSION = 'v0.0.6'
 
 
 def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
@@ -37,7 +37,8 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
         'onetime_tasks': [['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
-                          ['src.tasks.DailyRoundTask', 'DailyRoundTask']],
+                          ['src.tasks.DailyRoundTask', 'DailyRoundTask'],
+                          ['src.tasks.EstateTask', 'EstateTask']],
         'trigger_tasks': [],
     }
 
