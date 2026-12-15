@@ -5,7 +5,6 @@ from unicodedata import normalize
 
 ROAM, TRAIN, ESTATE = '城中漫游', '历练', '城市地产'
 TITLES = {'sp_roam': ROAM, 'sp_training': TRAIN, 'sp_estate': ESTATE}
-CATEGORIES = {'日常筹备', '潜质探索', '行装整顿', '手法积累', '重案回顾'}
 UNKNOWN, TODO, READY, DONE = '未知', '未完成', '待领取', '已领取'
 STATES = (READY, TODO, DONE, UNKNOWN)
 RATIO = re.compile(r'(\d{1,4})/(\d{1,4})')
@@ -181,44 +180,6 @@ def _tiers(words, marks, current=False):
     return tuple(result), '未读到 ' + '、'.join(missing) + ' 档' if missing else ''
 
 
-def _training(words):
-    menu = {w.text for w in words if w.x < .25 and .14 < w.y < .94} & CATEGORIES
-    if len(menu) < 2:
-        return ()
-    # 只看已确认历练页右上角，排除任务进度及本日剩余奖励次数。
-    meters = [_ratio(w.text.removeprefix('精力').lstrip(':').rstrip('+')) for w in words
-              if w.x > .74 and w.y < .14]
-    meters = [v for v in meters if v and v[1] == 240]
-    header = [w for w in words if .2 < w.x < .8 and .08 < w.y < .23]
-    prefix = '本日剩余收取奖励次数'
-    values = []
-    for w in header:
-        if w.text.startswith(prefix):
-            digits = w.text[len(prefix):].lstrip(':')
-            if digits:
-                values.append(_ratio(digits))
-            else:
-                values.extend(_ratio(p.text) for p in header if w.x < p.x < w.x + .22
-                              and abs(p.y - w.y) < .025 and RATIO.fullmatch(p.text))
-    rows = [w for w in words if .25 < w.x < .65 and w.text in {'实战锻炼', '动机分析', '资金筹集'}]
-    if len(meters) == 1:
-        current, limit = meters[0]
-        yield Item('精力', f'{current}/{limit}', '达到上限' if current == limit else '当前读数', group='资源')
-    if '日常筹备' in menu and len({w.text for w in rows}) >= 2 and not values:
-        for r in sorted(rows, key=lambda w: w.y):
-            right = [w for w in words if w.x > .75 and abs(w.y - r.y) < .055]
-            amounts = [w.text for w in right if re.fullmatch(r'\d{1,3}', w.text)]
-            shown = f'显示消耗 {amounts[0]}' if len(amounts) == 1 else '消耗未知'
-            yield Item('日常筹备 · ' + r.text, shown,
-                       '前往' if any(w.text == '前往' for w in right) else '按钮未知', group='历练')
-        return
-    if len(values) == 1 and values[0]:
-        n, total = values[0]
-        yield Item('本日剩余收取奖励次数', f'{n}/{total}', '仅为剩余次数', group='历练')
-    else:
-        yield Item('历练', '次数未知', '未确认子页', group='历练')
-
-
 def _income(words, marks):
     """收益面板与右上方里程碑提示分开。倒计时优先于任何可领取字样。"""
     region = sorted((w for w in words if w.x < .30 and .10 < w.y < .255), key=lambda w: w.x)
@@ -258,7 +219,8 @@ def observe(boxes, width, height, matches=(), marks=()):
     candidates = anchors | (titles & {*TITLES.values(), '城中记事'})
     from src.rewards import inspect_extra
     widescreen = abs(width / height - 16 / 9) < .045
-    extra = inspect_extra(words, marks, allow_signin=widescreen, mail_layout=widescreen)
+    extra = inspect_extra(words, marks, allow_signin=widescreen, mail_layout=widescreen,
+                          allow_settle=widescreen)
     if not candidates:
         return extra
     if len(candidates) != 1 or extra.page != UNKNOWN:
@@ -281,8 +243,9 @@ def observe(boxes, width, height, matches=(), marks=()):
         tiers, note = _tiers(words, marks)
         if cards or tiers:
             return Observation(page, cards + tiers, source, note or '旧版卡片布局')
-    if page == TRAIN:
-        rows = tuple(_training(words))
+    if page == TRAIN and widescreen:
+        from src.training import training_items
+        rows = training_items(words)
         if rows:
             return Observation(page, rows, source, '精力读数与剩余领奖次数单独显示，不推断实际消耗。')
     if page == ESTATE and any(w.text == '里程碑' or '当前可领取' in w.text or '后可领取收益' in w.text

@@ -56,6 +56,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],
                           ['src.tasks.SignInTask', 'SignInTask'],
                           ['src.tasks.MailReadTask', 'MailReadTask'],
+                          ['src.tasks.TrainingReadTask', 'TrainingReadTask'],
                           ['src.tasks.EstateTask', 'EstateTask']],
         'trigger_tasks': [],
     }
