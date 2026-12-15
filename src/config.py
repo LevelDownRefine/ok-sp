@@ -2,7 +2,7 @@
 import os
 import re
 
-VERSION = 'v0.0.6'
+VERSION = 'v0.0.7'
 
 
 def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:

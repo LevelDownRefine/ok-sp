@@ -68,6 +68,20 @@ def choose():
     row.addWidget(start)
     result = None
 
+    def local_test():
+        nonlocal result
+        from src.estate_local import launch
+        try:
+            result = launch()
+        except (ValueError, OSError) as exc:
+            status.setText(str(exc))
+            return
+        dialog.accept()
+
+    estate = QPushButton('自动地产 · 独立窗口')
+    estate.clicked.connect(local_test)
+    row.insertWidget(0, estate)
+
     def reload_windows():
         targets.clear()
         for hwnd, title, exe, _ in win32_window.find_all_visible_windows():

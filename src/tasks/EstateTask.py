@@ -7,6 +7,12 @@ from src.estate import EstateSession, GUIDE, UNKNOWN, ESTATE, pair
 from src.estate_reader import inspect
 
 
+def read_estate(task, frame, threshold):
+    return inspect(frame, task.executor.feature_set,
+                   lambda img: task.ocr(frame=img, threshold=threshold),
+                   lambda line: task.executor.ocr_lib('default').ocr(line, det=False)[0])
+
+
 class EstateTask(BaseTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -27,9 +33,7 @@ class EstateTask(BaseTask):
             if frame is None or not frame.size:
                 self.log_error('截图中断，结束地产观察。')
                 return
-            view, _, _ = inspect(frame, self.executor.feature_set,
-                                 lambda img: self.ocr(frame=img, threshold=threshold),
-                                 lambda line: self.executor.ocr_lib('default').ocr(line, det=False)[0])
+            view, _, _ = read_estate(self, frame, threshold)
             result = session.feed(view, monotonic())
             self.info_set('当前页面', result.page)
             self.info_set('剩余秒数', max(0, round(until - monotonic())))

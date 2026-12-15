@@ -56,6 +56,14 @@ class EstateRunTests(unittest.TestCase):
             self.assertEqual(self.keys[3:-3], [key])
             self.assertIn('结果不明', self.runflow.report())
 
+    def test_milestone_during_cooldown(self):
+        first = replace(self.start, available=False, cooldown=150, amount=(0, 0))
+        after = replace(self.mid, available=False, cooldown=149, amount=(0, 0))
+        self.show(first, after)
+        self.back()
+        self.assertEqual(self.keys[3:-3], [BONUS])
+        self.assertIn('直接跳过', self.runflow.report())
+
     def test_no_blind_input(self):
         self.show(replace(self.start, balance=EMPTY))
         self.back()

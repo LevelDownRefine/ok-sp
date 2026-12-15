@@ -49,6 +49,8 @@ class Preview(QObject):
             result.show_observation(text)
             layout.addWidget(result, 3)
         elif text:
+            if frame is None and text.startswith('城市地产 · 独立窗口'):
+                dialog.setWindowTitle('自动地产 · 独立窗口验收')
             result = QPlainTextEdit()
             result.setReadOnly(True)
             result.setPlainText(text)

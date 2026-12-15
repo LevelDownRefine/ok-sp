@@ -73,7 +73,7 @@ class EstateRun:
         elif self.pending == INCOME:
             if not self.session.verified or delta(self.before, view) != self.before.amount:
                 return
-            self.notes.append(self.session.receipt + '冷却 ' + clock(view.cooldown))
+            self.notes.append(self.session.receipt.rstrip('。') + ' ' + clock(view.cooldown))
             self.pending = None
             return self._leave(now)
         elif view.milestone_ready is False:
@@ -81,10 +81,12 @@ class EstateRun:
         elif view.milestone_ready is None:
             self.notes.append('里程碑证据不足，跳过。')
 
-        if view.cooldown is not None:
+        # 冷却只属于普通收益。已确认可领的里程碑单独核账。
+        if view.cooldown is not None and not view.milestone_ready:
             self.notes.append('普通收益冷却 ' + clock(view.cooldown) + '，直接跳过。')
             return self._leave(now)
-        if not view.ready or None in view.balance or view.stage is None:
+        if ((view.cooldown is None and not view.ready) or None in view.balance + view.amount + view.rate
+                or view.stage is None):
             self.notes.append('收益或基线不完整，未提交。')
             return self._leave(now)
         self.before = view
