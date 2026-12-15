@@ -45,6 +45,7 @@ class CoreTests(unittest.TestCase):
                           ['src.tasks.SignInTask', 'SignInTask'],
                           ['src.tasks.MailReadTask', 'MailReadTask'],
                           ['src.tasks.TrainingReadTask', 'TrainingReadTask'],
+                          ['src.tasks.DailyInspectionTask', 'DailyInspectionTask'],
                           ['src.tasks.EstateTask', 'EstateTask']])
 
     def test_optional_class(self):

@@ -1,4 +1,5 @@
 from ok import BaseTask, og
+from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily import Observation
@@ -18,21 +19,28 @@ class MailReadTask(BaseTask):
 
     def run(self):
         seen = []
-        threshold = self.config['最低置信度（%）'] / 100
-        for i in range(2):
-            if i:
-                self.sleep(.35)
-            frame = self.next_frame()
-            if frame is None or not frame.size or any(frame is prior[0] for prior in seen):
-                break
-            height, width = frame.shape[:2]
-            if height <= 0 or abs(width / height - 16 / 9) >= .045:
-                break
-            result, _, _ = analyze(frame, self.executor.feature_set,
-                                   lambda image: read_mail_crops(
-                                       image, lambda crop: self.ocr(frame=crop, threshold=threshold,
-                                                                    log=False, screenshot=False)))
-            seen.append((frame, result))
+        try:
+            threshold = self.config['最低置信度（%）'] / 100
+            for i in range(2):
+                if i:
+                    self.sleep(.35)
+                frame = self.next_frame()
+                if frame is None or not frame.size or any(frame is prior[0] for prior in seen):
+                    break
+                height, width = frame.shape[:2]
+                if height <= 0 or abs(width / height - 16 / 9) >= .045:
+                    break
+                result, _, _ = analyze(frame, self.executor.feature_set,
+                                       lambda image: read_mail_crops(
+                                           image, lambda crop: self.ocr(frame=crop, threshold=threshold,
+                                                                        log=False, screenshot=False)))
+                seen.append((frame, result))
+        except (TaskDisabledException, FinishedException):
+            raise
+        except Exception as error:
+            # Uncaught task errors and OK log_error both capture the full frame.
+            self.log_warning(f'邮件检查未完成：{type(error).__name__}。', screenshot=False)
+            seen.clear()
         agreement = (confirm_mail(seen[0][1], seen[1][1]) if len(seen) == 2
                      else Observation(note='未取得两次独立截图，邮件状态未确认。'))
         self.info_set('识别页面', agreement.page)

@@ -99,6 +99,7 @@ class MailTest(unittest.TestCase):
                 self.executor = SimpleNamespace(feature_set=None)
                 self.sleep = Mock()
                 self.info_set = Mock()
+                self.log_warning = Mock()
                 self.ocr = Mock(return_value=[])
 
         ok = ModuleType('ok')
@@ -106,6 +107,9 @@ class MailTest(unittest.TestCase):
         ok.og = SimpleNamespace(my_app=SimpleNamespace(ready=SimpleNamespace(emit=returned)))
         kit = ModuleType('ok.ui.qt.kit')
         kit.icon = lambda name: name
+        errors = ModuleType('ok.task.exceptions')
+        errors.TaskDisabledException = type('TaskDisabledException', (Exception,), {})
+        errors.FinishedException = type('FinishedException', (Exception,), {})
         reader = ModuleType('src.read_daily')
         def analyze(frame, _, read):
             self.assertEqual(int(frame[165, 160, 0]), 255)  # Templates see the original frame.
@@ -113,7 +117,8 @@ class MailTest(unittest.TestCase):
             return observed, None, None
 
         reader.analyze = Mock(side_effect=analyze)
-        with patch.dict(sys.modules, {'ok': ok, 'ok.ui.qt.kit': kit, 'src.read_daily': reader}):
+        with patch.dict(sys.modules, {'ok': ok, 'ok.ui.qt.kit': kit, 'src.read_daily': reader,
+                                     'ok.task.exceptions': errors}):
             spec = importlib.util.spec_from_file_location('mail_read_task_test',
                                                          Path(src.__file__).parent/'tasks'/'MailReadTask.py')
             module = importlib.util.module_from_spec(spec)
@@ -145,3 +150,14 @@ class MailTest(unittest.TestCase):
             task.next_frame = Mock(return_value=a)
             task.run()
             self.assertEqual(returned.call_args.args[1].page, UNKNOWN)
+            task.next_frame = Mock(side_effect=[a, b])
+            reader.analyze.side_effect = RuntimeError('private mail must not escape into logs')
+            task.run()
+            self.assertEqual(returned.call_args.args[1].page, UNKNOWN)
+            self.assertEqual(task.log_warning.call_args.kwargs, {'screenshot': False})
+            self.assertNotIn('private mail', task.log_warning.call_args.args[0])
+            for stopped in (errors.TaskDisabledException, errors.FinishedException):
+                task.next_frame = Mock(return_value=a)
+                reader.analyze.side_effect = stopped
+                with self.assertRaises(stopped):
+                    task.run()
