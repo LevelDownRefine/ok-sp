@@ -81,7 +81,8 @@ class DailyTests(unittest.TestCase):
         for tokens in [[(LIMIT + '1/1', .36, .15)], [(LIMIT, .31, .15), ('1/1', .44, .15)]]:
             page = check(*LESSONS, *tokens, ('240/240', .82, .045), *card())
             self.assertEqual(page.page, TRAIN)
-            self.assertEqual(page.items[0].value, '1/1')
+            self.assertEqual([(r.name, r.value) for r in page.items],
+                             [('精力', '240/240'), ('本日剩余收取奖励次数', '1/1')])
             self.assertNotIn('[待领取]', page.report())
 
     def test_remaining_requires_context(self):

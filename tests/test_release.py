@@ -36,3 +36,21 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(check(*words, ('领取', .82, .49), marks=icons).items[1].state, UNKNOWN)
         self.assertEqual(check(*words).items[1].state, UNKNOWN)
         self.assertEqual(check(*words, ('已获得', .5, .2)).page, UNKNOWN)
+
+    def test_sign_and_mail_are_scoped(self):
+        for title, anchor in [('十四日推演', 'sp_sign_today'), ('开幕签到', 'sp_sign_today'),
+                              ('邮件', 'sp_mail_asset')]:
+            tokens = [(title, .08, .08), ('第1天', .25, .42), ('第2天', .5, .42), ('一键领取', .85, .9)]
+            self.assertEqual(check(*tokens).items[0].state, UNKNOWN)
+            marks = [Word(anchor, .25, .44), Word('sp_reward_ready', .25, .53),
+                     Word('sp_reward_done', .5, .53)]
+            self.assertEqual(check(*tokens, marks=marks).items[0].state, READY)
+            marks.append(Word('sp_reward_done', .26, .5))
+            self.assertEqual(check(*tokens, marks=marks).items[0].state, UNKNOWN)
+        self.assertEqual(check(('登录游戏', .2, .3), ('领取', .3, .4)).page, UNKNOWN)
+
+    def test_result_needs_both_templates(self):
+        marks = [Word('sp_result', .5, .1), Word('sp_result_reward', .5, .7)]
+        self.assertEqual(check(marks=marks[:1]).page, UNKNOWN)
+        self.assertEqual(check(marks=marks).page, '历练结算')
+        self.assertEqual(check(marks=marks).items[0].state, UNKNOWN)

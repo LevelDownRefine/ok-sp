@@ -185,6 +185,10 @@ def _training(words):
     menu = {w.text for w in words if w.x < .25 and .14 < w.y < .94} & CATEGORIES
     if len(menu) < 2:
         return ()
+    # 只看已确认历练页右上角，排除任务进度及本日剩余奖励次数。
+    meters = [_ratio(w.text.removeprefix('精力').lstrip(':').rstrip('+')) for w in words
+              if w.x > .74 and w.y < .14]
+    meters = [v for v in meters if v and v[1] == 240]
     header = [w for w in words if .2 < w.x < .8 and .08 < w.y < .23]
     prefix = '本日剩余收取奖励次数'
     values = []
@@ -197,6 +201,9 @@ def _training(words):
                 values.extend(_ratio(p.text) for p in header if w.x < p.x < w.x + .22
                               and abs(p.y - w.y) < .025 and RATIO.fullmatch(p.text))
     rows = [w for w in words if .25 < w.x < .65 and w.text in {'实战锻炼', '动机分析', '资金筹集'}]
+    if len(meters) == 1:
+        current, limit = meters[0]
+        yield Item('精力', f'{current}/{limit}', '达到上限' if current == limit else '当前读数', group='资源')
     if '日常筹备' in menu and len({w.text for w in rows}) >= 2 and not values:
         for r in sorted(rows, key=lambda w: w.y):
             right = [w for w in words if w.x > .75 and abs(w.y - r.y) < .055]
@@ -247,7 +254,11 @@ def observe(boxes, width, height, matches=(), marks=()):
     titles = {w.text.removeprefix('待办事项') for w in words if w.x < .24 and w.y < .14}
     anchors = set(matches)
     candidates = anchors | (titles & {*TITLES.values(), '城中记事'})
-    if len(candidates) != 1:
+    from src.rewards import inspect_extra
+    extra = inspect_extra(words, marks)
+    if not candidates:
+        return extra
+    if len(candidates) != 1 or extra.page != UNKNOWN:
         return Observation()
     page = candidates.pop()
     if page == TRAIN:
@@ -270,7 +281,7 @@ def observe(boxes, width, height, matches=(), marks=()):
     if page == TRAIN:
         rows = tuple(_training(words))
         if rows:
-            return Observation(page, rows, source)
+            return Observation(page, rows, source, '精力读数与剩余领奖次数单独显示，不推断实际消耗。')
     if page == ESTATE and any(w.text == '里程碑' or '当前可领取' in w.text or '后可领取收益' in w.text
                               for w in words if w.x < .30 or w.text == '里程碑'):
         return Observation(page, (_income(words, marks),), source)
