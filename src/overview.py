@@ -18,6 +18,8 @@ class Overview(QTextEdit):
             self.setPlainText(result.report())
             return
         colors = {READY: '#a14e00', TODO: '#1758a0', DONE: '#147052', UNKNOWN: '#576673'}
+        if result.source == '地产专查':
+            colors.update({'读数': '#1758a0', '预览': '#576673'})
         summary = '&nbsp; &nbsp; '.join(
             f'<b style="color:{colors[s]}">{s} {sum(row.state == s for row in result.items)}</b>'
             for s in STATES)
@@ -33,5 +35,8 @@ class Overview(QTextEdit):
                          f'<td>{escape(row.name)}</td><td>{escape(row.value)}</td>'
                          f'<td>{escape(row.evidence)}</td></tr>')
         scope = '仅汇总本轮各页最后稳定画面。' if result.page == ROUND else '仅统计本帧列出的项目。'
-        lines.append('</table><small>' + scope + '已领取只表示界面标记。</small>')
+        footer = scope + '已领取只表示界面标记。'
+        if result.source == '地产专查':
+            footer = '左右两栏用 / 分隔，? 表示缺少读数。已领取仅表示画面核验通过。'
+        lines.append('</table><small>' + footer + '</small>')
         self.setHtml(''.join(lines))

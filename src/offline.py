@@ -73,7 +73,8 @@ class Reader(QThread):
                 if self.frame is None:
                     self.error = '地产专查需要完整 16:9 客户区或本次 1924×1134 录屏帧。'
                     return
-                view, boxes, logs = inspect(self.frame, offline_features(), self.read)
+                view, boxes, logs = inspect(self.frame, offline_features(), self.read,
+                                            lambda line: self.engine.ocr(line, det=False)[0])
                 self.result = view.report(), boxes, logs
             else:
                 self.result = analyze(self.frame, offline_features(), self.read)

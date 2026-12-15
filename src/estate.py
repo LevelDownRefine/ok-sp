@@ -42,10 +42,10 @@ class View:
         state = DONE if verified else TODO if cd is not None else READY if self.ready else UNKNOWN
         evidence = '冷却 ' + clock(cd) if cd is not None else '当前可领取' if self.ready else '待复核'
         rows = (Item('普通收益', pair(self.amount), evidence, state),
-                Item('每分钟收益', pair(self.rate), '左右两栏分别计量'),
-                Item('右上余额', pair(self.balance), '按画面左右顺序'),
-                Item('里程碑奖励', pair(self.milestone) if self.milestone != EMPTY else '未读到双项预览',
-                     '独立奖励，不计入普通收益'),
+                Item('每分钟收益', pair(self.rate), '左右两栏分别计量', UNKNOWN if None in self.rate else '读数'),
+                Item('右上余额', pair(self.balance), '按画面左右顺序', UNKNOWN if None in self.balance else '读数'),
+                Item('里程碑奖励', pair(self.milestone) if self.milestone != EMPTY else '未读到预览',
+                     '仅列两种余额对应项', UNKNOWN if self.milestone == EMPTY else '预览'),
                 Item('计划阶段', str(self.stage) if self.stage is not None else '未知',
                      '有红点，领奖状态未知' if self.red else '领奖状态未知'))
         return Observation(self.page, rows, '地产专查', note or '单帧读数，未核验领取结果。')
@@ -69,7 +69,7 @@ class EstateSession:
     def feed(self, view, now):
         prev = self.last
         if view.page in GUIDE or (not self.verified and self.since is not None and now - self.since > 12):
-            self.before = None
+            self.before = self.since = None
             self.milestone = ''
             self.receipt = ''
             self.verified = False
@@ -112,4 +112,7 @@ class EstateSession:
         if self.verified and (cd is None or view.amount != (0, 0) or not old or delta(old, view) != old.amount):
             self.verified = False
             self.receipt = '读数已变，请重新复核。'
-        return view.report(self.milestone + self.receipt or '已稳定，手动操作后请停留到核验结束。', self.verified)
+        note = self.milestone + self.receipt
+        if not note:
+            note = '已稳定，请停留至核验结束。' if self.before else '当前证据不足，未建立领取前基线。'
+        return view.report(note, self.verified)

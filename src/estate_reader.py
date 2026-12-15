@@ -40,7 +40,7 @@ def numbers(words, left, top, right, bottom):
                    and re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,9}', b.name)])
 
 
-def inspect(frame, features, read):
+def inspect(frame, features, read, recognize=None):
     image = client(frame)
     boxes, logs, hits = [], [], set()
     if image is None:
@@ -120,6 +120,16 @@ def inspect(frame, features, read):
             value = numbers(panel, x, 135, r, 171)
             if value is None:
                 value = numbers(scan(x, 133, r, 170, 3, True), x, 135, r, 171)
+            # NPU 文本检测偶尔漏掉单个 0。将整栏数字交给同一引擎的单行识别，
+            # 保留前导位，绝不按冷却状态或空白区域补零。
+            if (value is None and recognize and bright(x, 138, r, 168) > 20
+                    and bright(x, 138, r-35, 168) < 12):
+                line = cv2.copyMakeBorder(image[133:170, x:r], 5, 5, 10, 10, cv2.BORDER_REPLICATE)
+                line = cv2.resize(line, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+                rows = recognize(line)
+                if len(rows) == 1 and rows[0][0] == '0' and rows[0][1] >= .93:
+                    boxes.append(Box(x, 133, r-x, 37, rows[0][1], '0'))
+                    value = 0
             amounts.append(value)
             rates.append(unique([int(m[1]) for a in panel if x < a.x+a.width/2 < r and a.y > 171
                                  and (m := re.fullmatch(r'\+?(\d{1,6})/分钟', a.name))]))
