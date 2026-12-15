@@ -8,7 +8,7 @@ class DailyReadTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '日常页面检查（只读）'
-        self.description = '请手动打开城中漫游、历练或城市地产。仅检查当前画面，二测规则待验证。'
+        self.description = '检查当前地产、漫游、签到、邮件或历练页面。不会操作游戏。'
         self.default_config.update({'最低置信度（%）': 70, '同时预览截图': True})
         self.config_type['最低置信度（%）'] = {'min': 1, 'max': 100}
 

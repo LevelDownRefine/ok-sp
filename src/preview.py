@@ -41,7 +41,10 @@ class Preview(QObject):
             dialog.setWindowTitle('OCR 识别结果')
             dialog.resize(560, 360)
         if isinstance(text, Observation):
-            dialog.setWindowTitle('日常总览 · 当前截图')
+            dialog.setWindowTitle('日常总览 · ' + text.page)
+            if frame is None:
+                screen = self.window.screen().availableGeometry()
+                dialog.resize(min(900, int(screen.width()*.82)), min(580, int(screen.height()*.75)))
             result = Overview()
             result.show_observation(text)
             layout.addWidget(result, 3)

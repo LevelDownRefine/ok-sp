@@ -27,7 +27,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(config['trigger_tasks'], [])
         self.assertEqual(config['onetime_tasks'], [
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
-                          ['src.tasks.DailyReadTask', 'DailyReadTask']])
+                          ['src.tasks.DailyReadTask', 'DailyReadTask'],
+                          ['src.tasks.DailyRoundTask', 'DailyRoundTask']])
 
     def test_optional_class(self):
         self.assertNotIn('hwnd_class', build_config('test.exe')['windows'])

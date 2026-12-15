@@ -3,6 +3,7 @@ from html import escape
 
 from PySide6.QtWidgets import QTextEdit
 
+from src.rounds import ROUND
 from src.daily import DONE, READY, STATES, TODO, UNKNOWN
 
 
@@ -24,12 +25,13 @@ class Overview(QTextEdit):
         if result.note:
             lines.append('<br>' + escape(result.note))
         lines.append('<table cellspacing="0" cellpadding="3" width="100%">'
-                     '<tr bgcolor="#e7eef6"><td width="14%">状态</td><td width="40%">当前画面</td>'
+                     '<tr bgcolor="#e7eef6"><td width="14%">状态</td><td width="40%">项目</td>'
                      '<td width="23%">进度或数值</td><td>识别依据</td></tr>')
         for i, row in enumerate(result.items):
             bg = '#f4f7fa' if i % 2 else '#ffffff'
             lines.append(f'<tr bgcolor="{bg}"><td><b style="color:{colors[row.state]}">{row.state}</b></td>'
                          f'<td>{escape(row.name)}</td><td>{escape(row.value)}</td>'
                          f'<td>{escape(row.evidence)}</td></tr>')
-        lines.append('</table><small>仅统计本帧列出的项目。已领取只表示界面标记。</small>')
+        scope = '仅汇总本轮各页最后稳定画面。' if result.page == ROUND else '仅统计本帧列出的项目。'
+        lines.append('</table><small>' + scope + '已领取只表示界面标记。</small>')
         self.setHtml(''.join(lines))

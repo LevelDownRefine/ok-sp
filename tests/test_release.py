@@ -54,3 +54,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(check(marks=marks[:1]).page, UNKNOWN)
         self.assertEqual(check(marks=marks).page, '历练结算')
         self.assertEqual(check(marks=marks).items[0].state, UNKNOWN)
+
+    def test_round_rejects_transitions_and_replaces_changed_page(self):
+        from src.rounds import DailyRound
+        from src.daily import Item, Observation
+        session = DailyRound()
+        ready = Observation(ESTATE, (Item('地产收益', '400', '可领', READY),))
+        wait = Observation(ESTATE, (Item('地产收益', '0', '等待', TODO),))
+        roam = Observation(ROAM, (Item('登录游戏', '1/1', '领取', READY),))
+        for page in (ready, Observation(), ready):
+            session.add(page)
+        self.assertEqual(session.summary().page, UNKNOWN)
+        for page in (ready, roam, roam):
+            session.add(page)
+        self.assertEqual(len(session.summary().items), 2)
+        session.add(wait)
+        self.assertNotIn(ESTATE, session.pages)
+        session.add(wait)
+        self.assertEqual([r.state for r in session.summary().items], [TODO, READY])
+        self.assertEqual(DailyRound().summary().page, UNKNOWN)

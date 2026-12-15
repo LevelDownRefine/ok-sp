@@ -45,7 +45,7 @@ class Observation:
         lines = [f'日常总览 · {self.page} · {self.source}', counts, self.note]
         for item in self.items:
             lines.append(f'[{item.state}] {item.name} · {item.value} · {item.evidence}')
-        lines.append('仅统计本帧列出的项目。未显示的项目未检查，已领取只表示界面标记。')
+        lines.append('仅统计列出的项目。未显示的项目未检查，已领取只表示界面标记。')
         return '\n'.join(filter(None, lines))
 
 
