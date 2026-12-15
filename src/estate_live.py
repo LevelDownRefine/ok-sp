@@ -76,7 +76,7 @@ class LiveInput(PynputInteraction):
         if _selected is None:
             raise RuntimeError('游戏未绑定，请打开客户端并重启助手。')
         if integrity(_selected.pid) > integrity(os.getpid()):
-            raise RuntimeError('游戏权限高于助手，未发送输入。如已获授权且信任本包，请退出助手后以管理员身份运行。')
+            raise RuntimeError('游戏权限高于助手，未发送输入。请退出助手后以管理员身份运行。')
         if LOCK.exists():
             raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):

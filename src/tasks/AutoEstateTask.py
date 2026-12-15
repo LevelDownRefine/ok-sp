@@ -91,4 +91,4 @@ class GameEstateTask(AutoEstateTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动地产收益领取'
-        self.description = '仅限获授权窗口，存在封号风险。点击运行后占用前台键鼠，领取一次、核账并返回主界面。'
+        self.description = '使用前台键鼠领取一次地产收益，核对到账后返回主界面。'

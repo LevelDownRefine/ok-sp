@@ -74,6 +74,20 @@ class EstateRunTests(unittest.TestCase):
         self.assertEqual(self.keys[3:-3], [BONUS])
         self.assertIn('直接跳过', self.runflow.report())
 
+    def test_one_extra_requires_other_column_and_decreasing_cooldown(self):
+        self.runflow.stop_uncertain = True
+        start = replace(self.mid, amount=(51, 12), rate=(5, 1))
+        paid = replace(self.paid, balance=(152, 82), rate=start.rate)
+        self.show(start, paid)
+        self.assertEqual(self.runflow.pending, INCOME)
+        for balance in [(150, 82), (153, 82), (152, 83), (152, None)]:
+            self.show(replace(paid, balance=balance), replace(paid, balance=balance, cooldown=297))
+            self.assertEqual(self.runflow.pending, INCOME)
+        self.show(paid, replace(paid, cooldown=297))
+        self.back()
+        self.assertEqual(self.keys[3:-3], [INCOME])
+        self.assertIn('一栏多 1', self.runflow.report())
+
     def test_no_blind_input(self):
         self.show(replace(self.start, balance=EMPTY))
         self.back()

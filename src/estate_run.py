@@ -40,6 +40,7 @@ class EstateRun:
     def tick(self, view, now):
         if self.finished:
             return
+        previous = self.session.last
         stable = self.session.feed(view, now).page
         if now >= self.deadline:
             if self.pending:
@@ -77,9 +78,23 @@ class EstateRun:
             self.notes.append('里程碑已核验，余额增加 ' + pair(old.milestone))
             self.pending = None
         elif self.pending == INCOME:
-            if not self.session.verified or delta(self.before, view) != self.before.amount:
+            old = self.before
+            change = delta(old, view)
+            if self.session.verified and change == old.amount:
+                self.notes.append(self.session.receipt.rstrip('。') + ' ' + clock(view.cooldown))
+            elif (self.stop_uncertain and self.session.before == old and all(old.amount)
+                    and None not in change and view.amount == (0, 0) and not view.available
+                    and old.rate == view.rate and old.stage == view.stage
+                    and old.milestone == view.milestone and old.milestone_ready == view.milestone_ready
+                    and view.cooldown is not None and 0 < view.cooldown < previous.cooldown
+                    and sum(change) == sum(old.amount) + 1
+                    and all(d == a or (d == a + 1 and rate > 0)
+                            for d, a, rate in zip(change, old.amount, old.rate))):
+                # 用户实机确认过单栏多 1。保留实际差额，不把它报告为精确相等。
+                self.notes.append(f'普通收益已清零，预览 {pair(old.amount)}，余额增量 {pair(change)}，'
+                                  f'一栏多 1，冷却递减至 {clock(view.cooldown)}。')
+            else:
                 return
-            self.notes.append(self.session.receipt.rstrip('。') + ' ' + clock(view.cooldown))
             self.pending = None
             return self._leave(now)
         elif view.milestone_ready is False:

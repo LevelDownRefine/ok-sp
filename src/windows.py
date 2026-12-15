@@ -42,7 +42,6 @@ def connect_game():
     bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
     config = build_config(exe, GAME_CLASS, title)
     config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
-    config['gui_title'] += ' · 地产前台键鼠 · 仅限授权使用，有封号风险'
     return config
 
 

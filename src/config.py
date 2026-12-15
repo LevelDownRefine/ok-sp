@@ -36,7 +36,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
         windows['title'] = title
     return {
         'gui': {'type': 'qt', 'window_size': {'width': 1200, 'height': 800, 'min_width': 900, 'min_height': 560}},
-        'gui_title': 'ok-sp · 白银之城视觉助手',
+        'gui_title': 'ok-sp助手',
         'version': VERSION,
         'debug': False,
         'custom_tasks': False,
