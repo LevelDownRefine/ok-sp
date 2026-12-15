@@ -257,7 +257,7 @@ def observe(boxes, width, height, matches=(), marks=()):
     anchors = set(matches)
     candidates = anchors | (titles & {*TITLES.values(), '城中记事'})
     from src.rewards import inspect_extra
-    extra = inspect_extra(words, marks)
+    extra = inspect_extra(words, marks, allow_signin=abs(width / height - 16 / 9) < .045)
     if not candidates:
         return extra
     if len(candidates) != 1 or extra.page != UNKNOWN:

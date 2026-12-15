@@ -42,6 +42,7 @@ class CoreTests(unittest.TestCase):
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],
+                          ['src.tasks.SignInTask', 'SignInTask'],
                           ['src.tasks.EstateTask', 'EstateTask']])
 
     def test_optional_class(self):

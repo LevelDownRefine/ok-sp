@@ -42,7 +42,9 @@ class ReleaseTests(unittest.TestCase):
     def test_sign_and_mail_are_scoped(self):
         for title, anchor in [('十四日推演', 'sp_sign_today'), ('开幕签到', 'sp_sign_today'),
                               ('邮件', 'sp_mail_asset')]:
-            tokens = [(title, .08, .08), ('第1天', .25, .42), ('第2天', .5, .42), ('一键领取', .85, .9)]
+            title_x = .08 if title == '邮件' else .8  # 签到要求活动正文标题，非左侧菜单。
+            title_y = .08 if title == '邮件' else .18
+            tokens = [(title, title_x, title_y), ('第1天', .25, .42), ('第2天', .5, .42), ('一键领取', .85, .9)]
             self.assertEqual(check(*tokens).items[0].state, UNKNOWN)
             marks = [Word(anchor, .25, .44), Word('sp_reward_ready', .25, .53),
                      Word('sp_reward_done', .5, .53)]
