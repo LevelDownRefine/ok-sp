@@ -6,6 +6,7 @@ import cv2
 from ok.feature.FeatureSet import FeatureSet, TemplateFormatError
 
 from src.rewards import EXTRA
+from src.mail import MAIL_REGIONS
 from src.daily import CARD_MARKS, GIFT_MARKS, TITLES, Word, observe
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +14,7 @@ FOLDER = ROOT / 'assets' / 'templates'
 LABELS = {**TITLES, **EXTRA, 'sp_points': '卡片 · 足迹', **{k: '卡片 · ' + v for k, v in CARD_MARKS.items()},
           **{k: '礼盒 · ' + v for k, v in GIFT_MARKS.items()}, 'sp_income_ready': '地产 · 当前可领取'}
 REGIONS = {**dict.fromkeys(EXTRA, (0, 0, 1, 1)),
+           **MAIL_REGIONS,
            **dict.fromkeys(TITLES, (0, 0, .24, .14)),
            **dict.fromkeys((*CARD_MARKS, 'sp_points'), (.245, .12, .895, .96)),
            **dict.fromkeys(GIFT_MARKS, (.12, .26, .22, .9)),
