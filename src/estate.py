@@ -27,6 +27,7 @@ class View:
     milestone: tuple = EMPTY
     stage: int | None = None
     red: bool = False
+    milestone_ready: bool | None = None
 
     @property
     def ready(self):
@@ -80,8 +81,9 @@ class EstateSession:
             return Observation(note='等待页面稳定。')
         if view.page in GUIDE:
             return view.report()
-        if (prev.amount, prev.rate, prev.balance, prev.available, prev.milestone, prev.stage, prev.red) != (
-                view.amount, view.rate, view.balance, view.available, view.milestone, view.stage, view.red):
+        if (prev.amount, prev.rate, prev.balance, prev.available, prev.milestone, prev.stage, prev.red,
+                prev.milestone_ready) != (view.amount, view.rate, view.balance, view.available,
+                                         view.milestone, view.stage, view.red, view.milestone_ready):
             return Observation(note='金额或面板变化中，等待复读。')
         cd = view.cooldown
         if (prev.cooldown is None) != (cd is None) or (cd is not None and

@@ -134,17 +134,28 @@ def inspect(frame, features, read, recognize=None):
             rates.append(unique([int(m[1]) for a in panel if x < a.x+a.width/2 < r and a.y > 171
                                  and (m := re.fullmatch(r'\+?(\d{1,6})/分钟', a.name))]))
         rewards = EMPTY
+        claim = None
         preview = unique([a for a in side if a.name == '可获得奖励'])
         if not preview and not any(a.y > 286 for a in side):
             return View()  # 里程碑面板正在重排
         if preview:
-            y = preview.y + preview.height/2
+            y = round(preview.y + preview.height/2)
             rewards = tuple(numbers(side, x, y+26, r, y+66) for x, r in [(183, 296), (319, 453)])
+            # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
+            if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
+                patch = image[y-15:y+15, 177:221]
+                dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
+                band = image[y+14:y+31, 78:335].astype('int16')
+                gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
+                if dots > 60 and gold > .06 and None not in rewards and any(rewards):
+                    claim = True
+                elif dots < 6 and gold < .03:
+                    claim = False
         dot = image[51:89, 964:1008]
         red = int(((dot[:, :, 2] > 190) & (dot[:, :, 1] < 90) & (dot[:, :, 0] < 95)).sum()) > 40
         if cd is not None and None in rates:
             return View()  # 飞行图标仍可能遮挡速率
         return View(ESTATE, tuple(amounts), tuple(rates), balance, ready, cd, rewards,
-                    numbers(plan, 918, 40, 1000, 120), red)
+                    numbers(plan, 918, 40, 1000, 120), red, claim)
 
     return result(), boxes, logs
