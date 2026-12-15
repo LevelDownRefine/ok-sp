@@ -173,17 +173,29 @@ def _training(words):
 
 
 def _income(words, marks):
-    region = sorted((w for w in words if w.x < .3 and .10 < w.y < .255), key=lambda w: w.x)
+    """收益面板与右上方里程碑提示分开。倒计时优先于任何可领取字样。"""
+    region = sorted((w for w in words if w.x < .30 and .10 < w.y < .255), key=lambda w: w.x)
     text = ''.join(w.text for w in region)
-    waiting = '后可领取收益' in text or '后可领取' in text
-    timer = re.search(r'\d{1,2}:[0-5]\d', text)
-    amounts = [w.text for w in region if re.fullmatch(r'\d+(,\d{3})*', w.text)]
-    amount = amounts[0] if len(amounts) == 1 else '金额未知'
-    if waiting or timer:
+    timer = re.search(r'(?:\d{1,2}:)?\d{1,2}:[0-5]\d', text)
+    waiting = '后可领取' in text or '倒计时' in text
+    rate = [w.text for w in region if re.fullmatch(r'\+?[\d,]+/(?:分钟|分)', w.text)]
+    values = []
+    for w in region:
+        # 文字和数值可能合为一个框。单位、计时、千分符异常均不能作金额。
+        m = re.fullmatch(r'(?:(?:当前可领取(?:收益)?|累计收益|收益):?)?(\d{1,3}(?:,\d{3})+|\d+)', w.text)
+        if m:
+            values.append(int(m[1].replace(',', '')))
+    number = values[0] if len(values) == 1 else None
+    amount = f'{number:,}' if number is not None else '金额未知'
+    if len(rate) == 1:
+        amount += ' · ' + rate[0]
+    if timer or waiting:
         return Item('地产收益', amount, '等待 ' + (timer[0] if timer else '倒计时'), TODO, '地产')
-    if any(m.text == 'sp_income_ready' for m in marks) and '当前可领取' in text and amount not in ('0', '金额未知'):
-        return Item('地产收益', amount, '可领模板与金额', READY, '地产')
-    return Item('地产收益', amount, '状态证据不足', group='地产')
+    icon = any(m.text == 'sp_income_ready' and m.x < .30 and .10 < m.y < .255 for m in marks)
+    label = '当前可领取' in text and not any(s in text for s in ('不可', '未到', '已领取', '暂无'))
+    if number and label and (icon or len(rate) == 1):
+        return Item('地产收益', amount, '模板与金额' if icon else '可领文字、金额及速率', READY, '地产')
+    return Item('地产收益', amount, '金额为零' if number == 0 else '状态证据不足', group='地产')
 
 
 def observe(boxes, width, height, matches=(), marks=()):
@@ -214,6 +226,7 @@ def observe(boxes, width, height, matches=(), marks=()):
         rows = tuple(_training(words))
         if rows:
             return Observation(page, rows, source)
-    if page == ESTATE and any(w.text == '里程碑' for w in words):
+    if page == ESTATE and any(w.text == '里程碑' or '当前可领取' in w.text or '后可领取收益' in w.text
+                              for w in words if w.x < .30 or w.text == '里程碑'):
         return Observation(page, (_income(words, marks),), source)
     return Observation()
