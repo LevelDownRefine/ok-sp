@@ -13,7 +13,7 @@ LABELS = {**TITLES, 'sp_points': '卡片 · 足迹', **{k: '卡片 · ' + v for 
           **{k: '礼盒 · ' + v for k, v in GIFT_MARKS.items()}, 'sp_income_ready': '地产 · 当前可领取'}
 REGIONS = {**dict.fromkeys(TITLES, (0, 0, .24, .14)),
            **dict.fromkeys((*CARD_MARKS, 'sp_points'), (.245, .12, .895, .96)),
-           **dict.fromkeys(GIFT_MARKS, (.12, .38, .22, .9)),
+           **dict.fromkeys(GIFT_MARKS, (.12, .26, .22, .9)),
            'sp_income_ready': (0, .10, .30, .255)}
 
 

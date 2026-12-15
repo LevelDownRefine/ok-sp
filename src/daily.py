@@ -1,4 +1,4 @@
-"""只解释当前一帧。二测观察及适用范围见 docs/frames.md。"""
+"""只解释当前一帧。公测与旧版布局证据见 docs/launch.md。"""
 from dataclasses import dataclass
 import re
 from unicodedata import normalize
@@ -112,15 +112,55 @@ def _cards(words, marks):
             yield start.y, col, Item(f'第{col}列 · {name}', f'{n}/{total} · {reward}', label, state)
 
 
-def _tiers(words, marks):
+def _list_tasks(words, marks):
+    """公测列表。以每条进度行向上找名称、向右找足迹和按钮。"""
+    area = [w for w in words if .26 < w.x < .89 and .26 < w.y < .81]
+    starts = [w for w in area if w.x < .56 and w.text.startswith('进度')]
+    for row in sorted(starts, key=lambda w: w.y):
+        if sum(abs(r.y-row.y) < .11 for r in starts) != 1:
+            continue
+        digits = row.text[2:].lstrip(':')
+        split = [w.text for w in area if row.x < w.x < .56 and abs(w.y-row.y) < .023
+                 and RATIO.fullmatch(w.text)]
+        ratio = _ratio(digits or (split[0] if len(split) == 1 else ''))
+        if not ratio or any(_ratio(p) != ratio for p in split):
+            continue
+        names = sorted((w for w in area if w.x < .63 and .032 < row.y-w.y < .104
+                        and re.search(r'[\u4e00-\u9fff]', w.text)), key=lambda w: w.x)
+        band = [w for w in area if -.022 < row.y-w.y < .094]
+        icons = [m for m in marks if -.022 < row.y-m.y < .094]
+        bonus = [m[1] for w in band if .635 < w.x < .746 and
+                 (m := re.fullmatch(r'(?:足迹)?\+?(\d{1,3})', w.text))]
+        badge = any(m.text == 'sp_points' and .63 < m.x < .75 for m in icons)
+        if not names or (len(bonus) != 1 and not badge):
+            continue
+        actions = {w.text for w in band if w.x > .75 and w.text in CARD_MARKS.values()}
+        buttons = {CARD_MARKS[m.text] for m in icons if .75 < m.x < .89 and m.text in CARD_MARKS}
+        actions |= buttons
+        n, total = ratio
+        state, reason = UNKNOWN, '标记冲突' if actions else '未读到状态'
+        if len(actions) == 1:
+            action = actions.pop()
+            reason = ('模板·' if buttons else '') + action
+            if action in {'前往', '进行中'} and n < total:
+                state = TODO
+            elif action in {'领取', DONE} and n == total:
+                state = READY if action == '领取' else DONE
+        reward = ' · 足迹 +' + bonus[0] if len(bonus) == 1 else ''
+        yield Item(''.join(w.text for w in names)[:48], f'{n}/{total}{reward}', reason, state)
+
+
+def _tiers(words, marks, current=False):
     # 只接受左侧按高度递增的数字序列，不按五个固定 Y 坐标生成奖励。
-    rows = sorted((w.y, int(w.text)) for w in words if .045 < w.x < .125 and .39 < w.y < .87
+    left, right, top, bottom = (.195, .255, .275, .69) if current else (.045, .125, .39, .87)
+    rows = sorted((w.y, int(w.text)) for w in words if left < w.x < right and top < w.y < bottom
                   and w.text in {'20', '40', '60', '80', '100'})
-    if len(rows) < 3 or [v for _, v in rows] != sorted({v for _, v in rows}):
+    if len(rows) < 3 or [v for _, v in rows] != sorted({v for _, v in rows}, reverse=current):
         return (), ''
     if any(y2 - y1 < .04 for (y1, _), (y2, _) in zip(rows, rows[1:])):
         return (), ''
-    totals = [int(w.text) for w in words if .06 < w.x < .19 and .17 < w.y < .30
+    left, right, top, bottom = (.14, .254, .69, .81) if current else (.06, .19, .17, .30)
+    totals = [int(w.text) for w in words if left < w.x < right and top < w.y < bottom
               and re.fullmatch(r'\d{1,3}', w.text)]
     total = totals[0] if len(totals) == 1 else None
     result = []
@@ -218,10 +258,15 @@ def observe(boxes, width, height, matches=(), marks=()):
         marks = tuple(m for m in marks if m.text != 'sp_income_ready')
     source = '模板 + OCR' if anchors or marks else 'OCR'
     if page == ROAM and abs(width / height - 16 / 9) < .045:
+        rows = tuple(_list_tasks(words, marks))
+        tiers, note = _tiers(words, marks, current=True)
+        if rows or tiers:
+            return Observation(page, rows + tiers, source, '公测列表 · ' + (note or (
+                '任务与足迹每日 04:00 重置' if tiers else '奖励档位未可靠读出')))
         cards = tuple(item for _, _, item in sorted(_cards(words, marks)))
         tiers, note = _tiers(words, marks)
         if cards or tiers:
-            return Observation(page, cards + tiers, source, note or ('' if tiers else '奖励档位未可靠读出'))
+            return Observation(page, cards + tiers, source, note or '旧版卡片布局')
     if page == TRAIN:
         rows = tuple(_training(words))
         if rows:

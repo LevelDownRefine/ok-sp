@@ -19,3 +19,20 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(check(*page, *words).items[0].state, expected)
         external = [('当前可领取', .88, .18), ('200', .2, .16)]
         self.assertEqual(check(*page, *external, marks=[Word('sp_income_ready', .1, .17)]).items[0].state, UNKNOWN)
+
+    def test_launch_list_and_descending_tiers(self):
+        tiers = [(str(v), .22, .32+.08*i) for i, v in enumerate((100, 80, 60, 40, 20))]
+        words = [(ROAM, .08, .07), ('120', .205, .75), *tiers,
+                 ('累计消耗150点精力', .36, .31), ('进度90/150', .335, .375),
+                 ('+60', .705, .34), ('前往', .81, .34),
+                 ('登录游戏', .33, .47), ('进度', .31, .53), ('1/1', .37, .53),
+                 ('+20', .70, .49)]
+        icons = [Word('sp_gift_done', .18, .32), Word('sp_claimed', .81, .495)]
+        result = check(*words, marks=icons)
+        self.assertEqual([r.state for r in result.items], [TODO, DONE, DONE]+[UNKNOWN]*4)
+        self.assertEqual(result.items[0].value, '90/150 · 足迹 +60')
+        self.assertEqual(result.items[2].value, '足迹合计 120')
+        self.assertEqual(check(*words, ('领取', .82, .49)).items[1].state, READY)
+        self.assertEqual(check(*words, ('领取', .82, .49), marks=icons).items[1].state, UNKNOWN)
+        self.assertEqual(check(*words).items[1].state, UNKNOWN)
+        self.assertEqual(check(*words, ('已获得', .5, .2)).page, UNKNOWN)
