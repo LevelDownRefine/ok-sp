@@ -2,7 +2,22 @@
 import os
 import re
 
-VERSION = 'v0.0.8'
+VERSION = 'v0.0.9'
+
+# 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
+GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
+GAME_CLASS = 'UnrealWindow'
+
+
+def game_window(windows, class_name):
+    matches = [(hwnd, title, exe, path) for hwnd, title, exe, path in windows
+               if exe.casefold() == GAME_EXE.casefold() and title.strip() == 'SilverPalace'
+               and class_name(hwnd) == GAME_CLASS]
+    if not matches:
+        raise RuntimeError('未找到白银之城。请打开游戏并保持窗口可见，然后重试连接。')
+    if len(matches) != 1:
+        raise RuntimeError('检测到多个游戏窗口。请只保留一个客户端，然后重试连接。')
+    return matches[0]
 
 
 def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:

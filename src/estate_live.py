@@ -1,4 +1,4 @@
-"""仅向本次在选窗页明确绑定的 Windows 客户区发送已核对的地产动作。"""
+"""仅向本次自动绑定的 Windows 客户区发送已核对的地产动作。"""
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -13,6 +13,7 @@ import win32security
 from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
 from ok.device.interaction_methods.pynput import PynputInteraction
 
+from src.config import GAME_CLASS, GAME_EXE
 from src.estate_run import BONUS, ESC, INCOME, button
 
 
@@ -33,7 +34,7 @@ class Window:
         pid = win32process.GetWindowThreadProcessId(hwnd)[1]
         title = win32gui.GetWindowText(hwnd)
         if pid == os.getpid() or not title or title.startswith('ok-sp 独立地产验收 '):
-            raise RuntimeError('请在窗口列表中选择获授权的游戏客户端。')
+            raise RuntimeError('目标不是可绑定的游戏窗口。')
         process = psutil.Process(pid)
         size = win32gui.GetClientRect(hwnd)[2:]
         if not size[1] or abs(size[0] / size[1] - 16/9) > .015:
@@ -63,18 +64,19 @@ def bind(hwnd, title, path, pid):
     global _selected
     _selected = None
     target = Window.identify(hwnd)
-    if (target.title, target.path, target.pid) != (title, path, pid):
-        raise RuntimeError('窗口列表已发生变化，请刷新并重新选择。')
-    if integrity(pid) > integrity(os.getpid()):
-        raise RuntimeError('目标窗口权限高于助手，Windows 会拒绝输入。可取消勾选进入只读模式。'
-                           '如确有授权且信任本包，可退出后右键 ok-sp.cmd 以管理员身份运行。')
+    if ((target.title, target.path, target.pid) != (title, path, pid)
+            or target.cls != GAME_CLASS or target.title.strip() != 'SilverPalace'
+            or Path(target.path).name.casefold() != GAME_EXE.casefold()):
+        raise RuntimeError('游戏窗口身份不匹配，请重试连接。')
     _selected = target
 
 
 class LiveInput(PynputInteraction):
     def __init__(self, capture):
         if _selected is None:
-            raise RuntimeError('实机输入未启用。请在选窗页选择获授权的客户端并确认授权范围。')
+            raise RuntimeError('游戏未绑定，请打开客户端并重启助手。')
+        if integrity(_selected.pid) > integrity(os.getpid()):
+            raise RuntimeError('游戏权限高于助手，未发送输入。如已获授权且信任本包，请退出助手后以管理员身份运行。')
         if LOCK.exists():
             raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):

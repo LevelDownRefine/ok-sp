@@ -7,14 +7,14 @@ import pywintypes
 
 from src.estate import ESTATE, pair
 from src.estate_local import LocalInput, guard
-from src.estate_live import LiveInput, integrity
+from src.estate_live import integrity
 from src.estate_run import EstateRun, ESC, button
 from src.tasks.EstateTask import read_estate
 
 
 class AutoEstateTask(BaseTask):
     scope = '独立窗口'
-    input_class = LocalInput
+    live = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -23,21 +23,23 @@ class AutoEstateTask(BaseTask):
         self.description = '从主界面自动导航、领取、核账并返回。仅操作本次创建的测试窗口。'
 
     def run(self):
-        flow = EstateRun(monotonic(), stop_uncertain=self.input_class is LiveInput)
+        flow = EstateRun(monotonic(), stop_uncertain=self.live)
         driver = None
         try:
-            driver = self.input_class(self.executor.method)
-            live = isinstance(driver, LiveInput)
-            if live:
+            if self.live:
+                driver = self.executor.interaction.estate_input()
+            else:
+                driver = LocalInput(self.executor.method)
+            if self.live:
                 self.info_set('交互方式', 'WGC / OK Pynput 前台')
                 self.info_set('权限级别（助手 / 目标）', f'{integrity(psutil.Process().pid)} / {integrity(driver.identity.pid)}')
             def next_image():
-                if live:
+                if self.live:
                     driver.check()
                 else:
                     guard(driver.target)
                 frame = self.next_frame()
-                size = driver.size if live else (1920, 1080)
+                size = driver.size if self.live else (1920, 1080)
                 if (frame is None or frame.shape[:2] != size[::-1]
                         or self.executor.method.hwnd_window is not driver.hwnd_window
                         or driver.hwnd_window.hwnd != driver.target):
@@ -58,7 +60,7 @@ class AutoEstateTask(BaseTask):
                     driver.confirmed(pending)
                     self.info_set('到账核验', pending)
                 if action:
-                    if live and action != ESC:
+                    if self.live and action != ESC:
                         # 点击前另取一帧，避免页面移动后用上一次 OCR 的坐标。
                         current, fresh, _ = next_image()
                         if (current != view or not button(action, fresh)
@@ -83,10 +85,10 @@ class AutoEstateTask(BaseTask):
 
 
 class GameEstateTask(AutoEstateTask):
-    scope = '所选窗口'
-    input_class = LiveInput
+    scope = '游戏窗口'
+    live = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动地产收益领取'
-        self.description = '仅限获授权窗口，存在封号风险。启动后占用前台键鼠，自动导航、领取、核账并返回。'
+        self.description = '仅限获授权窗口，存在封号风险。点击运行后占用前台键鼠，领取一次、核账并返回主界面。'

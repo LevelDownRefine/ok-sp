@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 from src.config import config_from_env
@@ -29,7 +30,14 @@ def create_app(config):
 def main():
     os.chdir(Path(__file__).resolve().parent)
     from src.windows import choose
-    config = config_from_env() if os.getenv('OK_SP_GAME_EXE', '').strip() else choose()
+    if '--tools' in sys.argv:
+        sys.argv.remove('--tools')
+        config = choose(tools=True)
+    elif os.getenv('OK_SP_GAME_EXE', '').strip():
+        config = config_from_env()
+        config['onetime_tasks'] = [entry for entry in config['onetime_tasks'] if entry[1] != 'GameEstateTask']
+    else:
+        config = choose()
     if config:
         create_app(config).start()
 

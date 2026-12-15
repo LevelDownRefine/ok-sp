@@ -2,6 +2,7 @@
 import os
 import psutil
 import win32process
+import win32gui
 import pywintypes
 from ok import DoNothingInteraction
 from ok.util import win32_window
@@ -22,119 +23,80 @@ class 只读(DoNothingInteraction):
         super().__init__(capture)
 
 
+class 地产前台键鼠(只读):
+    # 其他任务继续使用空交互。仅自动地产任务开始时创建有窗口校验的输入实例。
+    def estate_input(self):
+        from src.estate_live import LiveInput
+        return LiveInput(self.capture)
+
+
 def configure(config):
     win32_window.get_exe_by_hwnd = image_path
-    config['windows']['interaction'] = [只读]
+    config['windows'].setdefault('interaction', [只读])
 
 
-def choose():
-    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout,
-                                   QLabel, QPushButton, QVBoxLayout)
-    from src.config import build_config
+def connect_game():
+    from src.config import build_config, game_window, GAME_CLASS
+    from src.estate_live import bind
+    hwnd, title, exe, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
+    bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
+    config = build_config(exe, GAME_CLASS, title)
+    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+    config['gui_title'] += ' · 地产前台键鼠 · 仅限授权使用，有封号风险'
+    return config
+
+
+def choose(tools=False):
+    from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
     app = QApplication([])
+    errors = (ValueError, RuntimeError, OSError, psutil.Error, pywintypes.error)
+    message = '离线工具和独立测试窗口不会操作游戏。'
+    if not tools:
+        try:
+            config = connect_game()
+        except errors as exc:
+            message = str(exc)
+        else:
+            app.shutdown()
+            return config
+
     dialog = QDialog()
-    dialog.setWindowTitle('ok-sp · 绑定窗口')
+    dialog.setWindowTitle('ok-sp · 本地工具' if tools else 'ok-sp · 等待游戏窗口')
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(24, 20, 24, 20)
-    layout.setSpacing(14)
-    layout.addWidget(QLabel('请选择已打开、允许截图的窗口，或直接输入实际进程文件名（含 .exe）。'))
-    targets = QComboBox()
-    targets.setEditable(True)
-    targets.setMinimumWidth(510)
-    targets.setMaximumWidth(650)
-    targets.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-    targets.lineEdit().setPlaceholderText('选择目标窗口或填写进程名')
-    layout.addWidget(targets)
-    risk = QLabel('自动输入可能导致收益回收、封号。仅限运营方明确允许的环境。\n运行时会切换到游戏前台，请勿操作键鼠或遮挡游戏。')
-    risk.setWordWrap(True)
-    risk.setStyleSheet('color: #bd5321; font-weight: bold')
-    layout.addWidget(risk)
-    consent = QCheckBox('我已获准对所选窗口自动领取地产奖励（仅本次绑定，仍需手动启动任务）')
-    consent.setObjectName('estatePermission')
-    consent.setEnabled(False)
-    layout.addWidget(consent)
-    def selected():
-        i = targets.currentIndex()
-        if i >= 0 and targets.itemText(i) == targets.currentText():
-            return targets.itemData(i)
-
-    def changed(*_):
-        consent.setChecked(False)
-        consent.setEnabled(bool(selected()))
-
-    targets.currentIndexChanged.connect(changed)
-    targets.editTextChanged.connect(changed)
-    status = QLabel('按标题与进程名绑定。若标题经常变化，可只输入进程名。')
+    status = QLabel(message)
+    status.setMinimumWidth(440)
     status.setWordWrap(True)
     layout.addWidget(status)
-    credit = QLabel('基于 <a href="https://github.com/ok-oldking/ok-script">ok-script</a> · 非官方测试版')
-    credit.setOpenExternalLinks(True)
     row = QHBoxLayout()
     layout.addLayout(row)
-    row.addWidget(credit)
-    row.addStretch()
-    offline = QPushButton('离线截图…')
+    result = None
+
+    def run(factory):
+        nonlocal result
+        try:
+            result = factory()
+        except errors as exc:
+            status.setText(str(exc))
+            return
+        dialog.accept()
+
     def show_offline():
         from src.offline import OfflineDialog
         viewer = OfflineDialog(dialog)
         viewer.exec()
         viewer.deleteLater()
-    offline.clicked.connect(show_offline)
-    row.addWidget(offline)
-    refresh = QPushButton('刷新')
-    start = QPushButton('进入助手')
-    start.setDefault(True)
-    row.addWidget(refresh)
-    row.addWidget(start)
-    result = None
 
-    def local_test():
-        nonlocal result
-        from src.estate_local import launch
-        try:
-            result = launch()
-        except (ValueError, OSError) as exc:
-            status.setText(str(exc))
-            return
-        dialog.accept()
-
-    estate = QPushButton('自动地产 · 独立窗口')
-    estate.clicked.connect(local_test)
-    row.insertWidget(0, estate)
-
-    def reload_windows():
-        targets.clear()
-        for hwnd, title, exe, path in win32_window.find_all_visible_windows():
-            if exe and hwnd != int(dialog.winId()):
-                try:
-                    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-                except pywintypes.error:
-                    continue
-                targets.addItem(f'{title.strip()}  ·  {exe}  ·  {pid}', (exe, title, hwnd, path, pid))
-        targets.setCurrentIndex(-1)
-
-    def accept():
-        nonlocal result
-        text = targets.currentText().strip()
-        entry = selected()
-        exe, title = entry[:2] if entry else (text, '')
-        try:
-            config = build_config(exe, title=title)
-            if consent.isChecked() and entry:
-                from src.estate_live import bind
-                bind(entry[2], title, entry[3], entry[4])
-                config['windows']['capture_method'] = ['WGC']
-                config['gui_title'] += ' · 地产输入已启用'
-            result = config
-        except (ValueError, RuntimeError, OSError, psutil.Error, pywintypes.error) as error:
-            status.setText(str(error))
-            return
-        dialog.accept()
-
-    refresh.clicked.connect(reload_windows)
-    start.clicked.connect(accept)
-    reload_windows()
+    from src.estate_local import launch
+    for label, action in [('离线截图…', show_offline), ('自动地产 · 独立窗口', lambda: run(launch))]:
+        button = QPushButton(label)
+        button.clicked.connect(action)
+        row.addWidget(button)
+    if not tools:
+        retry = QPushButton('重试连接')
+        retry.clicked.connect(lambda: run(connect_game))
+        retry.setDefault(True)
+        row.addWidget(retry)
     dialog.exec()
-    # OK 自己创建 QApplication，先释放选择器的实例。
     app.shutdown()
     return result
