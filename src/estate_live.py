@@ -5,10 +5,13 @@ from pathlib import Path
 import time
 
 import psutil
+import pywintypes
+import win32api
 import win32gui
 import win32process
+import win32security
 from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
-from ok.device.interaction_methods.post_message import PostMessageInteraction
+from ok.device.interaction_methods.pynput import PynputInteraction
 
 from src.estate_run import BONUS, ESC, INCOME, button
 
@@ -42,16 +45,33 @@ _selected = None
 LOCK = Path('configs/estate-pending.txt')
 
 
+def integrity(pid):
+    """只查 Windows 令牌完整性级别。PROCESS_QUERY_LIMITED_INFORMATION 和 TOKEN_QUERY。"""
+    proc = win32api.OpenProcess(0x1000, False, pid)
+    try:
+        token = win32security.OpenProcessToken(proc, 8)
+        try:
+            sid = win32security.GetTokenInformation(token, win32security.TokenIntegrityLevel)[0]
+            return sid.GetSubAuthority(sid.GetSubAuthorityCount() - 1)
+        finally:
+            token.Close()
+    finally:
+        proc.Close()
+
+
 def bind(hwnd, title, path, pid):
     global _selected
     _selected = None
     target = Window.identify(hwnd)
     if (target.title, target.path, target.pid) != (title, path, pid):
         raise RuntimeError('窗口列表已发生变化，请刷新并重新选择。')
+    if integrity(pid) > integrity(os.getpid()):
+        raise RuntimeError('目标窗口权限高于助手，Windows 会拒绝输入。可取消勾选进入只读模式。'
+                           '如确有授权且信任本包，可退出后右键 ok-sp.cmd 以管理员身份运行。')
     _selected = target
 
 
-class LiveInput(PostMessageInteraction):
+class LiveInput(PynputInteraction):
     def __init__(self, capture):
         if _selected is None:
             raise RuntimeError('实机输入未启用。请在选窗页选择获授权的客户端并确认授权范围。')
@@ -64,7 +84,15 @@ class LiveInput(PostMessageInteraction):
         self.size = _selected.size
         self.pending = None
         self.check_window(capture.hwnd_window)
-        super().__init__(capture, capture.hwnd_window)
+        super().__init__(capture, capture.hwnd_window, keep_on_top=False)
+        self.point = None
+        if win32gui.GetForegroundWindow() != self.target:
+            try:
+                win32gui.SetForegroundWindow(self.target)
+            except pywintypes.error as exc:
+                raise RuntimeError('Windows 未允许切到前台。请从助手窗口手动启动任务。') from exc
+            time.sleep(.35)
+        self.check()
 
     def check_window(self, window):
         if (window.hwnd != self.target or (window.top_hwnd or window.hwnd) != self.target
@@ -73,23 +101,40 @@ class LiveInput(PostMessageInteraction):
 
     def check(self):
         self.check_window(self.hwnd_window)
+        if win32gui.GetForegroundWindow() != self.target:
+            raise RuntimeError('所选窗口不在前台，已停止输入。')
 
-    def post(self, message, wParam=0, lParam=0, hwnd=None):
+    def clickable(self):
         self.check()
-        if (hwnd or self.hwnd) != self.target:
-            raise RuntimeError('实际输入目标与绑定窗口不同。')
-        super().post(message, wParam, lParam, self.target)
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 27, 91, 92)):
+            raise RuntimeError('检测到按键或鼠标按下，停止输入。')
+        if self.point is not None:
+            pos = win32gui.GetCursorPos()
+            if (pos != win32gui.ClientToScreen(self.target, self.point)
+                    or win32gui.WindowFromPoint(pos) != self.target):
+                raise RuntimeError('光标偏移或目标被遮挡，停止点击。')
+        return True
 
     def send(self, action, boxes):
         self.check()
+        self.point = None
         if action == ESC:
-            self.send_key('esc')
+            self.send_key('esc', down_time=.06)
             return
         point = button(action, boxes)
         if point is None:
             raise RuntimeError('缺少唯一的目标按钮，未点击。')
         x, y = point
         w, h = self.size
+        client = round(x*w/1920), round(y*h/1080)
+        pos = win32gui.ClientToScreen(self.target, client)
+        if (tuple(self.capture.get_abs_cords(*client)) != pos
+                or win32gui.WindowFromPoint(pos) != self.target):
+            raise RuntimeError('客户区坐标不一致或按钮被遮挡，未点击。')
+        self.move(*client)
+        self.point = client
+        time.sleep(.09)
+        self.clickable()
         if action in (BONUS, INCOME):
             # 必须先取得独占记录。中断、超时、输入失败或异常退出均保留待核验状态。
             LOCK.parent.mkdir(exist_ok=True)
@@ -98,7 +143,7 @@ class LiveInput(PostMessageInteraction):
                 f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + action)
                 f.flush()
                 os.fsync(f.fileno())
-        self.click(round(x*w/1920), round(y*h/1080), move=False, name=action)
+        self.click(name=action, down_time=.06)
 
     def confirmed(self, action):
         if self.pending != action:

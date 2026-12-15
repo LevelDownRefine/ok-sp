@@ -7,7 +7,7 @@ import pywintypes
 
 from src.estate import ESTATE, pair
 from src.estate_local import LocalInput, guard
-from src.estate_live import LiveInput
+from src.estate_live import LiveInput, integrity
 from src.estate_run import EstateRun, ESC, button
 from src.tasks.EstateTask import read_estate
 
@@ -28,6 +28,9 @@ class AutoEstateTask(BaseTask):
         try:
             driver = self.input_class(self.executor.method)
             live = isinstance(driver, LiveInput)
+            if live:
+                self.info_set('交互方式', 'WGC / OK Pynput 前台')
+                self.info_set('权限级别（助手 / 目标）', f'{integrity(psutil.Process().pid)} / {integrity(driver.identity.pid)}')
             def next_image():
                 if live:
                     driver.check()
@@ -47,10 +50,13 @@ class AutoEstateTask(BaseTask):
                 if view.page == ESTATE:
                     self.info_set('普通收益', pair(view.amount))
                     self.info_set('余额', pair(view.balance))
+                    self.info_set('里程碑可领', str(view.milestone_ready))
+                    self.info_set('冷却秒数', str(view.cooldown))
                 pending = flow.pending
                 action = flow.tick(view, monotonic())
                 if pending and pending != flow.pending:
                     driver.confirmed(pending)
+                    self.info_set('到账核验', pending)
                 if action:
                     if live and action != ESC:
                         # 点击前另取一帧，避免页面移动后用上一次 OCR 的坐标。
@@ -83,4 +89,4 @@ class GameEstateTask(AutoEstateTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动地产收益领取'
-        self.description = '仅限获授权窗口，存在封号风险。手动启动一次，自动导航、领取、核账并返回。'
+        self.description = '仅限获授权窗口，存在封号风险。启动后占用前台键鼠，自动导航、领取、核账并返回。'
