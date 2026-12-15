@@ -9,6 +9,8 @@ class ReleaseTests(unittest.TestCase):
         page = [(ESTATE, .08, .07), ('里程碑', .1, .28)]
         for fields, expected in [
             (['当前可领取207,822', '+183/分钟'], READY),
+            (['当前可领取207,822', '+18,3/分钟'], UNKNOWN),
+            (['当前可领取207,822', '0/分钟'], UNKNOWN),
             (['当前可领取', '00', '+183/分钟'], UNKNOWN),
             (['当前可领取', '2,82', '+183/分钟'], UNKNOWN),
             (['当前可领取', '10', '22', '+183/分钟'], UNKNOWN),

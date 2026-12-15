@@ -225,7 +225,9 @@ def _income(words, marks):
     text = ''.join(w.text for w in region)
     timer = re.search(r'(?:\d{1,2}:)?\d{1,2}:[0-5]\d', text)
     waiting = '后可领取' in text or '倒计时' in text
-    rate = [w.text for w in region if re.fullmatch(r'\+?[\d,]+/(?:分钟|分)', w.text)]
+    rate = [w.text for w in region
+            if (m := re.fullmatch(r'\+?(\d{1,3}(?:,\d{3})+|\d+)/(?:分钟|分)', w.text))
+            and int(m[1].replace(',', '')) > 0]
     values = []
     for w in region:
         # 文字和数值可能合为一个框。单位、计时、千分符异常均不能作金额。
