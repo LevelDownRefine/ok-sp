@@ -73,3 +73,11 @@ class ReleaseTests(unittest.TestCase):
         session.add(wait)
         self.assertEqual([r.state for r in session.summary().items], [TODO, READY])
         self.assertEqual(DailyRound().summary().page, UNKNOWN)
+
+    def test_decreasing_timer_is_still_cooling(self):
+        from src.rounds import DailyRound
+        session = DailyRound()
+        for sec in ('59', '58'):
+            session.add(check((ESTATE, .08, .07), ('里程碑', .1, .28),
+                              (f'04:{sec}后可领取收益', .12, .16)))
+        self.assertEqual(session.summary().items[0].evidence, '等待 04:58')

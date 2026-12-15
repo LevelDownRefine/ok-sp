@@ -1,7 +1,7 @@
 """一次手动翻页巡检。只在本次运行保留各页最后一次稳定读数。"""
 from dataclasses import replace
 
-from src.daily import ESTATE, ROAM, TRAIN, UNKNOWN, Observation
+from src.daily import ESTATE, ROAM, TRAIN, UNKNOWN, TODO, Observation
 from src.rewards import MAIL, SETTLE, SIGNS
 
 ORDER = (ESTATE, ROAM, *SIGNS, MAIL, TRAIN, SETTLE)
@@ -18,7 +18,11 @@ class DailyRound:
             self.previous = None
             return
         key = result.page
-        if self.previous == result:
+        # 收益冷却时秒数和余额都可能变化。连续识别到等待状态时展示最新读数。
+        cooling = (key == ESTATE and self.previous is not None and self.previous.page == ESTATE
+                   and self.previous.items and result.items
+                   and self.previous.items[0].state == result.items[0].state == TODO)
+        if self.previous == result or cooling:
             self.pages[key] = result
         elif key in self.pages and self.pages[key] != result:
             # 本页发生了变化。不能继续展示之前的待领取提示。
