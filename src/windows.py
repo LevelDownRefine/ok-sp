@@ -28,7 +28,7 @@ def configure(config):
 
 
 def choose():
-    from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout,
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout,
                                    QLabel, QPushButton, QVBoxLayout)
     from src.config import build_config
     app = QApplication([])
@@ -45,6 +45,25 @@ def choose():
     targets.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
     targets.lineEdit().setPlaceholderText('选择目标窗口或填写进程名')
     layout.addWidget(targets)
+    risk = QLabel('账号风险：自动输入可能导致收益回收、封号。仅限运营方明确允许的环境。')
+    risk.setWordWrap(True)
+    risk.setStyleSheet('color: #bd5321; font-weight: bold')
+    layout.addWidget(risk)
+    consent = QCheckBox('我已获准对所选窗口自动领取地产奖励（仅本次绑定，仍需手动启动任务）')
+    consent.setObjectName('estatePermission')
+    consent.setEnabled(False)
+    layout.addWidget(consent)
+    def selected():
+        i = targets.currentIndex()
+        if i >= 0 and targets.itemText(i) == targets.currentText():
+            return targets.itemData(i)
+
+    def changed(*_):
+        consent.setChecked(False)
+        consent.setEnabled(bool(selected()))
+
+    targets.currentIndexChanged.connect(changed)
+    targets.editTextChanged.connect(changed)
     status = QLabel('按标题与进程名绑定。若标题经常变化，可只输入进程名。')
     layout.addWidget(status)
     credit = QLabel('基于 <a href="https://github.com/ok-oldking/ok-script">ok-script</a> · 非官方测试版')
@@ -84,19 +103,29 @@ def choose():
 
     def reload_windows():
         targets.clear()
-        for hwnd, title, exe, _ in win32_window.find_all_visible_windows():
+        for hwnd, title, exe, path in win32_window.find_all_visible_windows():
             if exe and hwnd != int(dialog.winId()):
-                targets.addItem(f'{title.strip()}  ·  {exe}', (exe, title))
+                try:
+                    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+                except pywintypes.error:
+                    continue
+                targets.addItem(f'{title.strip()}  ·  {exe}  ·  {pid}', (exe, title, hwnd, path, pid))
         targets.setCurrentIndex(-1)
 
     def accept():
         nonlocal result
         text = targets.currentText().strip()
-        index = targets.findText(text)
-        exe, title = targets.itemData(index) if index >= 0 else (text, '')
+        entry = selected()
+        exe, title = entry[:2] if entry else (text, '')
         try:
-            result = build_config(exe, title=title)
-        except ValueError as error:
+            config = build_config(exe, title=title)
+            if consent.isChecked() and entry:
+                from src.estate_live import bind
+                bind(entry[2], title, entry[3], entry[4])
+                config['windows']['capture_method'] = ['WGC']
+                config['gui_title'] += ' · 地产输入已启用'
+            result = config
+        except (ValueError, RuntimeError, OSError, psutil.Error, pywintypes.error) as error:
             status.setText(str(error))
             return
         dialog.accept()

@@ -17,8 +17,9 @@ def button(action, boxes):
 
 
 class EstateRun:
-    def __init__(self, now):
+    def __init__(self, now, stop_uncertain=False):
         self.session = EstateSession()
+        self.stop_uncertain = stop_uncertain
         self.expected = HOME
         self.deadline = now + 30  # 首轮含 OCR 初始化
         self.returning = self.finished = self.home = False
@@ -43,11 +44,16 @@ class EstateRun:
         if now >= self.deadline:
             if self.pending:
                 self.notes.append(self.pending + '结果不明，停止领取，不再提交。')
+                if self.stop_uncertain:
+                    self.finished = True
+                    return
                 if stable == ESTATE and not self.returning:
                     return self._leave(now)
             self.finished = True
             self.notes.append('未确认' + self.expected + '，已停止。')
             return
+        if self.expected == HOME and not self.returning and stable == MENU:
+            self.expected = MENU
         if stable == UNKNOWN or stable != self.expected:
             return
         if self.returning:
@@ -93,6 +99,6 @@ class EstateRun:
         self.pending = BONUS if view.milestone_ready else INCOME
         return self._send(self.pending, ESTATE, now)
 
-    def report(self):
+    def report(self, scope='独立窗口'):
         title = '已返回主界面' if self.home else '未确认返回主界面'
-        return '\n'.join(['城市地产 · 独立窗口', *self.notes, title])
+        return '\n'.join(['城市地产 · ' + scope, *self.notes, title])

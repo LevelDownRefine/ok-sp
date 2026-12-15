@@ -18,7 +18,7 @@ class CoreTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 build_config(invalid)
 
-    def test_read_only_registration(self):
+    def test_manual_task_registration(self):
         config = build_config(' test.EXE ')
         self.assertEqual(config['windows']['exe'], ['test.EXE'])
         self.assertFalse(config['windows']['start_exe'])
@@ -26,6 +26,7 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(config['mcp']['enabled'])
         self.assertEqual(config['trigger_tasks'], [])
         self.assertEqual(config['onetime_tasks'], [
+            ['src.tasks.AutoEstateTask', 'GameEstateTask'],
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],

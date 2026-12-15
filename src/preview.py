@@ -51,6 +51,8 @@ class Preview(QObject):
         elif text:
             if frame is None and text.startswith('城市地产 · 独立窗口'):
                 dialog.setWindowTitle('自动地产 · 独立窗口验收')
+            elif frame is None and text.startswith('城市地产 · 所选窗口'):
+                dialog.setWindowTitle('自动地产收益领取 · 执行结果')
             result = QPlainTextEdit()
             result.setReadOnly(True)
             result.setPlainText(text)

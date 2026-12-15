@@ -36,6 +36,16 @@ class EstateRunTests(unittest.TestCase):
         self.assertEqual(self.keys[3:-3], [BONUS, INCOME])
         self.assertIn('增量与收益一致', self.runflow.report())
 
+    def test_live_start_inside_menu_and_stop_on_uncertainty(self):
+        self.runflow = EstateRun(self.time, stop_uncertain=True)
+        self.keys.clear()
+        self.show(View(MENU), View(CITY), self.start, View(), self.start)
+        self.time += 11
+        self.show(self.start, self.mid, self.paid)
+        self.assertTrue(self.runflow.finished)
+        self.assertEqual(self.keys, [CITY, '地产', BONUS])
+        self.assertIn('结果不明', self.runflow.report('所选窗口'))
+
     def test_skip_and_income_only(self):
         self.show(self.paid)
         self.back()
