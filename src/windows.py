@@ -35,10 +35,12 @@ def configure(config):
     config['windows'].setdefault('interaction', [只读])
 
 
-def connect_game():
+def connect_game(*, diagnostics=False):
     from src.config import build_config, game_window, GAME_CLASS
     from src.estate_live import bind
     hwnd, title, exe, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
+    if diagnostics:
+        return build_config(exe, GAME_CLASS, title, diagnostics=True)
     bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
     config = build_config(exe, GAME_CLASS, title)
     config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
@@ -89,6 +91,10 @@ def choose(tools=False):
         viewer.deleteLater()
 
     from src.estate_local import launch
+    if tools:
+        diagnostics = QPushButton('窗口诊断（只读）')
+        diagnostics.clicked.connect(lambda: run(lambda: connect_game(diagnostics=True)))
+        row.addWidget(diagnostics)
     for label, action in [('离线截图…', show_offline), ('自动地产 · 独立窗口', lambda: run(launch))]:
         button = QPushButton(label)
         button.clicked.connect(action)

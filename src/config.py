@@ -2,7 +2,9 @@
 import os
 import re
 
-VERSION = 'v0.0.16'
+VERSION = 'v0.0.17'
+# 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
+MIRRORCHYAN_RID = ''
 
 # 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
@@ -20,7 +22,7 @@ def game_window(windows, class_name):
     return matches[0]
 
 
-def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
+def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics=False) -> dict:
     exe = exe.strip()
     if not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+\.exe', exe, re.I):
         raise ValueError('请填写任务管理器中的实际进程文件名（含 .exe），不要填写路径。')
@@ -39,6 +41,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
         'gui_title': 'ok-sp助手',
         'gui_icon': 'assets/ok-sp.ico',
         'version': VERSION,
+        'mirrorchyan_rid': MIRRORCHYAN_RID,
         'debug': False,
         'custom_tasks': False,
         'mcp': {'enabled': False},
@@ -52,7 +55,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
         'about': 'QQ 交流群 698130590\n基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
         'onetime_tasks': [['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
-                          ['src.tasks.AutoEstateTask', 'GameEstateTask'],
+                          ['src.tasks.AutoEstateTask', 'GameEstateTask']] if not diagnostics else [
                           ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],
@@ -67,4 +70,4 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
 
 def config_from_env() -> dict:
     return build_config(os.getenv('OK_SP_GAME_EXE', ''), os.getenv('OK_SP_WINDOW_CLASS', ''),
-                        os.getenv('OK_SP_WINDOW_TITLE', ''))
+                        os.getenv('OK_SP_WINDOW_TITLE', ''), diagnostics=True)

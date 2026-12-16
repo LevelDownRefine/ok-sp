@@ -39,7 +39,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(config['trigger_tasks'], [])
         self.assertEqual(config['onetime_tasks'], [
             ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
-            ['src.tasks.AutoEstateTask', 'GameEstateTask'],
+            ['src.tasks.AutoEstateTask', 'GameEstateTask']])
+        self.assertEqual(build_config('test.exe', diagnostics=True)['onetime_tasks'], [
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],
@@ -57,6 +58,7 @@ class CoreTests(unittest.TestCase):
         with patch.dict(os.environ, {'OK_SP_GAME_EXE': 'test.exe', 'OK_SP_WINDOW_TITLE': '测试 1',
                                       'OK_SP_WINDOW_CLASS': 'Example'}):
             cfg = config_from_env()
+        self.assertFalse({'DailyUnifiedTask', 'GameEstateTask'} & {name for _, name in cfg['onetime_tasks']})
         self.assertEqual(cfg['windows']['title'], '测试 1')
         self.assertEqual(cfg['windows']['hwnd_class'], 'Example')
         self.assertEqual(cfg['windows']['capture_method'][0], 'WGC')
