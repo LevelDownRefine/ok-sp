@@ -1,0 +1,170 @@
+"""一键日常总调度。只编排已有能力，不实现第二套截图、OCR、输入或任务队列。"""
+from time import monotonic
+from typing import Any, Iterable
+
+from src.daily_flow.actions import (
+    ActionGateway,
+    LeaseBusy,
+    WindowLeaseManager,
+    check_task_runtime,
+    default_lease_manager,
+)
+from src.daily_flow.contracts import (
+    AUTO_EVIDENCE,
+    DailyModule,
+    EvidenceLevel,
+    ModuleResult,
+    ModuleStatus,
+)
+from src.daily_flow.report import DailyReport
+
+
+class DailyOrchestrator:
+    def __init__(self, task: Any, modules: Iterable[DailyModule], actions: ActionGateway, *,
+                 config: dict | None = None, lease_manager: WindowLeaseManager | None = None,
+                 clock=monotonic, propagate_exceptions: tuple[type[BaseException], ...] = ()):
+        self.task = task
+        self.modules = sorted(modules, key=lambda module: module.order)
+        self.actions = actions
+        self.config = config if config is not None else getattr(task, 'config', {})
+        self.lease_manager = lease_manager or default_lease_manager()
+        self.clock = clock
+        self.propagate_exceptions = propagate_exceptions
+
+    def _enabled(self, module: DailyModule) -> bool:
+        key = getattr(module, 'config_key', getattr(module, 'title', module.module_id))
+        return bool(self.config.get(key, True))
+
+    @staticmethod
+    def _evidence(module: DailyModule) -> EvidenceLevel:
+        return getattr(module, 'evidence_level', EvidenceLevel.BLOCKED)
+
+    @staticmethod
+    def _result(module: DailyModule, status: ModuleStatus, note: str = '',
+                evidence: EvidenceLevel | None = None, **fields: Any) -> ModuleResult:
+        return ModuleResult(
+            module_id=module.module_id,
+            title=getattr(module, 'title', ''),
+            status=status,
+            evidence_level=evidence or DailyOrchestrator._evidence(module),
+            note=note,
+            **fields,
+        )
+
+    def run(self) -> DailyReport:
+        report = DailyReport.create()
+        enabled = [module for module in self.modules if self._enabled(module)]
+
+        if not self.config.get('自动执行授权', False):
+            for module in enabled:
+                report.modules.append(self._result(
+                    module, ModuleStatus.NOT_AUTHORIZED,
+                    '未确认自动执行授权，未发送任何输入。'))
+            report.notes.append('未确认自动执行授权；只读诊断请使用原有独立入口。')
+            return report.finish('not_authorized')
+
+        if self.actions.journal.has_pending():
+            message = self.actions.journal.pending_message()
+            for module in enabled:
+                report.modules.append(self._result(module, ModuleStatus.UNCERTAIN, message))
+            report.pending = True
+            report.notes.append(message)
+            return report.finish('uncertain')
+
+        if not enabled:
+            report.notes.append('没有启用任何模块，未执行。')
+            return report.finish('no_work')
+
+        try:
+            lease = self.lease_manager.acquire()
+        except LeaseBusy as error:
+            report.notes.append(str(error))
+            return report.finish('busy')
+
+        try:
+            timeout = float(self.config.get('总超时（秒）', 0) or 0)
+            deadline = self.clock() + timeout if timeout > 0 else None
+            self.actions.deadline = deadline
+            self.actions.clock = self.clock
+            stopped = False
+
+            for module in enabled:
+                check_task_runtime(self.task)
+                if stopped:
+                    report.modules.append(self._result(
+                        module, ModuleStatus.PENDING, '前序步骤停止，未执行。'))
+                    continue
+                if deadline is not None and self.clock() >= deadline:
+                    stopped = True
+                    report.modules.append(self._result(
+                        module, ModuleStatus.FAILED, '超过总超时，未执行。'))
+                    continue
+                if self.actions.journal.has_pending():
+                    message = self.actions.journal.pending_message()
+                    report.pending = True
+                    stopped = True
+                    report.modules.append(self._result(
+                        module, ModuleStatus.UNCERTAIN, message))
+                    report.notes.append(message)
+                    continue
+
+                evidence = self._evidence(module)
+                if evidence not in AUTO_EVIDENCE:
+                    report.modules.append(self._result(
+                        module, ModuleStatus.NOT_IMPLEMENTED,
+                        f'尚未完成实机自动闭环（{evidence.value}），禁止自动输入。',
+                        evidence=evidence))
+                    continue
+
+                try:
+                    result = module.run(self.task, lease, self.actions)
+                except Exception as error:
+                    if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
+                        raise
+                    result = self._result(
+                        module, ModuleStatus.FAILED,
+                        f'{type(error).__name__}: {error}', returned_home=False)
+
+                if not isinstance(result, ModuleResult):
+                    result = self._result(
+                        module, ModuleStatus.FAILED, '模块返回了无效结果。', returned_home=False)
+
+                report.modules.append(result)
+                report.action_count += result.actions
+                report.verified_count += result.verified_actions
+                if result.status is ModuleStatus.UNCERTAIN:
+                    report.pending = True
+                    stopped = True
+                    report.notes.append(f'{result.display_name()} 结果不明，停止后续自动输入。')
+                elif result.returned_home is not True:
+                    stopped = True
+                    report.notes.append(
+                        f'{result.display_name()} 未确认返回主界面，停止后续自动模块。')
+
+            if self.actions.journal.has_pending():
+                report.pending = True
+
+            if report.pending:
+                status = 'uncertain'
+            elif any(result.status is ModuleStatus.NOT_RETURNED
+                     or (result.status not in {
+                         ModuleStatus.NOT_IMPLEMENTED, ModuleStatus.PENDING, ModuleStatus.NOT_AUTHORIZED}
+                         and result.returned_home is not True)
+                     for result in report.modules):
+                status = 'not_returned'
+            elif any(result.status is ModuleStatus.FAILED for result in report.modules):
+                status = 'failed'
+            elif any(result.status is ModuleStatus.UNCONFIRMED for result in report.modules):
+                status = 'unconfirmed'
+            elif any(result.status in (ModuleStatus.PARTIAL, ModuleStatus.NOT_IMPLEMENTED)
+                     for result in report.modules):
+                status = 'partial'
+            else:
+                status = 'completed'
+
+            homes = [result.returned_home for result in report.modules
+                     if result.returned_home is not None]
+            report.returned_home = all(homes) if homes else None
+            return report.finish(status)
+        finally:
+            lease.release()

@@ -1,0 +1,152 @@
+"""唯一输入入口与单飞窗口租约。"""
+from threading import Lock
+from time import monotonic
+from typing import Any, Callable, Protocol, Sequence
+
+from src.daily_flow.contracts import ActionPlan, ActionReceipt
+from src.daily_flow.journal import ActionJournal
+
+
+class LeaseBusy(RuntimeError):
+    pass
+
+
+class WindowLeaseManager:
+    """进程内非阻塞单飞租约；多个任务同时运行也只有一个能操作窗口。"""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._owner = None
+
+    def acquire(self) -> 'WindowLease':
+        if not self._lock.acquire(blocking=False):
+            raise LeaseBusy('已有任务正在操作游戏窗口，本次未执行。')
+        owner = object()
+        self._owner = owner
+        return WindowLease(self, owner)
+
+    def _release(self, owner) -> None:
+        if self._owner is owner:
+            self._owner = None
+            self._lock.release()
+
+
+class WindowLease:
+    def __init__(self, manager: WindowLeaseManager, owner):
+        self._manager = manager
+        self._owner = owner
+        self._active = True
+
+    def assert_valid(self) -> None:
+        if not self._active:
+            raise RuntimeError('窗口操作租约已失效，禁止输入。')
+
+    def release(self) -> None:
+        if self._active:
+            self._active = False
+            self._manager._release(self._owner)
+
+    def __enter__(self) -> 'WindowLease':
+        self.assert_valid()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.release()
+
+
+_DEFAULT_LEASE_MANAGER = WindowLeaseManager()
+
+
+def default_lease_manager() -> WindowLeaseManager:
+    return _DEFAULT_LEASE_MANAGER
+
+
+def acquire_window_lease(manager: WindowLeaseManager | None = None) -> WindowLease:
+    return (manager or default_lease_manager()).acquire()
+
+
+def check_task_runtime(task: Any) -> None:
+    """复用任务自身或 OK executor 的停止/禁用检查，框架异常原样向上传播。"""
+    check = getattr(task, 'check_runtime', None)
+    if callable(check):
+        check()
+        return
+    executor = getattr(task, 'executor', None)
+    if executor is None:
+        return
+    exit_event = getattr(executor, 'exit_event', None)
+    if exit_event is not None and exit_event.is_set():
+        from ok.task.exceptions import FinishedException
+        raise FinishedException()
+    check_enabled = getattr(executor, 'check_enabled', None)
+    if callable(check_enabled):
+        check_enabled()
+
+
+class InputDriver(Protocol):
+    pending: str | None
+
+    def send(self, action: str, boxes: Sequence[Any]) -> None:
+        ...
+
+
+class ActionGateway:
+    """所有模块动作的唯一提交点。
+
+    observe_fresh 必须取得新画面并返回 (当前状态, 当前文字框)。
+    target_ok 必须在同一帧确认目标唯一且属于计划中的页面。
+    """
+
+    def __init__(self, task: Any, journal: ActionJournal):
+        self.task = task
+        self.journal = journal
+        self.deadline: float | None = None
+        self.clock = monotonic
+
+    def expired(self) -> bool:
+        return self.deadline is not None and self.clock() >= self.deadline
+
+    def dispatch(self, plan: ActionPlan, lease: WindowLease, *, driver: InputDriver,
+                 observe_fresh: Callable[[], tuple[Any, Sequence[Any]]],
+                 target_ok: Callable[[Any, Sequence[Any]], bool],
+                 driver_managed_pending: bool = False) -> ActionReceipt:
+        lease.assert_valid()
+        check_task_runtime(self.task)
+        self.journal.assert_clear()
+        if self.expired():
+            raise RuntimeError('超过总超时，禁止新的输入。')
+        if plan.timeout <= 0:
+            raise RuntimeError('动作已超时，未发送。')
+        action_deadline = self.clock() + plan.timeout
+        if plan.mutating and getattr(driver, 'pending', None):
+            raise RuntimeError('上一笔提交尚未核验，禁止新的输入。')
+        view, boxes = observe_fresh()
+        check_task_runtime(self.task)
+        if getattr(view, 'page', None) != plan.expected_page or not target_ok(view, boxes):
+            raise RuntimeError('动作前页面或目标变化，本次未发送。')
+        lease.assert_valid()
+        check_task_runtime(self.task)
+        self.journal.assert_clear()
+        if self.expired() or self.clock() >= action_deadline:
+            raise RuntimeError('动作超时，未发送。')
+        token = None
+        if plan.mutating and not driver_managed_pending:
+            token = self.journal.begin(plan)
+        lease.assert_valid()
+        check_task_runtime(self.task)
+        if self.expired() or self.clock() >= action_deadline:
+            raise RuntimeError('动作超时，禁止新的输入。')
+        try:
+            driver.send(plan.target_key, boxes)
+        except Exception as error:
+            if token:
+                self.journal.mark_uncertain(token, f'发送异常：{type(error).__name__}')
+            raise
+        return ActionReceipt(
+            action_id=plan.action_id,
+            dispatched=True,
+            verified=False,
+            uncertain=False,
+            message='等待新画面核验',
+            token=token,
+        )

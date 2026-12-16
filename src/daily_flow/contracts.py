@@ -1,0 +1,104 @@
+"""统一自动化协议：只描述证据、计划和结果，不发送输入。"""
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Protocol, runtime_checkable
+
+from src.daily import DONE, UNKNOWN, Item
+
+
+class EvidenceLevel(str, Enum):
+    """模块或单项操作当前具备的验证等级。"""
+    PLANNED = 'planned'
+    OFFLINE_VERIFIED = 'offline_verified'
+    WINDOW_VERIFIED = 'window_verified'
+    LIVE_PARTIAL = 'live_partial'
+    LIVE_VERIFIED = 'live_verified'
+    BLOCKED = 'blocked'
+
+
+# 只有存在实机证据的模块才允许进入自动执行流程。
+# LIVE_PARTIAL 仅允许模块内部已单独验证过的动作；未验证动作仍需保持关闭。
+AUTO_EVIDENCE = frozenset({EvidenceLevel.LIVE_PARTIAL, EvidenceLevel.LIVE_VERIFIED})
+
+
+class ModuleStatus(str, Enum):
+    PENDING = 'pending'
+    NAVIGATING = 'navigating'
+    EXECUTING = 'executing'
+    VERIFYING = 'verifying'
+    RETURNING = 'returning'
+    COMPLETED = 'completed'
+    SKIPPED_NO_WORK = 'skipped_no_work'
+    SKIPPED_COOLDOWN = 'skipped_cooldown'
+    PARTIAL = 'partial'
+    UNCONFIRMED = 'unconfirmed'
+    NOT_IMPLEMENTED = 'not_implemented'
+    NOT_AUTHORIZED = 'not_authorized'
+    FAILED = 'failed'
+    UNCERTAIN = 'uncertain'
+    NOT_RETURNED = 'not_returned'
+
+
+@dataclass(frozen=True)
+class ActionPlan:
+    """一次待提交动作。坐标不在此保存，必须由新鲜帧重新确认。"""
+    module_id: str
+    action_id: str
+    expected_page: str
+    target_key: str
+    expected_effect: str
+    timeout: float = 5.0
+    mutating: bool = False
+
+
+@dataclass(frozen=True)
+class ActionReceipt:
+    action_id: str
+    dispatched: bool
+    verified: bool = False
+    uncertain: bool = False
+    message: str = ''
+    token: str | None = None
+
+
+@dataclass
+class ModuleResult:
+    module_id: str
+    status: ModuleStatus
+    title: str = ''
+    evidence_level: EvidenceLevel = EvidenceLevel.PLANNED
+    actions: int = 0
+    verified_actions: int = 0
+    returned_home: bool | None = None
+    note: str = ''
+
+    def display_name(self) -> str:
+        return self.title or self.module_id
+
+    def to_item(self) -> Item:
+        state = DONE if self.status is ModuleStatus.COMPLETED else UNKNOWN
+        return Item(self.display_name(), self.status.value, self.note or '无额外说明', state, '模块')
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            'module_id': self.module_id,
+            'title': self.title,
+            'status': self.status.value,
+            'evidence_level': self.evidence_level.value,
+            'actions': self.actions,
+            'verified_actions': self.verified_actions,
+            'returned_home': self.returned_home,
+            'note': self.note,
+        }
+
+
+@runtime_checkable
+class DailyModule(Protocol):
+    """自动模块最小协议。计划、执行、核验和退出由模块内部实现。"""
+    module_id: str
+    title: str
+    order: int
+    evidence_level: EvidenceLevel
+
+    def run(self, task: Any, lease: Any, gateway: Any) -> ModuleResult:
+        ...
