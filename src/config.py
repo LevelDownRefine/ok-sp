@@ -2,7 +2,7 @@
 import os
 import re
 
-VERSION = 'v0.0.12'
+VERSION = 'v0.0.13'
 
 # 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
