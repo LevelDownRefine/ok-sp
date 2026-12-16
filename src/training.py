@@ -60,7 +60,40 @@ def _row_owner(word, rows):
     return options[0][1]
 
 
+def _target_page(words):
+    return any(w.text == '培养还需获取资源' and .25 < w.x < .55 and .24 < w.y < .34
+               for w in words)
+
+
+def refine_target_prices(frame, boxes, read):
+    # 12 月 16 日录像 80 秒。全屏 OCR 有时把精力图标和 30 一起读成 230。
+    from src.daily import words_from_boxes
+    if frame.shape[:2] != (1080, 1920) or not any('培养' in (b.name or '') for b in boxes):
+        return boxes
+    words = list(words_from_boxes(boxes, 1920, 1080))
+    if not _target_page(words) or not any(w.text == TRAIN and w.x < .24 and w.y < .14 for w in words):
+        return boxes
+    import cv2
+    from copy import copy
+    revised = list(boxes)
+    for i, box in enumerate(boxes):
+        x, y = box.x + box.width/2, round(box.y + box.height/2)
+        if not (1340 < x < 1410 and 380 < y < 775 and re.fullmatch(r'[1-9]\d{2}', box.name or '')):
+            continue
+        if not any(w.text == '前往' and .76 < w.x < .83 and abs(1080*w.y-y) < 15 for w in words):
+            continue
+        crop = cv2.resize(frame[y-18:y+18, 1367:1410], None, fx=3, fy=3)
+        digits = [b.name or '' for b in read(crop) or ()]
+        if len(digits) == 1 and re.fullmatch(r'[1-9]\d', digits[0]) and box.name.endswith(digits[0]):
+            revised[i] = copy(box)
+            revised[i].name = digits[0]
+    return revised
+
+
 def _preparation(words, rows):
+    target = _target_page(words)
+    group = '培养目标' if target else '日常筹备'
+
     for i, row in enumerate(rows):
         actions = [w for w in words if w.text == '前往' and .75 < w.x < .98
                    and _row_owner(w, rows) == i]
@@ -70,7 +103,9 @@ def _preparation(words, rows):
             .012 < actions[0].x-n.x < .23 and abs(actions[0].y-n.y) < .027
             or abs(actions[0].x-n.x) < .022 and .02 < actions[0].y-n.y < .052
         )]
-        yield Item('日常筹备 · '+row.text, '显示消耗 '+count[0] if len(count) == 1 else '消耗未知',
+        if target and any(len(v) > 2 for v in count):
+            count = []
+        yield Item(group+' · '+row.text, '显示消耗 '+count[0] if len(count) == 1 else '消耗未知',
                    '前往' if len(actions) == 1 else '待核对前往按钮',
                    group=TRAIN)
 

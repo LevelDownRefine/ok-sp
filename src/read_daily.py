@@ -53,6 +53,8 @@ def analyze(frame, features, read):
         issue = '本地模板无效，本帧仅使用 OCR。请检查裁图、文件名和尺寸。'
         diagnostics = [issue]
     boxes = list(read(frame) or ())
+    from src.training import refine_target_prices
+    boxes = refine_target_prices(frame, boxes, read)
     result = observe(boxes, width, height, hits, marks)
     if issue:
         result = replace(result, note=issue + result.note)
