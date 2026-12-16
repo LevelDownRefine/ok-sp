@@ -14,10 +14,32 @@ _NAMES = dict(zip(_MARKS, ('果香型', '酒香型', '木香型', '小杯', '中
                           '牛奶', '热水', '香草糖浆', '榛果糖浆', '焦糖糖浆', '雪顶')))
 _PAGES = ('beans', 'cups', 'extras', 'syrup', 'next', 'heat', 'powder', 'foam',
           'daily', 'active', 'stage', 'start', 'complete', 'stars', 'paid', 'skip', 'again', 'exit', 'claim')
+_ENTRY = ('daily_tab', 'peak_tab', 'peak_title', 'enter_hint', 'enter_key')
 
 
-def templates():
-    return ['sp_auto_coffee_' + key for key in (*_MARKS, *_PAGES)]
+def templates(*, required_only=False):
+    keys = (*_MARKS, *_PAGES) if required_only else (*_MARKS, *_PAGES, *_ENTRY)
+    return ['sp_auto_coffee_' + key for key in keys]
+
+
+def _business(frame, find):
+    # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页，不交付其启动按钮。
+    daily = find('active', 64, 74, 296, 169)
+    peak = find('peak_tab', 311, 79, 518, 164, .87)
+    theory = find('stage', 526, 192, 841, 314)
+    peak_title = find('peak_title', 1232, 185, 1532, 305)
+    if daily and not (peak or peak_title) and theory:
+        start = find('start', 1523, 881, 1810, 980, .85)
+        # 按下后文字变暗，但归一化匹配分数不变。等待亮字，避免暗场误点。
+        if (start and frame[101:142, 113:234, :3].mean() > 165
+                and (frame[912:952, 1613:1725, :3].min(axis=2) > 175).sum() >= 125):
+            return {'page': 'list', 'click': start, 'label': '理论与实践 · 开始制作'}
+    if peak and peak_title and not (daily or theory):
+        tab = find('daily_tab', 95, 84, 274, 159)
+        if (tab and frame[105:138, 368:468, :3].mean() > 165
+                and frame[101:142, 113:234, :3].mean() < 70):
+            return {'page': 'stage', 'click': tab, 'label': '切换至日常营业'}
+    return {'page': 'unknown'}
 
 
 def _order(frame, find):
@@ -111,8 +133,11 @@ class Player:
         self.foam_armed = True
         self.order = None
         self.order_until = 0.
+        self.machine = None
+        self.entered = False
 
     def step(self, frame, task, hit):
+        previous_machine, self.machine = self.machine, None
         if frame is None or frame.shape[:2] != (1080, 1920):
             return {'page': 'unknown'}
 
@@ -137,17 +162,15 @@ class Player:
             # 宝箱 1/1 不是每日次数，也不代表末关。领奖要消耗 20 空闲行程，永不返回该坐标。
             return {'page': 'result', 'won': won, 'again': again, 'next': None, 'last': None}
 
-        if find('daily', 41, 24, 284, 102) and find('active', 64, 74, 296, 169):
+        if find('daily', 41, 24, 284, 102):
+            self.entered = True
             self.order = None
-            if find('stage', 526, 192, 841, 314):
-                start = find('start', 1523, 881, 1810, 980, .85)
-                if start:
-                    return {'page': 'list', 'click': start, 'label': '理论与实践 · 开始制作'}
-            return {'page': 'unknown'}
+            return _business(frame, find)
 
         beans = find('beans', 1426, 135, 1613, 200, .86)
         extras = find('extras', 1426, 135, 1613, 200, .86)
         if beans or extras:
+            self.entered = True
             if (beans and extras) or not find('cups' if beans else 'syrup', 1427, 355, 1544, 423, .86):
                 return {'page': 'transition'}
             # 切页时已选标志会先消失，等卡片的白色底栏恢复，防止把动画当作未选。
@@ -206,4 +229,15 @@ class Player:
                     self.foam_armed = False
                     return {'page': 'foam', 'keys': ('space',), 'seconds': .07, 'label': '牛奶打发'}
             return {'page': 'foam'}
+        # 到店后仅响应同一行的 F 键与咖啡工坊图标、文字，不对其他交互提示按键。
+        if not self.entered:
+            hint = find('enter_hint', 986, 526, 1170, 602)
+            key = hint and find('enter_key', 903, 529, 982, 600)
+            if (key and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141
+                    and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175):
+                self.machine = key, hint
+                if self.machine == previous_machine:
+                    self.entered = True
+                    return {'page': 'enter', 'keys': ('f',), 'seconds': .06, 'label': '进入咖啡工坊'}
+                return {'page': 'transition'}
         return {'page': 'unknown'}
