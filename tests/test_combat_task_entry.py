@@ -1,0 +1,81 @@
+"""Exercise the real CombatTask entry against a minimal OK framework double."""
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+
+class TaskDisabledException(Exception):
+    pass
+
+
+class FakeBaseTask:
+    def __init__(self):
+        self.default_config = {}
+        self.config_type = {}
+        self.config = {}
+        self.executor = SimpleNamespace(exit_after_task=False, interaction=Mock())
+        self.exit_after_task = False
+        self.log_warning = Mock()
+        self.info_set = Mock()
+
+
+def load_entry():
+    source = Path(__file__).resolve().parents[1] / 'src' / 'tasks' / 'CombatTask.py'
+    spec = importlib.util.spec_from_file_location('battle_entry_under_test', source)
+    module = importlib.util.module_from_spec(spec)
+    doubles = {
+        'ok': SimpleNamespace(BaseTask=FakeBaseTask),
+        'ok.ui.qt.kit': SimpleNamespace(icon=lambda name: name),
+        'ok.task.exceptions': SimpleNamespace(TaskDisabledException=TaskDisabledException),
+    }
+    with patch.dict('sys.modules', doubles):
+        spec.loader.exec_module(module)
+    return module
+
+
+class CombatEntryTests(unittest.TestCase):
+    def test_default_attack_disabled_and_exit_modes_refused_before_lease(self):
+        from src.daily_flow.modules.combat import ATTACK
+        module = load_entry()
+        for source in ('native', 'task', 'config'):
+            with self.subTest(source=source):
+                task = module.CombatTask()
+                self.assertIs(task.default_config[ATTACK], False)
+                if source == 'native':
+                    task.executor.exit_after_task = True
+                elif source == 'task':
+                    task.exit_after_task = True
+                else:
+                    task.config['Exit After Task'] = True
+                with patch.object(module, 'acquire_window_lease') as acquire:
+                    with self.assertRaises(TaskDisabledException):
+                        task.run()
+                acquire.assert_not_called()
+                task.executor.interaction.estate_input.assert_not_called()
+
+    def test_exit_toggle_cannot_report_success_and_monitor_is_detached(self):
+        module = load_entry()
+        task = module.CombatTask()
+        native = SimpleNamespace(hwnd_window=SimpleNamespace(visible_monitors=[]))
+        native.hwnd_window.visible_monitors.append(native)
+        task.executor.interaction.estate_input.return_value = native
+
+        def run(task, driver, lease, journal):
+            task.executor.exit_after_task = True
+            return '模拟结束'
+
+        lease = Mock()
+        lease.__enter__ = Mock(return_value=lease)
+        lease.__exit__ = Mock(return_value=False)
+        with (patch.object(module, 'acquire_window_lease', return_value=lease),
+              patch.object(module, 'ActionJournal', return_value=SimpleNamespace(assert_clear=Mock())), patch.object(module, 'run_combat', side_effect=run),
+              self.assertRaises(TaskDisabledException)):
+            task.run()
+        self.assertEqual([], native.hwnd_window.visible_monitors)
+        task.info_set.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
