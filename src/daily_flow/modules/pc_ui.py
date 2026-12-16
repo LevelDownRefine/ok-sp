@@ -9,10 +9,10 @@ COMMON = ('hud_h', 'hud_j', 'hud_esc', 'hud_alt', 'menu_anchor', 'menu_label',
           'obtained', 'mail_got', 'close_text')
 ENTRY = {'signin': 'events_entry', 'mail': 'mail_entry', 'roam': 'roam_entry'}
 NEEDS = {
-    'signin': ('events_anchor', 'sign_anchor', 'sign_entry', 'calendar', 'gem',
+    'signin': ('events_anchor', 'sign_anchor', 'sign_entry', 'calendar', 'gem', 'tomorrow', 'cal_next',
                'sign_ready', 'sign_done', 'sign_wait', 'calendar_ready',
                'calendar_wait', 'calendar_done'),
-    'mail': ('mail_anchor', 'mail_footer', 'all_text', 'all_off', 'all_dim'),
+    'mail': ('mail_anchor', 'mail_footer', 'all_text', 'all_off', 'all_dim', 'single_on'),
     'roam': ('roam', 'foot', 'roam_claim', 'gift', 'gift_bright', 'gift_locked', 'gift_done', 'lit1', 'lit2'),
 }
 
@@ -60,6 +60,11 @@ def _calendar(frame, hit, opening):
         if (state == DONE) != check or (state == READY) != dot:
             return ()
         if state == READY:
+            # 同一卡片出现“明日可领”时，拒绝矛盾的红点和底栏；第三格是双宽卡片。
+            tx = x-128 if not opening and x == 1573 else x-32
+            ty = y-(192 if opening else 136)
+            if hit('tomorrow' if opening else 'cal_next', tx-74, ty-21, tx+74, ty+21, threshold=.84):
+                return ()
             if opening and not hit('gem', x-51, y-53, x+51, y+41, threshold=.79):
                 return ()
             targets.append(Target('signin_claim' if opening else 'calendar_claim', (x, y)))
@@ -154,6 +159,9 @@ def read_pc(frame, task, features, mode):
         if ready and not dim and luminance > 160:
             return page(MAIL, (Target('mail_all', ready),), ('all_ready',))
         if dim and not ready and luminance < 92:
+            # 单封领取仍亮时不能证明全领成功。右侧不生成可点击坐标。
+            if hit('single_on', 1540, 938, 1840, 1027, threshold=.87):
+                return Snapshot()
             return page(MAIL, payload=('all_done',))
         return Snapshot()
     if roam:
