@@ -1,5 +1,6 @@
-"""Offline planning model. No input, journal writes, or runtime integration."""
+"""漫游只规划当前可领取的一步。补活跃组合仅供离线估算。"""
 from dataclasses import dataclass
+from datetime import date
 from itertools import combinations
 
 TIERS = frozenset((20, 40, 60, 80, 100))
@@ -61,7 +62,8 @@ def plan_daily(view: Snapshot, *, registered, authorized, enabled,
     if claims:
         return Plan(claims[0].key, 'claim_ready', gap)
     if view.ready_gifts and 'gift' in permitted:
-        return Plan(f'gift:{min(view.ready_gifts)}', 'gift_ready', gap)
+        # read_roam 自上而下读 100 → 20，只暴露最高可领档的实际目标。
+        return Plan(f'gift:{max(view.ready_gifts)}', 'gift_ready', gap)
     if not gap or view.checked_gifts == TIERS:
         return Plan(None, 'no_ready', gap)
     challengers = [c for c in view.candidates if not c.claimable and c.points > 0
@@ -81,6 +83,19 @@ def plan_daily(view: Snapshot, *, registered, authorized, enabled,
                 keys = tuple(c.key for c in group)
                 return Plan(keys[0], 'shortest_projected', gap, keys)
     return Plan(None, 'no_affordable_route', gap)
+
+
+def plan_roam(points, rows, gifts, done, *, pending=False) -> Plan:
+    """只传入已授权漫游模块的同帧可领行和礼盒，不向实机注册消费或补活跃操作。"""
+    claims = tuple(Candidate('row:'+name, amount, 'claim', claimable=True)
+                   for name, amount in rows)
+    # 此处日期只标识本地采样日；不以它推断服务器刷新或作为到账凭据。
+    view = Snapshot(date.today().isoformat(), points, claims, frozenset(gifts), frozenset(done))
+    if (len(gifts) != len(view.ready_gifts) or len(done) != len(view.checked_gifts)
+            or any(not name or amount <= 0 for name, amount in rows)):
+        return Plan(None, 'inconsistent_snapshot', max(0, max(TIERS)-points))
+    allowed = {'claim', 'gift'}
+    return plan_daily(view, registered=allowed, authorized=allowed, enabled=allowed, pending=pending)
 
 
 def verify_claim(before: Snapshot, after: Snapshot, attempted: str) -> bool:

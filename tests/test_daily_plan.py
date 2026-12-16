@@ -1,13 +1,24 @@
 from dataclasses import replace
 import unittest
 
-from src.daily_flow.daily_plan import Candidate, Snapshot, TIERS, plan_daily, verify_claim
+from src.daily_flow.daily_plan import Candidate, Snapshot, TIERS, plan_daily, plan_roam, verify_claim
 
 CAPS = {'claim', 'gift', 'training'}
 OPTIONS = dict(registered=CAPS, authorized=CAPS, enabled=CAPS)
 
 
 class DailyPlanTests(unittest.TestCase):
+    def test_roam_live_only_uses_actual_points_and_visible_rewards(self):
+        ready = plan_roam(20, (('任务甲', 60), ('任务乙', 20)), (20,), ())
+        self.assertEqual((ready.next_action, ready.deficit), ('row:任务甲', 80))
+        self.assertEqual(plan_roam(60, (), (60, 40), (20,)).next_action, 'gift:60')
+        self.assertEqual(plan_roam(60, (), (), (60, 40, 20)).deficit, 40)
+        self.assertIsNone(plan_roam(60, (), (), (60, 40, 20)).next_action)
+        self.assertIsNone(plan_roam(60, (), (60, 40), (20,), pending=True).next_action)
+        self.assertIsNone(plan_roam(100, (), (100, 100), ()).next_action)
+        self.assertIsNone(plan_roam(100, (), (60,), (60,)).next_action)
+        self.assertEqual(plan_roam(160, (), (), tuple(TIERS)).deficit, 0)
+
     def test_one_click_two_rewards_does_not_use_stale_second_action(self):
         before = Snapshot('today', 100, (Candidate('a', 30, 'claim', claimable=True),
                                          Candidate('b', 30, 'claim', claimable=True)))
