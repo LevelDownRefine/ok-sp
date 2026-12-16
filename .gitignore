@@ -4,6 +4,7 @@ __pycache__/
 configs/
 screenshots/
 logs/
+reports/
 cache/
 runtime/
 dist/

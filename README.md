@@ -8,6 +8,10 @@ Windows x64 · v0.0.9 自动连接测试版 · 非官方
 
 [公测研究、优先级与视频定位](docs/launch.md) · [二测归档](docs/daily.md) · [公测实机验证单与本地模板说明](docs/validation.md) · [测试记录](TEST-RESULT.txt)
 
+## 一键日常（第一阶段）
+
+在「任务 → 手动」选择「一键日常」。默认**未授权**，不会发送任何输入；确认服务器规则允许后才可勾选「自动执行授权」。第一阶段仅城市地产复用现有实机闭环，签到、城中漫游/足迹、邮件、历练在统一入口中明确报告 `not_implemented`，不会伪装成自动完成；原有只读诊断和独立任务入口全部保留。详见[统一自动日常边界](docs/unified-daily.md)。
+
 ## 自动地产收益领取
 
 **自动输入可能导致收益被回收或账号被封禁。** [国际服公平运营声明](https://silverpalace.elementagames.com/en-us/newsDetail?id=161)禁止第三方自动化和模拟输入。仅在运营方明确允许对应操作且符合 [ok-script 许可](https://github.com/ok-oldking/ok-script/blob/master/LICENSE.txt) 时使用。管理员权限不代表游戏授权。不能确认时只做获准的只读检查。
