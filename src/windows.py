@@ -92,6 +92,61 @@ def choose(tools=False):
         button.clicked.connect(action)
         row.addWidget(button)
     if not tools:
+        from PySide6.QtCore import QElapsedTimer, QLockFile, QStandardPaths, QTimer, QUrl
+        from PySide6.QtGui import QDesktopServices
+        from pathlib import Path
+        from src.game_start import request_start
+
+        start = QPushButton('启动游戏（TapTap）')
+        start.setAutoDefault(False)
+        row.addWidget(start)
+        timer = QTimer(dialog)
+        elapsed = QElapsedTimer()
+        lock = QLockFile(str(Path(QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.TempLocation)) / 'ok-sp-taptap-754910.lock'))
+        lock.setStaleLockTime(0)
+
+        def poll():
+            if app.activeModalWidget() not in (dialog, None):
+                return
+            if elapsed.elapsed() >= 120000:
+                timer.stop()
+                status.setText('等待游戏窗口超时，未重复启动。请先完成登录或更新，再点「重试连接」。')
+                return
+            try:
+                config = connect_game()
+            except errors:
+                return
+            timer.stop()
+            run(lambda: config)
+
+        def start_game():
+            if not start.isEnabled():
+                return
+            start.setEnabled(False)
+            try:
+                if not lock.tryLock(0):
+                    raise RuntimeError('已有助手正在等待游戏或无法取得启动锁，请手动连接。')
+                message = request_start(
+                    QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation),
+                    psutil.process_iter(['name']),
+                    lambda url: QDesktopServices.openUrl(QUrl(url)))
+            except errors as exc:
+                status.setText(str(exc))
+                return
+            status.setText(message + '正在等待窗口。登录、验证码和更新请手动完成。')
+            elapsed.start()
+            timer.start(1500)
+
+        timer.timeout.connect(poll)
+        start.clicked.connect(start_game)
+
+        def finish_wait():
+            timer.stop()
+            if lock.isLocked():
+                lock.unlock()
+
+        dialog.finished.connect(finish_wait)
         retry = QPushButton('重试连接')
         retry.clicked.connect(lambda: run(connect_game))
         retry.setDefault(True)
