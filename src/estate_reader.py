@@ -34,6 +34,24 @@ def unique(items):
     return items[0] if len(items) == 1 else None
 
 
+def _income_flying(image, ready_label):
+    if (image[165:187, 48:210].min(axis=2) > 214).sum() > 340:
+        return True
+    right = image[165:190, 267:424].min(axis=2) > 214
+    count = int(right.sum())
+    if count <= 210:
+        return False
+    # 普通可领页的滚动箭头只占进度条内部九行。下沿溢光或冷却时仍按原门槛拦截。
+    if not ready_label or right[16:].any():
+        return True
+    bar = right[7:16]
+    # 只扣除沿“>”轮廓逐行确认的五个亮点，箭尾中心必须是暗色，不能把实心光斑当作箭头。
+    strokes = (bar[0, :-5] & bar[2, 3:-2] & bar[4, 5:] & bar[6, 3:-2] & bar[8, :-5]
+               & ~bar[4, :-5])
+    matched = int(strokes.sum())
+    return matched < 6 or count - 5*matched > 210
+
+
 def numbers(words, left, top, right, bottom):
     return unique([int(b.name.replace(',', '')) for b in words
                    if left < b.x+b.width/2 < right and top < b.y+b.height/2 < bottom
@@ -107,9 +125,9 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         # 暗场时 OCR 仍能读出底层。收益飞行动画会覆盖原本暗色的进度条。
         if bright(107, 42, 227, 88) < 60 or bright(145, 139, 221, 167) < 20:
             return View()
-        if bright(267, 165, 424, 190) > 210 or bright(48, 165, 210, 187) > 340:
-            return View()
         labels = [a.name for a in panel if 94 < a.y+a.height/2 < 131]
+        if _income_flying(image, '当前可领取' in labels):
+            return View()
         timers = [m.groups() for t in labels if (m := re.fullmatch(r'(\d{1,2}):([0-5]\d)后可领取收益', t))]
         ready = '当前可领取' in labels or 'sp_income_ready' in hits
         if len(timers) > 1 or (ready and any('后可' in s or ':' in s for s in labels)):
