@@ -5,6 +5,41 @@ from src.daily_flow.modules.pc_ui import _red, page
 from src.daily_flow.modules.reward_cycle import RewardModule
 
 
+def _claims(frame, rows, hit):
+    # 以实际进度行为基准寻找按钮。模板给出点击位置，OCR 负责名称、进度和足迹。
+    progress = [w for w in rows if w.x < .56 and w.text.startswith('进度')]
+    if not progress:
+        return None
+    claims = []
+    for row in sorted(progress, key=lambda w: w.y):
+        anchor = round(row.y*1080)
+        p = hit('roam_claim', 1470, anchor-76, 1601, anchor-8, threshold=.82)
+        if not p:
+            continue
+        x, y = p
+        if not 342 <= y <= 780 or frame[y-13:y+14, 1488:1503, :3].mean() < 163:
+            return None
+        band = [w for w in rows if abs(w.y-y/1080) < .072]
+        marks = (Word('sp_claim', x/1920, y/1080),)
+        items = list(_list_tasks(band, marks))
+        if len(items) != 1 or items[0].state != READY or '足迹 +' not in items[0].value:
+            return None
+        points = int(items[0].value.split('+')[-1])
+        if points <= 0:
+            return None
+        claims.append((items[0].name, points, p))
+    if len({c[0] for c in claims}) != len(claims):
+        return None
+    # OCR 单独读到的按钮不能提交，也不能把漏匹配的行当成无任务。
+    for w in rows:
+        if w.x > .75 and w.text == '领取' and not any(abs(w.y*1080-p[1]) <= 24 for _, _, p in claims):
+            return None
+    if not claims and (not any(w.x > .75 and w.text in ('前往', '进行中', '已领取') for w in rows)
+                       or hit('roam_claim', 1470, 300, 1601, 823, threshold=.82)):
+        return None
+    return claims
+
+
 def read_roam(frame, task, hit):
     import cv2
 
@@ -20,24 +55,8 @@ def read_roam(frame, task, hit):
         return Snapshot()
     total = totals[0]
     rows = words(516, 285, 1645, 866, 1.1)
-    buttons = [w for w in rows if w.x > .75 and w.text == '领取']
-    claims = []
-    for button in sorted(buttons, key=lambda w: w.y):
-        y = round(button.y*1080)
-        if not 342 <= y <= 780:
-            return Snapshot()
-        band = [w for w in rows if abs(w.y-button.y) < .072]
-        items = list(_list_tasks(band, ()))
-        if len(items) != 1 or items[0].state != READY or '足迹 +' not in items[0].value:
-            return Snapshot()
-        p = hit('roam_claim', 1470, y-34, 1601, y+34, threshold=.82)
-        if not p or frame[y-13:y+14, 1488:1503, :3].mean() < 163:
-            return Snapshot()
-        claims.append((items[0].name, int(items[0].value.split('+')[-1]), p))
-    if not any(w.text.startswith('进度') for w in rows) or len({c[0] for c in claims}) != len(claims):
-        return Snapshot()
-    if not claims and (not any(w.x > .75 and w.text in ('前往', '进行中', '已领取') for w in rows)
-                       or hit('roam_claim', 1470, 300, 1601, 823, threshold=.82)):
+    claims = _claims(frame, rows, hit)
+    if claims is None:
         return Snapshot()
 
     ready, done = [], []
@@ -75,8 +94,11 @@ class RoamModule(RewardModule):
         total, rows, gifts, done = before.payload
         new_total, new_rows, new_gifts, new_done = after.payload
         if rows:
-            removed = [row for row in rows if row not in new_rows]
-            return (rows[0] in removed and total + sum(v for _, v in removed) == new_total
+            remaining = dict(new_rows)
+            if any(name in remaining and remaining[name] != value for name, value in rows):
+                return False
+            removed = [row for row in rows if row[0] not in remaining]
+            return (rows[0] in removed and total < new_total == total + sum(v for _, v in removed)
                     and set(done) == set(new_done) and set(gifts) <= set(new_gifts))
         return (bool(gifts) and not new_rows and total == new_total and gifts[0] in new_done
                 and set(done) <= set(new_done) and set(new_gifts) < set(gifts)
