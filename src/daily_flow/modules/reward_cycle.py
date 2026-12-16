@@ -1,0 +1,294 @@
+"""Bounded reward flow over existing ActionGateway, not a second scheduler."""
+from dataclasses import dataclass
+from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
+from src.daily_flow.modules.reward_ui import (
+    HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, ESC, CLOSE, Profile,
+    NativeReader, NativeRewardDriver, LOCKED, OBSERVE_SIGNIN,
+    SINGLE_CLAIM_MANUAL_DISMISS, FULL, required_features,
+)
+
+ROUTES = {
+    'signin': ((HOME, ESC, MENU), (MENU, 'events_entry', EVENTS),
+               (EVENTS, 'sign_entry', SIGN)),
+    'mail': ((HOME, ESC, MENU), (MENU, 'mail_entry', MAIL)),
+}
+RETURNS = {
+    'signin': ((SIGN, ESC, EVENTS), (EVENTS, ESC, MENU), (MENU, ESC, HOME)),
+    'mail': ((MAIL, ESC, MENU), (MENU, ESC, HOME)),
+}
+# Returns are CANDIDATES ONLY. If actual capture shows a different route,
+# replace the route with the observed one; never press ESC repeatedly to guess.
+
+@dataclass
+class Counts:
+    actions: int = 0
+    verified: int = 0
+    sequence: int = 0
+
+
+class FlowError(RuntimeError):
+    pass
+
+
+class RewardModule:
+    def __init__(self, profile=None):
+        self.profile = profile or Profile()
+        # Local profile must be supplied by code after native verification;
+        # no user checkbox can promote a path from replay evidence.
+        steps = {f'{a}:{k}:{b}' for a,k,b in (*ROUTES[self.mode], *RETURNS[self.mode])}
+        steps |= {'native_timestamp', 'native_privacy', f'{self.mode}:claim', f'{self.mode}:close'}
+        if self.mode == 'mail':
+            steps.add('mail:selection_continuity')
+        self.required_steps = frozenset(steps)
+        if self.mode == 'mail':
+            # Asset identity templates may never inspect outside the attachment slot.
+            assets_ok = bool(self.profile.asset_ids) and all(
+                .334 <= f.region[0] < f.region[2] <= .374 and
+                .748 <= f.region[1] < f.region[3] <= .82 for f in self.profile.asset_ids)
+        else:
+            days = [day for day, _ in self.profile.sign_icons]
+            assets_ok = bool(days) and len(set(days)) == len(days) and all(
+                1 <= day <= 7 for day in days)
+        anchors = dict(self.profile.navigation_anchors)
+        anchors_ok = (len(self.profile.navigation_anchors) == 2 and set(anchors) == {'home', 'menu'}
+                      and all(0 <= f.region[0] < f.region[2] <= 1 and
+                              0 <= f.region[1] < f.region[3] <= 1 and
+                              (f.region[2]-f.region[0])*(f.region[3]-f.region[1]) < .25
+                              for f in anchors.values()))
+        self.assets_ok, self.anchors_ok = assets_ok, anchors_ok
+        self.evidence_level = (EvidenceLevel.LIVE_PARTIAL
+                               if (self.profile.execution_scope == FULL and assets_ok and anchors_ok
+                                   and self.profile.permits(steps))
+                               else EvidenceLevel.OFFLINE_VERIFIED)
+
+    def scope_permitted(self, scope):
+        if scope == LOCKED or not (self.assets_ok and self.anchors_ok):
+            return False
+        if scope in (OBSERVE_SIGNIN, SINGLE_CLAIM_MANUAL_DISMISS) and self.mode != 'signin':
+            return False
+        days = {f'signin:day{day:02}' for day, _ in self.profile.sign_icons}
+        if scope == OBSERVE_SIGNIN:
+            required = {'native_timestamp', 'native_privacy'} | days
+            return bool(days) and required <= self.profile.verified_steps
+        if scope == SINGLE_CLAIM_MANUAL_DISMISS:
+            required = {'native_timestamp', 'native_privacy', 'signin:claim',
+                        'signin:overlay'} | days
+            return bool(days) and required <= self.profile.verified_steps
+        if scope == FULL:
+            return self.profile.permits(self.required_steps)
+        return False
+
+    def result(self, status, counts, home, note):
+        return ModuleResult(self.module_id, status, self.title, self.evidence_level,
+                            counts.actions, counts.verified, home, note)
+
+    def execute(self, task, lease, gateway, driver, read, *, start_at_open=False):
+        """Core for deterministic replay. Production entry is run(), never call this with native driver directly."""
+        counts = Counts()
+        at_home = False
+        token = None
+        # Framework stop classes are imported only when available (offline tests).
+        try:
+            from ok.task.exceptions import FinishedException, TaskDisabledException
+            stop_types = (FinishedException, TaskDisabledException)
+        except ImportError:
+            stop_types = ()
+
+        def check():
+            lease.assert_valid()
+            check_task_runtime(task)
+            if gateway.expired():
+                raise FlowError('总超时')
+
+        def sample():
+            check()
+            value = read()
+            check()
+            return value
+
+        def stable(predicate, budget=12):
+            previous = None
+            for _ in range(budget):
+                view = sample()
+                if predicate(view):
+                    if previous == view:
+                        return view
+                    previous = view
+                else:
+                    previous = None
+                task.sleep(.15)
+            raise FlowError('未取得连续一致的页面证据')
+
+        def send(before, key, *, claim=False, continuation=None):
+            nonlocal at_home
+            check()
+            target = before.target(key)
+            if target is None:
+                raise FlowError('缺少唯一目标')
+            counts.sequence += 1
+            plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
+                              before.page, key, '等待界面回执', timeout=5.0, mutating=claim)
+            def fresh():
+                current = sample()
+                return current, current.targets
+            # Compare whole structural snapshot, including page, state and same-frame target.
+            kwargs = {'continuation_token': continuation} if continuation else {}
+            at_home = False
+            receipt = gateway.dispatch(plan, lease, driver=driver, observe_fresh=fresh,
+                                       target_ok=lambda view, _: view == before and view.target(key) == target,
+                                       driver_managed_pending=False, **kwargs)
+            counts.actions += 1
+            return receipt
+
+        def follow(route, current):
+            for source, key, destination in route:
+                if current.page != source:
+                    raise FlowError('候选导航路径与当前页面不一致')
+                send(current, key)
+                current = stable(lambda v: v.page == destination)
+            return current
+
+        try:
+            gateway.journal.assert_clear()
+            start = self.page if start_at_open else HOME
+            current = stable(lambda v: v.page == start)
+            at_home = current.page == HOME
+            if not start_at_open:
+                current = follow(ROUTES[self.mode], current)
+            scope = self.profile.execution_scope
+            manual_dismiss = scope == SINGLE_CLAIM_MANUAL_DISMISS
+            before = current
+            choice = self.decision(before)
+            if choice == 'unknown':
+                return self.result(ModuleStatus.UNCONFIRMED, counts, False,
+                                   '未确认唯一可领目标，未领取')
+            if choice == 'claim':
+                receipt = send(before, self.claim_key, claim=True)
+                token = receipt.token
+                if not receipt.dispatched or not token:
+                    raise FlowError('领取记录缺失')
+                if manual_dismiss:
+                    stable(lambda v: v.page == OVERLAY, budget=12)
+                    after = stable(lambda v: v.page == SIGN and self.verified(before, v), budget=600)
+                    check()
+                    gateway.journal.confirm(token, '用户手动关闭弹层后两次独立画面确认')
+                    token = None
+                    counts.verified += 1
+                    current = after
+                else:
+                    overlay = stable(lambda v: v.page == OVERLAY and v.target(CLOSE) is not None)
+                    # Pending remains in place. Only one token-bound CLOSE is allowed.
+                    send(overlay, CLOSE, continuation=token)
+                    after = stable(lambda v: self.verified(before, v))
+                    check()
+                    gateway.journal.confirm(token, '两次独立界面回执与提交前状态一致匹配')
+                    token = None
+                    counts.verified += 1
+                    current = after
+            if manual_dismiss:
+                if choice == 'claim':
+                    return self.result(ModuleStatus.PARTIAL, counts, False,
+                                       '单项领取已核验，停留在签到页，未执行返回')
+                return self.result(ModuleStatus.SKIPPED_NO_WORK, counts, False,
+                                   '未见可领签到格，未执行输入')
+            current = follow(RETURNS[self.mode], current)
+            at_home = current.page == HOME
+            if self.mode == 'mail':
+                return self.result(ModuleStatus.PARTIAL, counts, at_home,
+                                   '仅核对当前打开邮件附件；未检查其余邮件')
+            status = ModuleStatus.COMPLETED if choice == 'claim' else ModuleStatus.SKIPPED_NO_WORK
+            return self.result(status, counts, at_home, '已核验目标签到格' if choice == 'claim' else '未见可领签到格')
+        except stop_types:
+            # Pending is already durable. Framework cancellation must propagate.
+            raise
+        except Exception as error:
+            # Never pass raw exception text or screenshots to logs, particularly mail.
+            pending = token is not None or gateway.journal.has_pending()
+            status = (ModuleStatus.UNCERTAIN if pending else
+                      ModuleStatus.PARTIAL if counts.verified else ModuleStatus.FAILED)
+            return self.result(status, counts, at_home and not pending,
+                               f'执行停止：{type(error).__name__}；不重试')
+
+    def observe(self, task, reader):
+        previous = None
+        for _ in range(24):
+            check_task_runtime(task)
+            view = reader()
+            if view.page == SIGN:
+                choice = self.decision(view)
+                if previous == view:
+                    if choice == 'claim' and view.target(self.claim_key) is None:
+                        return self.result(ModuleStatus.UNCONFIRMED, Counts(), None,
+                                           '只读观察：待领取目标未确认')
+                    if choice in ('claim', 'skip'):
+                        return self.result(ModuleStatus.PARTIAL, Counts(), None,
+                                           '只读观察：签到页面与状态已确认，无输入')
+                previous = view
+            else:
+                previous = None
+            task.sleep(.15)
+        return self.result(ModuleStatus.UNCONFIRMED, Counts(), None,
+                           '只读观察未取得连续一致的签到页面')
+
+    def run(self, task, lease, gateway):
+        counts = Counts()
+        scope = self.profile.execution_scope
+        if scope == LOCKED:
+            return self.result(ModuleStatus.NOT_IMPLEMENTED, counts, None, '默认锁定，未获实机验收')
+        if not self.scope_permitted(scope):
+            return self.result(ModuleStatus.NOT_IMPLEMENTED, counts, None,
+                               'Profile 缺少当前执行范围的授权证据')
+        if scope != OBSERVE_SIGNIN and getattr(task, 'config', {}).get('自动执行授权') is not True:
+            return self.result(ModuleStatus.NOT_AUTHORIZED, counts, None, '未获执行授权')
+        native = None
+        try:
+            from ok.task.exceptions import FinishedException, TaskDisabledException
+            stop_types = (FinishedException, TaskDisabledException)
+        except ImportError:
+            stop_types = ()
+        try:
+            lease.assert_valid()
+            check_task_runtime(task)
+            if scope != OBSERVE_SIGNIN:
+                gateway.journal.assert_clear()
+            if gateway.expired():
+                raise FlowError('总超时')
+            keys = list(required_features(self.mode))
+            if scope == FULL:
+                if self.mode == 'signin':
+                    keys += ['events_entry', 'sign_entry']
+                    specs = [f for _, f in self.profile.sign_icons]
+                else:
+                    keys += ['mail_entry', 'mail_ready', 'mail_done',
+                             'asset_ready', 'asset_done', 'mail_selected']
+                    specs = list(self.profile.asset_ids)
+            else:
+                specs = ([f for _, f in self.profile.sign_icons]
+                         if self.mode == 'signin' else list(self.profile.asset_ids))
+            features = task.executor.feature_set
+            if not features or any(not features.feature_exists(f.name)
+                                   for f in [*(self.profile.feature(k) for k in keys), *specs]):
+                raise FlowError('缺少本地已验证模板')
+            # Same LiveInput instance constructor and native capture binding.
+            native = task.executor.interaction.estate_input()
+            allowed = (set() if scope == OBSERVE_SIGNIN else
+                       {'signin_claim'} if scope == SINGLE_CLAIM_MANUAL_DISMISS else None)
+            driver = NativeRewardDriver(native, task, lease, gateway, allowed_actions=allowed)
+            reader = NativeReader(task, driver, self.profile, self.mode)
+            if scope == OBSERVE_SIGNIN:
+                return self.observe(task, reader)
+            return self.execute(task, lease, gateway, driver, reader,
+                                start_at_open=(scope == SINGLE_CLAIM_MANUAL_DISMISS))
+        except stop_types:
+            raise
+        except Exception as error:
+            pending = scope != OBSERVE_SIGNIN and gateway.journal.has_pending()
+            return self.result(ModuleStatus.UNCERTAIN if pending
+                               else ModuleStatus.FAILED, counts, False,
+                               f'初始化停止：{type(error).__name__}')
+        finally:
+            if native is not None:
+                monitors = native.hwnd_window.visible_monitors
+                if native in monitors:
+                    monitors.remove(native)

@@ -7,6 +7,7 @@ from src.daily_flow.actions import ActionGateway
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.modules.unavailable import UnavailableModule
+from src.daily_flow.modules.signin import SignInModule
 from src.daily_flow.orchestrator import DailyOrchestrator
 
 
@@ -34,7 +35,7 @@ class DailyUnifiedTask(BaseTask):
     def build_modules():
         return [
             EstateModule(),
-            UnavailableModule('signin', '活动签到', 20),
+            SignInModule(),
             UnavailableModule('roam', '城中漫游/足迹', 30),
             UnavailableModule('mail', '邮件', 40),
             UnavailableModule('training', '历练', 50),
