@@ -5,7 +5,9 @@ from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.journal import ActionJournal
+from src.daily_flow.local_profile import load_local_profiles
 from src.daily_flow.modules.estate import EstateModule
+from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.unavailable import UnavailableModule
 from src.daily_flow.modules.signin import SignInModule
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -31,13 +33,17 @@ class DailyUnifiedTask(BaseTask):
         })
         self.config_type['总超时（秒）'] = {'min': 60, 'max': 3600}
 
-    @staticmethod
-    def build_modules():
+    def build_modules(self):
+        try:
+            profiles = load_local_profiles()
+        except ValueError as error:
+            self.log_warning(f'本地测试配置无效，全部保持锁定：{error}', screenshot=False)
+            profiles = {}
         return [
             EstateModule(),
-            SignInModule(),
+            SignInModule(profiles.get('signin')),
             UnavailableModule('roam', '城中漫游/足迹', 30),
-            UnavailableModule('mail', '邮件', 40),
+            MailModule(profiles.get('mail')),
             UnavailableModule('training', '历练', 50),
         ]
 
