@@ -115,7 +115,11 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                         if action == ESC:
                             if current.page != view.page:
                                 raise RuntimeError('返回前页面变化，本次未发送。')
-                        elif current != view:
+                        elif (current != view and not (
+                                action == BONUS and current.cooldown is not None
+                                and view.cooldown is not None and 0 < current.cooldown <= view.cooldown
+                                and view.cooldown-current.cooldown <= 3
+                                and replace(current, cooldown=view.cooldown) == view)):
                             raise RuntimeError('点击前页面或目标变化，本次未点击。')
                         return current, fresh
                     return view, boxes

@@ -259,7 +259,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
             task.run()
         self.assertEqual(driver.sent, [INCOME])
         self.assertEqual(driver.confirmations, [INCOME])
-        self.assertIs(FakeEstateRun.last_allow_extra, False)
+        self.assertIs(FakeEstateRun.last_allow_extra, True)
         observation = emit.call_args.args[1]
         self.assertEqual(len(observation.items), 1)
         self.assertEqual(observation.items[0].name, '城市地产')

@@ -10,10 +10,9 @@ from src.daily_flow.estate_runner import (
     run_estate_cycle,
 )
 from src.estate import CITY, HOME
-from src.estate_run import ESC, INCOME, EstateRun
+from src.estate_run import BONUS, ESC, INCOME, EstateRun
 
-# 统一入口只开放已有实机证据的操作：导航与普通收益。
-# 亮里程碑领取尚未实机验证，继续锁定；单栏多 1 容差也不在统一入口开放。
+# 保留普通收益限定集合供回归测试。PC 任务复用独立地产的两项领取与差额规则。
 ESTATE_ALLOWED_ACTIONS = frozenset({ESC, CITY, '地产', INCOME})
 
 
@@ -92,7 +91,7 @@ class EstateModule:
         )
 
     def run(self, task, lease, gateway) -> ModuleResult:
-        flow = EstateRun(monotonic(), stop_uncertain=True, allow_single_column_extra=False)
+        flow = EstateRun(monotonic(), stop_uncertain=True, allow_single_column_extra=True)
         driver = None
         errors = estate_error_types()
         try:
@@ -112,7 +111,7 @@ class EstateModule:
                 )
             cycle = run_estate_cycle(
                 task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,
-                scope='一键日常 · 游戏窗口', allowed_actions=ESTATE_ALLOWED_ACTIONS,
+                scope='一键日常 · 游戏窗口', allowed_actions=ESTATE_ALLOWED_ACTIONS | {BONUS},
                 error_types=errors)
             return self._result(cycle, flow)
         except errors as error:
