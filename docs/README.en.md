@@ -8,7 +8,7 @@ This unofficial test project is for study only. Use it at your own risk. Check t
 
 ## Running a daily session
 
-1. Use the Simplified Chinese PC client at 1920 × 1080. Leave one game window open on the main screen.
+1. Use the Simplified Chinese PC client at 1920 × 1080. Leave one game window open in the world or on the Esc menu. The assistant opens the menu only when needed.
 2. Run `ok-sp.cmd` from the extracted Windows x64 package. Connecting to a window does not start a claim.
 3. In the manual task list, select **一键日常**, enable only the tasks you intend to run, then click **运行任务** once. Keep the game in the foreground.
 4. Check the result and the local report in `reports/daily/`. If a claim is unresolved, verify it manually before running again. Keep pending records intact.

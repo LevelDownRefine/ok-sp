@@ -14,7 +14,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.15 测试版" src="https://img.shields.io/badge/beta-v0.0.15-917334">
+  <img alt="v0.0.16 测试版" src="https://img.shields.io/badge/beta-v0.0.16-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -31,8 +31,8 @@
 
 ## 一键日常
 
-1. 在可写目录完整解压本地专用便携包。使用简中 PC 客户端，客户区 1920×1080、无黑边。只打开一个游戏窗口，停在有小地图和按键提示的主界面，关闭弹窗。
-   右上角快捷栏收起或展开都可以。Alt 和 Tab 仅用于画面识别，助手用 Esc 打开主菜单，无需手动展开。
+1. 在可写目录完整解压本地专用便携包。使用简中 PC 客户端，客户区 1920×1080、无黑边。只打开一个游戏窗口，关闭弹窗。可从大世界或已打开的主菜单启动一键日常。
+   大世界右上角快捷栏收起或展开都可以。助手会按一次 Esc 打开菜单。已经在主菜单时，助手确认入口后直接进入首个勾选模块。各模块完成后都要确认回到大世界。
 2. 打开 `ok-sp.cmd`。若游戏以管理员身份运行，确认信任本包后以管理员身份启动助手。启动和连接不会自动领奖。
 3. 在「任务 → 手动」选择第一项「一键日常」。默认按城市地产、活动签到、邮件、城中漫游及足迹的顺序运行。「侦探行令」默认关闭，勾选后最后执行。需要单测时只保留目标模块。点一次「运行任务」，不要切换窗口或操作键鼠。
 4. 看结果窗或 `reports/daily/`。领取结果不明时保留 `configs/daily-pending.json` 或 `configs/estate-pending.txt` 并停止。先人工核账，确认结果后再退出助手并归档对应记录。不要换目录重复尝试。
