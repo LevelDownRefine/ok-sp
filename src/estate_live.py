@@ -147,6 +147,39 @@ class LiveInput(PynputInteraction):
                 os.fsync(f.fileno())
         self.click(name=action, down_time=.06)
 
+    def send_reward_esc(self, guard):
+        # New modules only; old send()/confirmed() behavior unchanged.
+        self.point = None
+        guard()
+        self.clickable()
+        self.send_key('esc', down_time=.06)
+
+    def send_reward_point(self, action, point, guard):
+        # Caller has validated a same-frame target and reserved its journal entry.
+        if action not in {'events_entry', 'sign_entry', 'mail_entry',
+                          'signin_claim', 'mail_claim', 'reward_close_overlay'}:
+            raise RuntimeError('不支持的日常输入')
+        x, y = point
+        if not (0 <= x < 1920 and 0 <= y < 1080):
+            raise RuntimeError('目标超出客户区')
+        guard()
+        self.point = None
+        self.clickable()
+        w, h = self.size
+        client = round(x*w/1920), round(y*h/1080)
+        if not (0 <= client[0] < w and 0 <= client[1] < h):
+            raise RuntimeError('目标超出实际客户区')
+        pos = win32gui.ClientToScreen(self.target, client)
+        if (tuple(self.capture.get_abs_cords(*client)) != pos
+                or win32gui.WindowFromPoint(pos) != self.target):
+            raise RuntimeError('坐标不一致或遮挡')
+        self.move(*client)
+        self.point = client
+        time.sleep(.09)
+        guard()
+        self.clickable()
+        self.click(name=action, down_time=.06)
+
     def confirmed(self, action):
         if self.pending != action:
             raise RuntimeError('提交与回执不匹配。')

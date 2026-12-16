@@ -68,6 +68,28 @@ class ActionJournal:
         except (OSError, ValueError) as error:
             raise PendingOperationError('待核验记录无法读取，保留原记录并停止输入。') from error
 
+    def check_overlay_close(self, token: str, module_id: str) -> None:
+        if self.legacy_path.exists():
+            raise PendingOperationError('地产待核验记录存在')
+        record = self._read()
+        allowed = {'signin': 'signin_claim', 'mail': 'mail_claim'}
+        if (not isinstance(record, dict) or record.get('token') != token
+                or module_id not in allowed or record.get('module_id') != module_id
+                or record.get('target_key') != allowed[module_id]
+                or record.get('overlay_close_attempted')):
+            raise PendingOperationError('本次弹层关闭权限无效')
+
+    def reserve_overlay_close(self, token: str, module_id: str) -> None:
+        self.check_overlay_close(token, module_id)
+        record = self._read()
+        record['overlay_close_attempted'] = True
+        tmp = self.path.with_suffix(self.path.suffix + '.close.tmp')
+        with tmp.open('w', encoding='utf8') as handle:
+            json.dump(record, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(self.path)
+
     def confirm(self, token: str, evidence: str = '') -> None:
         record = self._read()
         if record.get('token') != token:

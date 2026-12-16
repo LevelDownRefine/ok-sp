@@ -109,10 +109,21 @@ class ActionGateway:
     def dispatch(self, plan: ActionPlan, lease: WindowLease, *, driver: InputDriver,
                  observe_fresh: Callable[[], tuple[Any, Sequence[Any]]],
                  target_ok: Callable[[Any, Sequence[Any]], bool],
-                 driver_managed_pending: bool = False) -> ActionReceipt:
+                 driver_managed_pending: bool = False,
+                 continuation_token: str | None = None) -> ActionReceipt:
+        def check_pending():
+            if continuation_token is None:
+                self.journal.assert_clear()
+            else:
+                if (not continuation_token or plan.mutating or driver_managed_pending
+                        or plan.expected_page != 'reward_overlay'
+                        or plan.target_key != 'reward_close_overlay'):
+                    raise RuntimeError('非法待核验续步')
+                self.journal.check_overlay_close(continuation_token, plan.module_id)
+
         lease.assert_valid()
         check_task_runtime(self.task)
-        self.journal.assert_clear()
+        check_pending()
         if self.expired():
             raise RuntimeError('超过总超时，禁止新的输入。')
         if plan.timeout <= 0:
@@ -126,11 +137,13 @@ class ActionGateway:
             raise RuntimeError('动作前页面或目标变化，本次未发送。')
         lease.assert_valid()
         check_task_runtime(self.task)
-        self.journal.assert_clear()
+        check_pending()
         if self.expired() or self.clock() >= action_deadline:
             raise RuntimeError('动作超时，未发送。')
         token = None
-        if plan.mutating and not driver_managed_pending:
+        if continuation_token is not None:
+            self.journal.reserve_overlay_close(continuation_token, plan.module_id)
+        elif plan.mutating and not driver_managed_pending:
             token = self.journal.begin(plan)
         lease.assert_valid()
         check_task_runtime(self.task)
@@ -139,8 +152,8 @@ class ActionGateway:
         try:
             driver.send(plan.target_key, boxes)
         except Exception as error:
-            if token:
-                self.journal.mark_uncertain(token, f'发送异常：{type(error).__name__}')
+            if token or continuation_token:
+                self.journal.mark_uncertain(token or continuation_token, f'发送异常：{type(error).__name__}')
             raise
         return ActionReceipt(
             action_id=plan.action_id,
