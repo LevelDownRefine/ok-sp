@@ -84,6 +84,28 @@ class PcCycleTests(unittest.TestCase):
     def mail(self, *screens):
         return self.run_screens(MailModule, *screens)
 
+    def test_open_menu_direct_entry_and_home_esc(self):
+        tasks = page(TASKS, (Target('pass_track_tab', (797, 64)),), ('done', 16, 200, 7200, False, False))
+        track = page(TRACK, (Target('pass_tasks_tab', (888, 64)),), ('done', 16, 200, 7200, False, False))
+        cases = (
+            (SignInModule, 'events_entry', (page(SIGN, payload=(DONE,) * 7),)),
+            (MailModule, 'mail_entry', (self.done,)),
+            (RoamModule, 'roam_entry', (page(ROAM, payload=(100, (), (), (100, 80, 60, 40, 20))),)),
+            (DetectiveModule, 'pass_entry', (tasks, track)),
+        )
+        for module, entry, path in cases:
+            with self.subTest(entry=entry):
+                menu = page(MENU, (Target(entry, (500, 480)),))
+                for start in ((), (self.home,)):
+                    self.sent.clear()
+                    result = self.run_screens(module, *start, menu, *path, self.home)
+                    self.assertTrue(result.returned_home)
+                    self.assertEqual(self.sent[:len(start)+1], ([ESC] if start else []) + [entry])
+                    self.assertEqual(self.sent.count(entry), 1)
+                self.sent.clear()
+                self.run_screens(module, page(MENU))
+                self.assertEqual(self.sent, [])
+
     def test_both_calendar_orders_check_each_once(self):
         menu = page(MENU, (Target('events_entry', (449, 481)),))
         ready = (DONE, READY) + (WAIT,)*5

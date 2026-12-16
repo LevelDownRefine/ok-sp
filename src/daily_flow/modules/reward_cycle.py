@@ -164,11 +164,14 @@ class RewardModule:
 
         try:
             gateway.journal.assert_clear()
-            start = self.page if start_at_open else HOME
-            current = stable(lambda v: v.page == start, budget=36 if pc else 12)
             if pc:
                 from src.daily_flow.modules.pc_cycle import run_pc
+                from src.daily_flow.modules.pc_ui import ENTRY
+                current = stable(lambda v: v.page == HOME or (
+                    v.page == MENU and v.target(ENTRY[self.mode]) is not None), budget=36)
                 return run_pc(self, current, task, gateway, counts, stable, send, check)
+            start = self.page if start_at_open else HOME
+            current = stable(lambda v: v.page == start)
             at_home = current.page == HOME
             if not start_at_open:
                 current = follow(ROUTES[self.mode], current)

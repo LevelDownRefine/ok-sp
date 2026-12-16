@@ -266,14 +266,41 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.assertEqual(observation.items[0].value, 'completed')
         self.assertGreaterEqual(task.executor.next_frame.call_count, 3)
 
-    def test_non_home_start_does_not_send_input(self):
+    def test_open_menu_start_enters_city_without_esc(self):
+        task, emit = load_task()
+        window = FakeLiveWindow()
+        window.view = View(MENU)
+        driver = WindowDriver(window)
+        task.executor = FakeExecutor(driver)
+        configure_estate_only(task)
+        with patch('src.daily_flow.modules.estate._read_estate',
+                   side_effect=lambda *_: window.next_image()):
+            task.run()
+        self.assertEqual(driver.sent, [CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.confirmations, [INCOME])
+        self.assertEqual(window.view.page, HOME)
+        self.assertEqual(emit.call_args.args[1].items[0].value, 'completed')
+
+    def test_unstable_or_invalid_menu_does_not_send_input(self):
+        menu = (View(MENU), income_boxes(), [])
+        for second in ((View(HOME), income_boxes(), []), (View(MENU), [], []),
+                       (View(MENU), income_boxes()*2, [])):
+            task, _ = load_task()
+            driver = FakeDriver()
+            task.executor = FakeExecutor(driver)
+            configure_estate_only(task)
+            with patch('src.daily_flow.modules.estate._read_estate', side_effect=[menu, second]):
+                task.run()
+            self.assertEqual(driver.sent, [])
+
+    def test_city_start_does_not_send_input(self):
         task, emit = load_task()
         driver = FakeDriver()
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
         with patch('src.daily_flow.modules.estate.EstateRun', FakeEstateRun), \
                 patch('src.daily_flow.modules.estate._read_estate',
-                      return_value=(View(MENU), income_boxes(), [])):
+                      return_value=(View(CITY), income_boxes(), [])):
             task.run()
         self.assertEqual(driver.sent, [])
         observation = emit.call_args.args[1]

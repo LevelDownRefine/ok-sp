@@ -21,7 +21,7 @@ class DailyUnifiedTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '一键日常'
-        self.description = '从主界面开始，依次处理勾选的地产、签到、邮件、漫游及侦探行令。运行时请勿操作键鼠。'
+        self.description = '从大世界或主菜单开始，依次处理勾选的地产、签到、邮件、漫游及侦探行令。运行时请勿操作键鼠。'
         self.default_config.update({
             '城市地产': True,
             '活动签到': True,

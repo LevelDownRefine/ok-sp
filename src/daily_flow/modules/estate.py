@@ -9,8 +9,8 @@ from src.daily_flow.estate_runner import (
     estate_error_types,
     run_estate_cycle,
 )
-from src.estate import CITY, HOME
-from src.estate_run import BONUS, ESC, INCOME, EstateRun
+from src.estate import CITY, HOME, MENU
+from src.estate_run import BONUS, ESC, INCOME, EstateRun, button
 
 # 保留普通收益限定集合供回归测试。PC 任务复用独立地产的两项领取与差额规则。
 ESTATE_ALLOWED_ACTIONS = frozenset({ESC, CITY, '地产', INCOME})
@@ -44,15 +44,20 @@ class EstateModule:
         return next_image
 
     @staticmethod
-    def _home_stable(task, next_image, lease) -> bool:
+    def _initial_page(task, next_image, lease) -> str | None:
+        previous = None
         for _ in range(2):
             lease.assert_valid()
-            view, _, _ = next_image()
+            view, boxes, _ = next_image()
             check_task_runtime(task)
-            if view.page != HOME:
-                return False
-            task.sleep(.2)
-        return True
+            if view.page not in (HOME, MENU) or (previous and previous != view.page):
+                return None
+            if view.page == MENU and button(CITY, boxes) is None:
+                return None
+            if previous is None:
+                task.sleep(.2)
+            previous = view.page
+        return previous
 
     def _result(self, cycle: EstateCycleResult, flow: EstateRun) -> ModuleResult:
         if cycle.pending:
@@ -100,15 +105,17 @@ class EstateModule:
                 journal.assert_clear()
             driver = task.executor.interaction.estate_input()
             next_image = self._next_image(task, driver)
-            if not self._home_stable(task, next_image, lease):
+            start = self._initial_page(task, next_image, lease)
+            if start is None:
                 return ModuleResult(
                     module_id=self.module_id,
                     title=self.title,
                     status=ModuleStatus.FAILED,
                     evidence_level=self.evidence_level,
                     returned_home=False,
-                    note='起始页面不是稳定主界面，未发送输入。',
+                    note='未确认稳定主界面或主菜单的城中动向入口，未发送输入。',
                 )
+            flow.expected = start
             cycle = run_estate_cycle(
                 task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,
                 scope='一键日常 · 游戏窗口', allowed_actions=ESTATE_ALLOWED_ACTIONS | {BONUS},

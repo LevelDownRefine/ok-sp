@@ -32,7 +32,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check):
         task.info_set('已核验领取', counts.verified)
         return result
 
-    menu = goto(current, ESC, {MENU})
+    menu = current if current.page == MENU else goto(current, ESC, {MENU})
     entry = ENTRY[module.mode]
     if not menu.target(entry):
         partial = True
