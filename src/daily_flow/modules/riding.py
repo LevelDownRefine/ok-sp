@@ -7,6 +7,7 @@ NEEDS = tuple('ride_' + key for key in (
     'map', 'chosen', 'confirm', 'first', 'second', 'ready', 'final', 'success', 'best',
     'continue', 'items', 'cost', 'skip', 'exit', 'again',
 ))
+LAP_NEEDS = ('ride_lap00', 'ride_lap01', 'ride_lap_total', 'ride_half')
 
 
 def _arrow(mask):
@@ -123,8 +124,41 @@ class Player:
         self.last = None
         self.turn = 0
         self.stopped = 0
+        self.first_frames = 0
+        self.crossing = False
+        self.missed_lap = 0
+        self.lap_result = None
+
+    def _lap(self, find):
+        # 分子、分母各自核对。录像中先到 50%，稍后才计入第二圈。
+        first = find('lap00', 185, 123, 224, 151, .88)
+        second = find('lap01', 185, 123, 224, 151, .88)
+        total = find('lap_total', 215, 122, 255, 151, .85)
+        if not total or bool(first) == bool(second):
+            self.missed_lap += 1
+            if self.first_frames < 2:
+                self.first_frames = 0
+            if self.missed_lap < 3 and not self.crossing:
+                return {'page': 'transition'}
+            return {'page': 'lap_unknown', 'label': '圈数未能确认，已停止按键，请接管'}
+        self.missed_lap = 0
+        if first:
+            if self.crossing:
+                return {'page': 'lap_unknown', 'label': '圈数前后不一致，已停止按键，请接管'}
+            self.first_frames = min(2, self.first_frames+1)
+            return None if self.first_frames == 2 else {'page': 'transition'}
+        if self.first_frames != 2:
+            return {'page': 'lap_unknown', 'label': '当前已在第二圈，未接管比赛'}
+        if not find('half', 37, 117, 122, 158, .90):
+            return {'page': 'lap_unknown', 'label': '已进入第二圈但未核实过线进度，请接管'}
+        if self.crossing:
+            return {'page': 'lap_done', 'label': '首圈已结束，已停止按键，请手动接管第二圈'}
+        self.crossing = True
+        return {'page': 'transition'}
 
     def step(self, frame, task, hit):
+        if self.lap_result is not None:
+            return self.lap_result
         if frame is None or frame.shape[:2] != (1080, 1920):
             self.turn = 0
             return {'page': 'unknown'}
@@ -132,20 +166,37 @@ class Player:
         def find(key, x, y, r, b, threshold=.90):
             return hit('ride_' + key, x, y, r, b, threshold=threshold)
 
+        single = getattr(task, 'config', {}).get('仅测试首圈', False)
         # 同时核实左上比赛状态与底部速度、右下操作标志。倒计时与冲线不输出任何按键。
         if (find('laps', 128, 111, 201, 167, .73)
                 and find('time', 26, 160, 107, 214, .76)
                 and find('hoof', 756, 956, 813, 1018, .84)
                 and find('shift', 1803, 770, 1880, 825, .80)):
+            if single:
+                gate = self._lap(find)
+                if gate is not None:
+                    if gate['page'] != 'transition':
+                        self.lap_result = gate
+                    return gate
             return self._ride(frame, find)
         self.turn = 0
         self.stopped = 0
+        if single and (self.first_frames or self.crossing):
+            self.missed_lap += 1
+            if self.missed_lap < 3 and not self.crossing:
+                if self.first_frames == 1:
+                    self.first_frames = 0
+                return {'page': 'transition'}
+            self.lap_result = {'page': 'lap_unknown', 'label': '比赛标记消失，已停止按键，请接管'}
+            return self.lap_result
         if find('title', 73, 25, 341, 112):
             setup = _menu(frame, find)
             if 'click' in setup:
                 # 选中赛道下方另有赛道，1/3 至 3/3 指赛前确认流程。
                 self.last = False
             return setup
+        if single:
+            return {'page': 'unknown'}
         if find('success', 866, 153, 1053, 244) and find('best', 1159, 240, 1313, 321):
             return _result(find, self.last)
         if find('finish', 1157, 456, 1500, 621, .84):
