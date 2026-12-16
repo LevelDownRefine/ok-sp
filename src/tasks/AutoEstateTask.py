@@ -5,10 +5,12 @@ from ok.ui.qt.kit import icon
 import psutil
 import pywintypes
 
-from src.estate import ESTATE, pair
+from src.daily_flow.actions import ActionGateway, acquire_window_lease
+from src.daily_flow.estate_runner import FrameGate, run_estate_cycle
+from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.estate_local import LocalInput, guard
 from src.estate_live import integrity
-from src.estate_run import EstateRun, ESC, button
+from src.estate_run import EstateRun
 from src.tasks.EstateTask import read_estate
 
 
@@ -26,60 +28,51 @@ class AutoEstateTask(BaseTask):
         flow = EstateRun(monotonic(), stop_uncertain=self.live)
         driver = None
         try:
-            if self.live:
-                driver = self.executor.interaction.estate_input()
-            else:
-                driver = LocalInput(self.executor.method)
-            if self.live:
-                self.info_set('交互方式', 'WGC / OK Pynput 前台')
-                self.info_set('权限级别（助手 / 目标）', f'{integrity(psutil.Process().pid)} / {integrity(driver.identity.pid)}')
-            def next_image():
-                if self.live:
-                    driver.check()
-                else:
-                    guard(driver.target)
-                frame = self.next_frame()
-                size = driver.size if self.live else (1920, 1080)
-                if (frame is None or frame.shape[:2] != size[::-1]
-                        or self.executor.method.hwnd_window is not driver.hwnd_window
-                        or driver.hwnd_window.hwnd != driver.target):
-                    raise RuntimeError('截图或绑定发生变化。')
-                return read_estate(self, frame, .75)
+            with acquire_window_lease() as lease:
+                try:
+                    journal = ActionJournal() if self.live else NoPendingJournal()
+                    if self.live:
+                        journal.assert_clear()
+                        driver = self.executor.interaction.estate_input()
+                    else:
+                        driver = LocalInput(self.executor.method)
+                    if self.live:
+                        self.info_set('交互方式', 'WGC / OK Pynput 前台')
+                        self.info_set('权限级别（助手 / 目标）',
+                                      f'{integrity(psutil.Process().pid)} / {integrity(driver.identity.pid)}')
 
-            while not flow.finished:
-                view, boxes, _ = next_image()
-                self.info_set('识别页面', view.page)
-                if view.page == ESTATE:
-                    self.info_set('普通收益', pair(view.amount))
-                    self.info_set('余额', pair(view.balance))
-                    self.info_set('里程碑可领', str(view.milestone_ready))
-                    self.info_set('冷却秒数', str(view.cooldown))
-                pending = flow.pending
-                action = flow.tick(view, monotonic())
-                if pending and pending != flow.pending:
-                    driver.confirmed(pending)
-                    self.info_set('到账核验', pending)
-                if action:
-                    if self.live and action != ESC:
-                        # 点击前另取一帧，避免页面移动后用上一次 OCR 的坐标。
-                        current, fresh, _ = next_image()
-                        if (current != view or not button(action, fresh)
-                                or monotonic() > flow.deadline):
-                            raise RuntimeError('点击前页面或目标变化，本次未点击。')
-                        boxes = fresh
-                    driver.send(action, boxes)
-                    self.info_set('本次操作', action)
-                if not flow.finished:
-                    self.sleep(.15)
+                    gate = FrameGate()
+
+                    def next_image():
+                        if self.live:
+                            driver.check()
+                        else:
+                            guard(driver.target)
+                        frame = self.next_frame()
+                        gate.accept(frame, self.executor)
+                        size = driver.size if self.live else (1920, 1080)
+                        if (frame.shape[:2] != size[::-1]
+                                or self.executor.method.hwnd_window is not driver.hwnd_window
+                                or driver.hwnd_window.hwnd != driver.target):
+                            raise RuntimeError('截图或绑定发生变化。')
+                        return read_estate(self, frame, .75)
+
+                    cycle = run_estate_cycle(
+                        self, flow, driver, next_image,
+                        gateway=ActionGateway(self, journal), lease=lease,
+                        live=self.live, scope=self.scope,
+                        error_types=(RuntimeError, OSError, psutil.Error, pywintypes.error))
+                    result = cycle.report
+                finally:
+                    if (driver and hasattr(driver, 'hwnd_window')
+                            and driver in driver.hwnd_window.visible_monitors):
+                        driver.hwnd_window.visible_monitors.remove(driver)
         except (RuntimeError, OSError, psutil.Error, pywintypes.error) as error:
             flow.notes.append(str(error))
             if getattr(driver, 'pending', None):
                 flow.notes.append('未核实提交结果，停止领取。')
             self.log_info(str(error))
-        finally:
-            if driver and driver in driver.hwnd_window.visible_monitors:
-                driver.hwnd_window.visible_monitors.remove(driver)
-        result = flow.report(self.scope)
+            result = flow.report(self.scope)
         self.info_set('任务结果', result)
         og.my_app.ready.emit(None, result)
 

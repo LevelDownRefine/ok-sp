@@ -1,0 +1,428 @@
+from dataclasses import replace
+import importlib.util
+from pathlib import Path
+import shutil
+import sys
+from threading import Event
+from time import monotonic
+from types import ModuleType, SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+from src.daily_flow.contracts import ActionPlan, ModuleStatus
+from src.daily_flow.estate_runner import EstateCycleResult, FrameGate, run_estate_cycle
+from src.daily_flow.journal import ActionJournal, NoPendingJournal
+from src.daily_flow.modules.estate import ESTATE_ALLOWED_ACTIONS, EstateModule
+from src.estate import CITY, HOME, MENU, View
+from src.estate_run import BONUS, ESC, INCOME, EstateRun, button
+
+
+class Stopped(Exception):
+    pass
+
+
+class Exiting(Exception):
+    pass
+
+
+def load_task():
+    import src
+
+    class Base:
+        def __init__(self):
+            self.default_config, self.config_type = {}, {}
+            self.exit_after_task = False
+            self.executor = SimpleNamespace(check_enabled=Mock(), exit_event=Event())
+            self.info_set, self.sleep = Mock(), Mock()
+            self.log_info, self.log_warning = Mock(), Mock()
+
+        def next_frame(self):
+            return self.executor.next_frame()
+
+    ok, kit, errors = (ModuleType(name) for name in ('ok', 'ok.ui.qt.kit', 'ok.task.exceptions'))
+    ok.BaseTask = Base
+    ok.og = SimpleNamespace(my_app=SimpleNamespace(ready=SimpleNamespace(emit=Mock())))
+    errors.FinishedException, errors.TaskDisabledException = Exiting, Stopped
+    kit.icon = lambda name: name
+    with patch.dict(sys.modules, {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task.exceptions': errors}):
+        file = Path(src.__file__).parent / 'tasks' / 'DailyUnifiedTask.py'
+        spec = importlib.util.spec_from_file_location('test_daily_unified_entry', file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    obj = module.DailyUnifiedTask()
+    obj.config = dict(obj.default_config)
+    return obj, ok.og.my_app.ready.emit
+
+
+class FakeWindow:
+    def __init__(self, hwnd=7):
+        self.hwnd = hwnd
+        self.visible_monitors = []
+
+
+class FakeDriver:
+    def __init__(self):
+        self.target = 7
+        self.size = (1920, 1080)
+        self.hwnd_window = FakeWindow(self.target)
+        self.pending = None
+        self.sent = []
+        self.confirmations = []
+
+    def check(self):
+        return True
+
+    def send(self, action, boxes):
+        self.sent.append(action)
+        if action in (BONUS, INCOME):
+            self.pending = action
+
+    def confirmed(self, action):
+        self.confirmations.append(action)
+        self.pending = None
+
+
+class FakeExecutor:
+    def __init__(self, driver):
+        self.interaction = SimpleNamespace(estate_input=lambda: driver)
+        self.method = SimpleNamespace(hwnd_window=driver.hwnd_window)
+        self._last_frame_time = 0.0
+        self.next_frame = Mock(side_effect=self._frame)
+        self.check_enabled = Mock()
+        self.exit_event = Event()
+
+    def _frame(self):
+        self._last_frame_time += 0.01
+        return SimpleNamespace(shape=(1080, 1920, 3))
+
+
+class FakeEstateRun:
+    last_allow_extra = None
+
+    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None):
+        FakeEstateRun.last_allow_extra = allow_single_column_extra
+        self.finished = False
+        self.home = False
+        self.pending = None
+        self.deadline = now + 30
+        self.notes = []
+        self.incomplete_evidence = False
+        self.skipped_cooldown = False
+        self.step = 0
+
+    def tick(self, view, now):
+        if self.step == 0:
+            self.step = 1
+            self.pending = INCOME
+            return INCOME
+        if self.step == 1:
+            self.step = 2
+            self.pending = None
+            return None
+        self.finished = True
+        self.home = True
+        return None
+
+    def report(self, scope):
+        return '城市地产 · ' + scope
+
+
+def income_boxes():
+    return [
+        SimpleNamespace(name=CITY, x=380, y=570, width=40, height=20),
+        SimpleNamespace(name='地产', x=470, y=570, width=60, height=20),
+        SimpleNamespace(name=INCOME, x=345, y=106, width=30, height=12),
+    ]
+
+
+def configure_estate_only(task):
+    task.config.update({
+        '自动执行授权': True, '城市地产': True, '活动签到': False,
+        '城中漫游/足迹': False, '邮件': False, '历练': False, '保存执行报告': False,
+    })
+
+
+def replay(sequence):
+    views = iter(sequence)
+
+    def next_image():
+        return next(views), income_boxes(), []
+    return next_image
+
+
+def shared_cycle(source, flow, driver, *, live=False, allowed_actions=None):
+    task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock())
+    next_image = source if callable(source) else replay(source)
+    lease = WindowLeaseManager().acquire()
+    try:
+        gateway = ActionGateway(task, NoPendingJournal())
+        cycle = run_estate_cycle(
+            task, flow, driver, next_image, gateway=gateway, lease=lease,
+            live=live, scope='test', allowed_actions=allowed_actions)
+        return cycle, task
+    finally:
+        lease.release()
+
+
+def legacy_cycle(source, flow, driver, *, live=False):
+    task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock())
+    next_image = source if callable(source) else replay(source)
+    try:
+        while not flow.finished:
+            view, boxes, _ = next_image()
+            pending = flow.pending
+            action = flow.tick(view, monotonic())
+            if pending and pending != flow.pending:
+                driver.confirmed(pending)
+            if action:
+                if live and action != ESC:
+                    current, fresh, _ = next_image()
+                    if (current != view or not button(action, fresh)
+                            or monotonic() > flow.deadline):
+                        raise RuntimeError('点击前页面或目标变化，本次未点击。')
+                    boxes = fresh
+                driver.send(action, boxes)
+            if not flow.finished:
+                task.sleep(.15)
+    except (RuntimeError, OSError) as error:
+        flow.notes.append(str(error))
+        if getattr(driver, 'pending', None):
+            flow.notes.append('未核实提交结果，停止领取。')
+        task.log_info(str(error))
+    return (flow.report('test'), flow.home, flow.pending,
+            list(driver.sent), list(driver.confirmations))
+
+
+class WindowDriver(FakeDriver):
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+
+    def send(self, action, boxes):
+        super().send(action, boxes)
+        self.window.advance(action)
+
+
+class FakeLiveWindow:
+    def __init__(self):
+        self.view = View(HOME)
+
+    def next_image(self):
+        return self.view, income_boxes(), []
+
+    def advance(self, action):
+        page = self.view.page
+        if action == ESC:
+            if page == '城市地产':
+                self.view = View(CITY)
+            else:
+                self.view = View({HOME: MENU, CITY: MENU, MENU: HOME}.get(page, HOME))
+        elif action == CITY:
+            self.view = View(CITY)
+        elif action == '地产':
+            self.view = View('城市地产', (33, 0), (1, 0), (90, 40), True, None,
+                             (10, 30), 1, False, False)
+        elif action == INCOME:
+            self.view = replace(self.view, amount=(0, 0), balance=(123, 40),
+                                available=False, cooldown=299)
+
+
+def standard_views():
+    start = View('城市地产', (33, 0), (1, 0), (90, 40), True, None, (10, 30), 1, False, False)
+    paid = replace(start, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
+    return ([View(HOME), View(HOME), View(MENU), View(MENU), View(CITY), View(CITY),
+             start, start, paid, paid, View(CITY), View(CITY), View(MENU), View(MENU),
+             View(HOME), View(HOME)])
+
+
+class DailyUnifiedEstateTests(unittest.TestCase):
+    def test_unauthorized_task_sends_no_input_and_emits_report(self):
+        task, emit = load_task()
+        task.config.update({'自动执行授权': False, '保存执行报告': False})
+        task.executor.next_frame = Mock()
+        task.run()
+        task.executor.next_frame.assert_not_called()
+        observation = emit.call_args.args[1]
+        self.assertEqual(observation.page, '一键日常')
+        self.assertTrue(observation.items)
+        self.assertTrue(all(item.value == 'not_authorized' for item in observation.items))
+
+    def test_authorized_task_uses_fake_executor_driver_and_frames(self):
+        task, emit = load_task()
+        driver = FakeDriver()
+        task.executor = FakeExecutor(driver)
+        configure_estate_only(task)
+        with patch('src.daily_flow.modules.estate.EstateRun', FakeEstateRun), \
+                patch('src.daily_flow.modules.estate._read_estate',
+                      return_value=(View(HOME), income_boxes(), [])):
+            task.run()
+        self.assertEqual(driver.sent, [INCOME])
+        self.assertEqual(driver.confirmations, [INCOME])
+        self.assertIs(FakeEstateRun.last_allow_extra, False)
+        observation = emit.call_args.args[1]
+        self.assertEqual(len(observation.items), 1)
+        self.assertEqual(observation.items[0].name, '城市地产')
+        self.assertEqual(observation.items[0].value, 'completed')
+        self.assertGreaterEqual(task.executor.next_frame.call_count, 3)
+
+    def test_non_home_start_does_not_send_input(self):
+        task, emit = load_task()
+        driver = FakeDriver()
+        task.executor = FakeExecutor(driver)
+        configure_estate_only(task)
+        with patch('src.daily_flow.modules.estate.EstateRun', FakeEstateRun), \
+                patch('src.daily_flow.modules.estate._read_estate',
+                      return_value=(View(MENU), income_boxes(), [])):
+            task.run()
+        self.assertEqual(driver.sent, [])
+        observation = emit.call_args.args[1]
+        self.assertEqual(observation.items[0].name, '城市地产')
+        self.assertEqual(observation.items[0].state, '未知')
+
+    def test_cancel_during_ocr_prevents_input(self):
+        task, _ = load_task()
+        driver = FakeDriver()
+        task.executor = FakeExecutor(driver)
+        configure_estate_only(task)
+
+        def cancel(_task, _frame, _threshold):
+            task.executor.exit_event.set()
+            return View(HOME), income_boxes(), []
+
+        with patch('src.daily_flow.modules.estate._read_estate', side_effect=cancel):
+            with self.assertRaises(Exiting):
+                task.run()
+        self.assertEqual(driver.sent, [])
+
+    def test_duplicate_frame_rejected(self):
+        gate = FrameGate()
+        executor = SimpleNamespace(_last_frame_time=10.0)
+        frame = object()
+        gate.accept(frame, executor)
+        with self.assertRaises(RuntimeError):
+            gate.accept(frame, executor)
+        with self.assertRaises(RuntimeError):
+            gate.accept(object(), executor)
+        executor._last_frame_time = 10.1
+        self.assertIs(gate.accept(frame, executor), frame)
+        no_stamp = FrameGate()
+        fake = object()
+        no_stamp.accept(fake, SimpleNamespace())
+        with self.assertRaises(RuntimeError):
+            no_stamp.accept(fake, SimpleNamespace())
+
+    def test_real_estate_run_through_shared_runner(self):
+        driver = FakeDriver()
+        flow = EstateRun(monotonic(), stop_uncertain=False)
+        cycle, _ = shared_cycle(standard_views(), flow, driver,
+                                allowed_actions=ESTATE_ALLOWED_ACTIONS)
+        self.assertTrue(cycle.home)
+        self.assertEqual(cycle.error, '')
+        self.assertEqual(cycle.mutating_actions, 1)
+        self.assertEqual(cycle.verified_actions, 1)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.confirmations, [INCOME])
+
+    def test_original_and_shared_runner_equivalence(self):
+        legacy_driver, shared_driver = FakeDriver(), FakeDriver()
+        legacy = legacy_cycle(standard_views(), EstateRun(monotonic()), legacy_driver)
+        shared, _ = shared_cycle(standard_views(), EstateRun(monotonic()), shared_driver)
+        self.assertEqual(legacy, (shared.report, shared.home, shared.pending,
+                                  shared_driver.sent, shared_driver.confirmations))
+
+    def test_live_shared_cycle_equivalence(self):
+        legacy_window = FakeLiveWindow()
+        legacy_driver = WindowDriver(legacy_window)
+        legacy = legacy_cycle(legacy_window.next_image,
+                              EstateRun(monotonic(), stop_uncertain=True), legacy_driver, live=True)
+        shared_window = FakeLiveWindow()
+        shared_driver = WindowDriver(shared_window)
+        shared, _ = shared_cycle(shared_window.next_image,
+                                 EstateRun(monotonic(), stop_uncertain=True), shared_driver,
+                                 live=True, allowed_actions=ESTATE_ALLOWED_ACTIONS)
+        self.assertEqual(legacy, (shared.report, shared.home, shared.pending,
+                                  shared_driver.sent, shared_driver.confirmations))
+        self.assertEqual(shared_driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(shared_driver.confirmations, [INCOME])
+
+    def test_unverified_action_blocked(self):
+        milestone = View('城市地产', (0, 0), (1, 0), (90, 40), False, 100,
+                         (10, 30), 1, False, True)
+        sequence = [View(HOME), View(HOME), View(MENU), View(MENU), View(CITY), View(CITY),
+                    milestone, milestone, View(CITY), View(CITY), View(MENU), View(MENU),
+                    View(HOME), View(HOME)]
+        driver = FakeDriver()
+        cycle, _ = shared_cycle(sequence, EstateRun(monotonic()), driver,
+                                allowed_actions=ESTATE_ALLOWED_ACTIONS)
+        self.assertNotIn(BONUS, driver.sent)
+        self.assertEqual(cycle.locked_actions, (BONUS,))
+        self.assertTrue(cycle.home)
+        self.assertIn('已锁定', '；'.join(cycle.notes))
+
+    def test_unknown_milestone_marks_incomplete_not_completed(self):
+        start = View('城市地产', (33, 0), (1, 0), (90, 40), True, None,
+                     (10, 30), 1, False, None)
+        paid = replace(start, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
+        sequence = [View(HOME), View(HOME), View(MENU), View(MENU), View(CITY), View(CITY),
+                    start, start, paid, paid, View(CITY), View(CITY), View(MENU), View(MENU),
+                    View(HOME), View(HOME)]
+        driver = FakeDriver()
+        cycle, _ = shared_cycle(sequence, EstateRun(monotonic()), driver,
+                                allowed_actions=ESTATE_ALLOWED_ACTIONS)
+        self.assertTrue(cycle.incomplete_evidence)
+        self.assertTrue(cycle.home)
+        result = EstateModule()._result(cycle, SimpleNamespace(home=True))
+        self.assertEqual(result.status, ModuleStatus.PARTIAL)
+
+    def test_fresh_page_changed_before_esc(self):
+        driver = FakeDriver()
+        cycle, _ = shared_cycle([View(HOME), View(HOME), View(MENU)],
+                                EstateRun(monotonic()), driver, live=True)
+        self.assertEqual(driver.sent, [])
+        self.assertIn('返回前页面变化', cycle.error)
+
+    def test_incomplete_partial_and_locked_reporting(self):
+        module = EstateModule()
+        flow = SimpleNamespace(home=True)
+        base = dict(report='', home=True, pending=None, actions=0, mutating_actions=0,
+                    verified_actions=0)
+        self.assertEqual(module._result(EstateCycleResult(**base, incomplete_evidence=True), flow).status,
+                         ModuleStatus.UNCONFIRMED)
+        self.assertEqual(module._result(EstateCycleResult(**base, skipped_cooldown=True), flow).status,
+                         ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertEqual(module._result(EstateCycleResult(**base), flow).status,
+                         ModuleStatus.SKIPPED_NO_WORK)
+        self.assertEqual(module._result(EstateCycleResult(
+            **{**base, 'mutating_actions': 1, 'verified_actions': 1}, locked_actions=(BONUS,)), flow).status,
+            ModuleStatus.PARTIAL)
+        self.assertEqual(module._result(EstateCycleResult(
+            **{**base, 'mutating_actions': 1, 'verified_actions': 1}, incomplete_evidence=True), flow).status,
+            ModuleStatus.PARTIAL)
+
+    def test_local_journal_ignores_live_pending_files(self):
+        tmp = Path(__file__).resolve().parent / '.tmp-local-pending'
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / 'estate.txt').write_text('live pending', encoding='utf8')
+        journal = ActionJournal(tmp / 'daily.json', tmp / 'estate.txt')
+        with self.assertRaises(RuntimeError):
+            journal.assert_clear()
+        task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock())
+        driver = FakeDriver()
+        lease = WindowLeaseManager().acquire()
+        try:
+            gateway = ActionGateway(task, NoPendingJournal())
+            receipt = gateway.dispatch(
+                ActionPlan('estate', 'a1', HOME, ESC, '导航', timeout=5.0), lease,
+                driver=driver, observe_fresh=lambda: (View(HOME), income_boxes()),
+                target_ok=lambda *_: True, driver_managed_pending=True)
+            self.assertTrue(receipt.dispatched)
+        finally:
+            lease.release()
+        self.assertEqual(driver.sent, [ESC])
+
+
+if __name__ == '__main__':
+    unittest.main()

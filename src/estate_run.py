@@ -17,9 +17,12 @@ def button(action, boxes):
 
 
 class EstateRun:
-    def __init__(self, now, stop_uncertain=False):
+    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None):
         self.session = EstateSession()
         self.stop_uncertain = stop_uncertain
+        self.allow_single_column_extra = allow_single_column_extra
+        self.skipped_cooldown = False
+        self.incomplete_evidence = False
         self.expected = HOME
         self.deadline = now + 30  # 首轮含 OCR 初始化
         self.returning = self.finished = self.home = False
@@ -82,7 +85,8 @@ class EstateRun:
             change = delta(old, view)
             if self.session.verified and change == old.amount:
                 self.notes.append(self.session.receipt.rstrip('。') + ' ' + clock(view.cooldown))
-            elif (self.stop_uncertain and self.session.before == old and all(old.amount)
+            elif (self.stop_uncertain and self.allow_single_column_extra is not False
+                    and self.session.before == old and all(old.amount)
                     and None not in change and view.amount == (0, 0) and not view.available
                     and old.rate == view.rate and old.stage == view.stage
                     and old.milestone == view.milestone and old.milestone_ready == view.milestone_ready
@@ -100,14 +104,17 @@ class EstateRun:
         elif view.milestone_ready is False:
             self.notes.append('里程碑未亮，跳过。')
         elif view.milestone_ready is None:
+            self.incomplete_evidence = True
             self.notes.append('里程碑证据不足，跳过。')
 
         # 冷却只属于普通收益。已确认可领的里程碑单独核账。
         if view.cooldown is not None and not view.milestone_ready:
+            self.skipped_cooldown = True
             self.notes.append('普通收益冷却 ' + clock(view.cooldown) + '，直接跳过。')
             return self._leave(now)
         if ((view.cooldown is None and not view.ready) or None in view.balance + view.amount + view.rate
                 or view.stage is None):
+            self.incomplete_evidence = True
             self.notes.append('收益或基线不完整，未提交。')
             return self._leave(now)
         self.before = view
