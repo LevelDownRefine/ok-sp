@@ -3,6 +3,7 @@ from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
 from src.daily_flow.modules.reward_cycle import FlowError
 from src.daily_flow.modules.pc_ui import ENTRY
+from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
 from src.daily_flow.modules.signin import READY, DONE
 
 
@@ -38,7 +39,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check):
         notes.append('菜单入口未匹配，未点击')
         current = menu
     else:
-        pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM}}
+        pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM}, 'detective': {TRACK, TASKS}}
         current = goto(menu, entry, pages[module.mode])
     if current.page in (SIGN, EVENTS):
         # 活动可能停在任一页。先处理当前活动，核验后只切换一次，不循环切页。
@@ -75,6 +76,30 @@ def run_pc(module, current, task, gateway, counts, stable, send, check):
                 notes.append(f'{title}入口未匹配，未点击')
                 break
             current = goto(current, key, {destination})
+    elif current.page in (TRACK, TASKS):
+        # 先收纪事经验，升级后重读行录。只接受相同页签的新画面回执。
+        if current.page == TRACK:
+            current = goto(current, 'pass_tasks_tab', {TASKS})
+        for kind, label in ((TASKS, '纪事'), (TRACK, '行录')):
+            if kind == TRACK:
+                xp = current.payload[1:4]
+                current = goto(current, 'pass_track_tab', {TRACK})
+                if current.payload[1:4] != xp:
+                    raise FlowError('行令切页后等级或经验不一致，未提交行录领取')
+            state = current.payload[0]
+            if state == 'done':
+                notes.append(label+'当前无待领')
+            elif state == 'ready' and current.target(kind+'_claim'):
+                before = current
+                current = claim(current, kind+'_claim', lambda v: pass_verified(before, v))
+                if kind == TASKS:
+                    notes.append(f'纪事经验 +{current.payload[3]-before.payload[3]}')
+                else:
+                    notes.append(f'行录 {current.payload[1]} 级已核验')
+            else:
+                partial = True
+                notes.append(label+'奖励状态未确认，未领取')
+        current = goto(current, ESC, {HOME, MENU})
     elif current.page == MAIL:
         if current.payload == ('all_ready',):
             current = claim(current, 'mail_all', lambda v: v.page == MAIL and v.payload == ('all_done',))

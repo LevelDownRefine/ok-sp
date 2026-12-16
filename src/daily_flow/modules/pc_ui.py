@@ -4,16 +4,18 @@ from src.daily_flow.modules.reward_ui import (
     Feature, Snapshot, Target, unique_hit,
 )
 from src.daily_flow.modules.signin import DONE, READY, WAIT
+from src.daily_flow.modules import detective
 
 COMMON = ('hud_h', 'hud_j', 'hud_esc', 'hud_alt', 'menu_anchor', 'menu_label',
           'obtained', 'mail_got', 'close_text')
-ENTRY = {'signin': 'events_entry', 'mail': 'mail_entry', 'roam': 'roam_entry'}
+ENTRY = {'signin': 'events_entry', 'mail': 'mail_entry', 'roam': 'roam_entry', 'detective': 'pass_entry'}
 NEEDS = {
     'signin': ('events_anchor', 'sign_anchor', 'sign_entry', 'calendar', 'gem', 'tomorrow', 'cal_next',
                'sign_ready', 'sign_done', 'sign_wait', 'calendar_ready',
                'calendar_wait', 'calendar_done'),
     'mail': ('mail_anchor', 'mail_footer', 'all_text', 'all_off', 'all_dim', 'single_on'),
     'roam': ('roam', 'foot', 'roam_claim', 'gift', 'gift_bright', 'gift_locked', 'gift_done', 'lit1', 'lit2'),
+    'detective': detective.NEEDS,
 }
 
 
@@ -111,7 +113,7 @@ def read_pc(frame, task, features, mode):
         if home or not (menu and label):
             return Snapshot()
         box = {'signin': (375, 445, 520, 512), 'mail': (1381, 296, 1450, 357),
-               'roam': (501, 445, 619, 515)}[mode]
+               'roam': (501, 445, 619, 515), 'detective': (1395, 392, 1535, 516)}[mode]
         key = ENTRY[mode]
         pos = hit(key, *box, threshold=.85)
         return page(MENU, (Target(key, pos),) if pos else ())
@@ -119,13 +121,16 @@ def read_pc(frame, task, features, mode):
     mail = mode == 'mail' and hit('mail_anchor', 48, 22, 222, 115)
     footer = mode == 'mail' and hit('mail_footer', 79, 939, 251, 1026, threshold=.85)
     roam = mode == 'roam' and hit('roam', 290, 191, 497, 281)
+    pass_header = mode == 'detective' and detective.marker(hit)
     if home:
         # 转场时有时仍能看到底层 HUD，不向输入层交付相互矛盾的目标。
-        if events or mail or footer or roam:
+        if events or mail or footer or roam or pass_header:
             return Snapshot()
         if task is not None:
             task.info_set('主界面复核', f'模板 H,{"Alt" if alt else "Esc"},{"Tab" if tab else "J"}')
         return page(HOME)
+    if pass_header:
+        return detective.read_pass(frame, task, hit)
     if events:
         opening = hit('sign_anchor', 1681, 146, 1854, 223)
         calendar = hit('calendar', 1560, 172, 1869, 304)

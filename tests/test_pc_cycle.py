@@ -8,6 +8,7 @@ from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules.mail import MailModule
+from src.daily_flow.modules.detective import DetectiveModule, TASKS, TRACK
 from src.daily_flow.modules.pc_ui import page, read_pc
 from src.daily_flow.modules.reward_ui import (
     CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, PC, ROAM, SIGN, Profile, Snapshot, Target,
@@ -125,6 +126,36 @@ class PcCycleTests(unittest.TestCase):
         self.assertEqual(result.verified_actions, 1)
         self.assertTrue(result.returned_home)
         self.assertFalse(self.journal.has_pending())
+
+    def test_pass_collects_experience_before_track_and_stops_after_receipts(self):
+        menu = page(MENU, (Target('pass_entry', (1466, 460)),))
+        tasks_tab = Target('pass_tasks_tab', (888, 64))
+        track_tab = Target('pass_track_tab', (797, 64))
+        track = page(TRACK, (tasks_tab,), ('done', 15, 400, 6400, False, True))
+        tasks = page(TASKS, (track_tab, Target('pass_tasks_claim', (1404, 989))),
+                     ('ready', 15, 400, 6400, False, True))
+        gained = page(TASKS, (track_tab,), ('done', 16, 200, 7200, True, False))
+        earned = page(TRACK, (tasks_tab, Target('pass_track_claim', (1404, 989))),
+                      ('ready', 16, 200, 7200, True, False))
+        done = page(TRACK, (tasks_tab,), ('done', 16, 200, 7200, False, False))
+        result = self.run_screens(DetectiveModule, self.home, menu, track, tasks, gained, earned,
+                                  self.overlay, done, menu, self.home)
+        self.assertEqual(self.sent, [ESC, 'pass_entry', 'pass_tasks_tab', 'pass_tasks_claim',
+                                     'pass_track_tab', 'pass_track_claim', CLOSE, ESC, ESC])
+        self.assertEqual(result.verified_actions, 2)
+        self.assertTrue(result.returned_home)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_pass_unconfirmed_experience_never_advances_to_track(self):
+        menu = page(MENU, (Target('pass_entry', (1466, 460)),))
+        tab = Target('pass_track_tab', (797, 64))
+        tasks = page(TASKS, (tab, Target('pass_tasks_claim', (1404, 989))),
+                     ('ready', 15, 400, 6400, False, True))
+        conflict = page(TASKS, (tab,), ('done', 16, 200, 7100, True, False))
+        result = self.run_screens(DetectiveModule, self.home, menu, tasks, conflict)
+        self.assertEqual(self.sent, [ESC, 'pass_entry', 'pass_tasks_claim'])
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertTrue(self.journal.has_pending())
 
     def test_mail_overlay_is_not_a_receipt(self):
         result = self.mail(self.home, self.menu, self.ready, self.overlay, self.ready)

@@ -156,7 +156,16 @@ class LiveInput(PynputInteraction):
 
     def send_reward_point(self, action, point, guard):
         # Caller has validated a same-frame target and reserved its journal entry.
-        if action not in {'events_entry', 'sign_entry', 'calendar_entry', 'mail_entry', 'roam_entry',
+        pass_areas = {
+            'pass_entry': (1395, 392, 1535, 516),
+            'pass_tasks_tab': (850, 27, 931, 103), 'pass_track_tab': (760, 25, 836, 102),
+            'pass_track_claim': (1314, 950, 1498, 1025), 'pass_tasks_claim': (1314, 950, 1498, 1025),
+        }
+        if action in pass_areas:
+            l, t, r, b = pass_areas[action]
+            if not (l <= point[0] < r and t <= point[1] < b):
+                raise RuntimeError('行令目标超出页签或领取范围')
+        elif action not in {'events_entry', 'sign_entry', 'calendar_entry', 'mail_entry', 'roam_entry',
                           'signin_claim', 'mail_claim', 'reward_close_overlay',
                           'calendar_claim', 'mail_all', 'roam_claim', 'footprint_claim'}:
             raise RuntimeError('不支持的日常输入')

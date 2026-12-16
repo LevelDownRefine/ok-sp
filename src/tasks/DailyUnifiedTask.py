@@ -7,6 +7,7 @@ from src.daily_flow.actions import ActionGateway
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
 from src.daily_flow.modules.estate import EstateModule
+from src.daily_flow.modules.detective import DetectiveModule
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.roam import RoamModule
 from src.daily_flow.modules.signin import SignInModule
@@ -20,12 +21,13 @@ class DailyUnifiedTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '一键日常'
-        self.description = '从主界面开始，按顺序领取地产、签到、邮件及漫游奖励。运行时请勿操作键鼠。'
+        self.description = '从主界面开始，依次处理勾选的地产、签到、邮件、漫游及侦探行令。运行时请勿操作键鼠。'
         self.default_config.update({
             '城市地产': True,
             '活动签到': True,
-            '城中漫游/足迹': True,
             '邮件': True,
+            '城中漫游/足迹': True,
+            '侦探行令': False,
             '保存执行报告': True,
             '总超时（秒）': 600,
         })
@@ -35,13 +37,14 @@ class DailyUnifiedTask(BaseTask):
         try:
             profiles = load_local_profiles()
         except ValueError as error:
-            self.log_warning(f'本地配置无效，签到、邮件、漫游不运行：{error}', screenshot=False)
+            self.log_warning(f'本地配置无效，签到、邮件、漫游和行令不运行：{error}', screenshot=False)
             profiles = {}
         return [
             EstateModule(),
             SignInModule(profiles.get('signin')),
             MailModule(profiles.get('mail')),
             RoamModule(profiles.get('roam')),
+            DetectiveModule(profiles.get('detective')),
         ]
 
     def check_runtime(self):
@@ -56,6 +59,7 @@ class DailyUnifiedTask(BaseTask):
         config = dict(getattr(self, 'config', None) or self.default_config)
         # 一次性手动任务。显式禁用始终优先，旧设置无需迁移。
         config.setdefault('自动执行授权', True)
+        config.setdefault('侦探行令', False)
         self.check_runtime()
         journal = ActionJournal()
         gateway = ActionGateway(self, journal)

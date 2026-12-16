@@ -118,7 +118,9 @@ class RewardModule:
                 if pc:
                     task.info_set('当前页面', view.page)
                 # 进场动画中能先看到侧栏，卡片状态稍后才会稳定。
-                if pc and view.page == EVENTS and view.payload in (('unknown',), ('other',)) and attempt < 9:
+                if (pc and attempt < 9 and
+                        ((view.page == EVENTS and view.payload in (('unknown',), ('other',))) or
+                         (self.mode == 'detective' and view.payload[:1] == ('unknown',)))):
                     previous = None
                 elif predicate(view):
                     if previous == view:

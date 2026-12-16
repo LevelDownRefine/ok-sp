@@ -73,6 +73,7 @@ class ActionJournal:
             raise PendingOperationError('地产待核验记录存在')
         record = self._read()
         allowed = {'signin': {'signin_claim', 'calendar_claim'},
+                   'detective': {'pass_track_claim', 'pass_tasks_claim'},
                    'mail': {'mail_claim', 'mail_all'}, 'roam': {'footprint_claim'}}
         if (not isinstance(record, dict) or record.get('token') != token
                 or module_id not in allowed or record.get('module_id') != module_id
