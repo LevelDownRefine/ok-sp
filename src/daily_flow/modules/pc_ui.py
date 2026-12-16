@@ -9,6 +9,7 @@ from src.daily_flow.modules import detective
 COMMON = ('hud_h', 'hud_j', 'hud_esc', 'hud_alt', 'menu_anchor', 'menu_label',
           'obtained', 'mail_got', 'close_text')
 ENTRY = {'signin': 'events_entry', 'mail': 'mail_entry', 'roam': 'roam_entry', 'detective': 'pass_entry'}
+TODO_TRAINING = 'todo_training'
 NEEDS = {
     'signin': ('events_anchor', 'sign_anchor', 'sign_entry', 'calendar', 'gem', 'tomorrow', 'cal_next',
                'sign_ready', 'sign_done', 'sign_wait', 'calendar_ready',
@@ -25,6 +26,8 @@ def templates(mode, *, required_only=False):
         keys.append('hud_tab')
         if mode == 'signin':
             keys.append('calendar_menu')
+        if mode == 'roam':
+            keys.extend(('todo_training', 'training_on', 'roam_off'))
     return ['sp_auto_' + k for k in keys]
 
 
@@ -121,10 +124,11 @@ def read_pc(frame, task, features, mode):
     mail = mode == 'mail' and hit('mail_anchor', 48, 22, 222, 115)
     footer = mode == 'mail' and hit('mail_footer', 79, 939, 251, 1026, threshold=.85)
     roam = mode == 'roam' and hit('roam', 290, 191, 497, 281)
+    training = mode == 'roam' and hit('todo_training', 26, 24, 222, 110)
     pass_header = mode == 'detective' and detective.marker(hit)
     if home:
         # 转场时有时仍能看到底层 HUD，不向输入层交付相互矛盾的目标。
-        if events or mail or footer or roam or pass_header:
+        if events or mail or footer or roam or training or pass_header:
             return Snapshot()
         if task is not None:
             task.info_set('主界面复核', f'模板 H,{"Alt" if alt else "Esc"},{"Tab" if tab else "J"}')
@@ -169,11 +173,24 @@ def read_pc(frame, task, features, mode):
                 return Snapshot()
             return page(MAIL, payload=('all_done',))
         return Snapshot()
+    if training:
+        # 待办事项有时默认落在历练。只交付未选中的漫游页签，不接受弹层下的暗背景。
+        tab_pos = hit('roam_off', 279, 201, 484, 277)
+        if (roam or not tab_pos or not hit('training_on', 593, 205, 710, 276)
+                or frame[225:255, 540:600, :3].mean() <= 135
+                or frame[225:255, 251:295, :3].mean() >= 55):
+            return Snapshot()
+        return Snapshot(TODO_TRAINING, (Target('roam_tab', tab_pos),))
     if roam:
         if not hit('foot', 215, 732, 352, 880):
+            if task is not None:
+                task.info_set('漫游复核', '已选中漫游，等待足迹面板')
             return Snapshot()
         from src.daily_flow.modules.roam import read_roam
-        return read_roam(frame, task, hit)
+        result = read_roam(frame, task, hit)
+        if task is not None and result.page != ROAM:
+            task.info_set('漫游复核', '足迹面板已显示，任务或档位未确认')
+        return result
     if mode == 'mail' and not (h or tab or j or esc or alt):
         return Snapshot()
     if task is not None:

@@ -2,7 +2,7 @@
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
 from src.daily_flow.modules.reward_cycle import FlowError
-from src.daily_flow.modules.pc_ui import ENTRY
+from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
 from src.daily_flow.modules.signin import READY, DONE
 
@@ -39,8 +39,11 @@ def run_pc(module, current, task, gateway, counts, stable, send, check):
         notes.append('菜单入口未匹配，未点击')
         current = menu
     else:
-        pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM}, 'detective': {TRACK, TASKS}}
+        pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM, TODO_TRAINING}, 'detective': {TRACK, TASKS}}
         current = goto(menu, entry, pages[module.mode])
+        if current.page == TODO_TRAINING:
+            current = goto(current, 'roam_tab', {ROAM})
+            notes.append('从历练切回城中漫游')
     if current.page in (SIGN, EVENTS):
         # 活动可能停在任一页。先处理当前活动，核验后只切换一次，不循环切页。
         if current.page == EVENTS and current.payload == ('other',):
@@ -111,7 +114,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check):
     elif current.page == ROAM:
         submitted = set()
         for _ in range(12):
-            total, rows, gifts, done = current.payload
+            total, rows, gifts, done = current.payload[:4]
+            task.info_set('漫游复核', f'足迹 {total}，可领任务 {len(rows)}，可领礼盒 {len(gifts)}，已领礼盒 {len(done)}')
             if not rows and not gifts:
                 break
             key = 'roam_claim' if rows else 'footprint_claim'
@@ -121,6 +125,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check):
             submitted.add(identity)
             before = current
             current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows)
+            if rows and current.payload[0] == total:
+                notes.append(f'五档已领，按列表变化确认 {len(rows)-len(current.payload[1])} 项任务，足迹仍为 {total}')
         if current.payload[1] or current.payload[2]:
             partial = True
             notes.append('达到本轮领取上限')

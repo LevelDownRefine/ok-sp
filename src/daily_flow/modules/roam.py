@@ -1,5 +1,5 @@
 """只处理漫游页可见的满进度任务和亮起的足迹礼盒。"""
-from src.daily import READY, TIERS, Word, _list_tasks, words_from_boxes
+from src.daily import DONE, READY, TIERS, TODO, Word, _list_tasks, words_from_boxes
 from src.daily_flow.modules.reward_ui import ROAM, Snapshot, Target
 from src.daily_flow.modules.pc_ui import _red, page
 from src.daily_flow.modules.reward_cycle import RewardModule
@@ -80,7 +80,31 @@ def read_roam(frame, task, hit):
     elif ready:
         targets = (Target('footprint_claim', (328, ready[0][1])),)
     payload = (total, tuple((n, v) for n, v, _ in claims), tuple(v for v, _ in ready), tuple(done))
+    if len(done) == len(TIERS):
+        # 五档均已勾选时仍可能有任务可领。保留同帧可见行，核对领取后列表的变化。
+        marks = [Word('sp_claim', x/1920, y/1080) for _, _, (x, y) in claims]
+        payload += (tuple(_list_tasks(rows, marks)),)
     return page(ROAM, targets, payload)
+
+
+def _full_receipt(before, after):
+    if len(before) != 5 or len(after) != 5:
+        return False
+    total, rows, gifts, done, old = before
+    new_total, remaining, new_gifts, new_done, new = after
+    count = len(rows) - len(remaining)
+    if (total != new_total or total < max(TIERS) or gifts or new_gifts
+            or set(done) != set(TIERS) or done != new_done or count <= 0
+            or remaining != rows[count:] or not new):
+        return False
+    removed = {name for name, _ in rows[:count]}
+    if removed <= {item.name for item in new if item.state == DONE}:
+        return True
+    # 无分数增量时，单凭按钮消失不能确认。原列表中紧随已领行的任务必须移到首行。
+    return (len(old) > count and tuple(item.name for item in old[:count]) == tuple(n for n, _ in rows[:count])
+            and all(item.state == READY for item in old[:count])
+            and not any(item.name in removed for item in new)
+            and old[count] == new[0] and new[0].state in (TODO, READY))
 
 
 class RoamModule(RewardModule):
@@ -89,11 +113,13 @@ class RoamModule(RewardModule):
 
     @staticmethod
     def verified(before, after):
-        if after.page != ROAM or len(after.payload) != 4:
+        if before.page != ROAM or after.page != ROAM or any(len(v.payload) not in (4, 5) for v in (before, after)):
             return False
-        total, rows, gifts, done = before.payload
-        new_total, new_rows, new_gifts, new_done = after.payload
+        total, rows, gifts, done = before.payload[:4]
+        new_total, new_rows, new_gifts, new_done = after.payload[:4]
         if rows:
+            if new_total == total:
+                return _full_receipt(before.payload, after.payload)
             remaining = dict(new_rows)
             if any(name in remaining and remaining[name] != value for name, value in rows):
                 return False

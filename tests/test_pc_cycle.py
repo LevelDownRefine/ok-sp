@@ -9,7 +9,8 @@ from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.detective import DetectiveModule, TASKS, TRACK
-from src.daily_flow.modules.pc_ui import page, read_pc
+from src.daily_flow.modules.pc_ui import TODO_TRAINING, page, read_pc
+from src.daily import Item, TODO as ROAM_TODO, READY as ROAM_READY
 from src.daily_flow.modules.reward_ui import (
     CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, PC, ROAM, SIGN, Profile, Snapshot, Target,
 )
@@ -170,3 +171,44 @@ class PcCycleTests(unittest.TestCase):
         self.assertFalse(RoamModule.verified(before, page(ROAM, payload=(99, (), (20,), ()))))
         self.assertFalse(RoamModule.verified(after, page(ROAM, payload=(100, (), (100,), (80, 60, 40, 20)))))
         self.assertTrue(RoamModule.verified(after, page(ROAM, payload=(100, (), (), (100, 80, 60, 40, 20)))))
+
+    def test_training_landing_switches_once_and_requires_roam(self):
+        menu = page(MENU, (Target('roam_entry', (559, 481)),))
+        landing = Snapshot(TODO_TRAINING, (Target('roam_tab', (378, 240)),))
+        done = page(ROAM, payload=(100, (), (), (100, 80, 60, 40, 20)))
+        for path, actions, home in (
+            ((landing, done, self.home), ['roam_tab', ESC], True),
+            ((done, self.home), [ESC], True),
+            ((landing, landing), ['roam_tab'], False),
+            ((Snapshot(),), [], False),
+        ):
+            self.sent.clear()
+            result = self.run_screens(RoamModule, self.home, menu, *path)
+            self.assertEqual(self.sent, [ESC, 'roam_entry', *actions])
+            self.assertEqual(result.returned_home, home)
+            self.assertFalse(self.journal.has_pending())
+
+    def test_full_roam_checks_row_replacement_without_touching_completed_gifts(self):
+        menu = page(MENU, (Target('roam_entry', (559, 481)),))
+        landing = Snapshot(TODO_TRAINING, (Target('roam_tab', (378, 240)),))
+        tiers = (100, 80, 60, 40, 20)
+        rows = (('任务甲', 30), ('任务乙', 30))
+        entries = tuple(Item(n, '1/1 · 足迹 +30', '领取', ROAM_READY) for n, _ in rows)
+        other = Item('未完成丙', '0/1 · 足迹 +20', '前往', ROAM_TODO)
+        def state(n):
+            target = (Target('roam_claim', (1542, 364)),) if n < 2 else ()
+            return page(ROAM, target, (100, rows[n:], (), tiers, entries[n:] + (other,)))
+        for path in ((state(1), state(2)), (state(2),)):
+            self.sent.clear()
+            result = self.run_screens(RoamModule, self.home, menu, landing, state(0), *path, self.home)
+            self.assertEqual(self.sent, [ESC, 'roam_entry', 'roam_tab', *(['roam_claim'] * len(path)), ESC])
+            self.assertTrue(result.returned_home)
+            self.assertFalse(self.journal.has_pending())
+        stale = page(ROAM, payload=(100, (), (), tiers, (other, Item('任务甲', '0/1', '前往', ROAM_TODO))))
+        self.assertFalse(RoamModule.verified(state(0), stale))
+        self.assertFalse(RoamModule.verified(state(0), page(ROAM, payload=(100, (), (), tiers, ()))))
+        self.sent.clear()
+        result = self.run_screens(RoamModule, self.home, menu, landing, state(0), state(0))
+        self.assertEqual(self.sent, [ESC, 'roam_entry', 'roam_tab', 'roam_claim'])
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertTrue(self.journal.has_pending())
