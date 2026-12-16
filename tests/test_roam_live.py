@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 from src.daily import Word
 from src.daily_flow.modules.pc_ui import page
 from src.daily_flow.modules.reward_ui import ROAM
-from src.daily_flow.modules.roam import RoamModule, _claims
+from src.daily_flow.modules.roam import RoamModule, _claims, _footprint_total
 
 
 def line(name, progress, reward, y, label=None):
@@ -16,6 +16,18 @@ def line(name, progress, reward, y, label=None):
 
 
 class RoamClaimTest(unittest.TestCase):
+    def test_total_recognizes_single_line_only_and_never_guesses_zero(self):
+        task = MagicMock()
+        engine = task.executor.ocr_lib.return_value
+        for rows, total in (
+            ([('0', .97)], 0), ([('20', .99)], 20), ([('100', 1.)], 100),
+            ([], None), ([('100', .82)], None), ([('0', 1.), ('100', .99)], None),
+            ([('1O0', .99)], None), ([('20/100', 1.)], None), ([('1234', 1.)], None),
+        ):
+            engine.ocr.return_value = [rows]
+            self.assertEqual(_footprint_total(self.frame, task), total)
+            engine.ocr.assert_called_with(self.frame.__getitem__.return_value, det=False)
+
     def setUp(self):
         self.frame = MagicMock()
         self.frame.__getitem__.return_value.mean.return_value = 190

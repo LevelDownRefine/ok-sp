@@ -40,8 +40,24 @@ def _claims(frame, rows, hit):
     return claims
 
 
+def _footprint_total(frame, task):
+    # 与地产数字一样直接识别单行。NPU 固定尺寸的文本检测会漏掉细体 0、20、100。
+    crop = frame[776:855, 315:443, :3]
+    rows = task.executor.ocr_lib('default').ocr(crop, det=False)[0]
+    if not rows or len(rows) != 1:
+        return None
+    text, score = rows[0]
+    if score >= .90 and text.isascii() and text.isdecimal() and len(text) <= 3:
+        return int(text)
+    return None
+
+
 def read_roam(frame, task, hit):
     import cv2
+
+    def uncertain(reason):
+        task.info_set('漫游复核', reason)
+        return Snapshot()
 
     def words(x, y, r, b, scale):
         crop = cv2.resize(frame[y:b, x:r], None, fx=scale, fy=scale)
@@ -49,15 +65,13 @@ def read_roam(frame, task, hit):
         return [Word(w.text, (x+w.x*(r-x))/1920, (y+w.y*(b-y))/1080)
                 for w in words_from_boxes(boxes, crop.shape[1], crop.shape[0])]
 
-    totals = [int(w.text) for w in words(310, 754, 458, 863, 3)
-              if w.text.isdecimal() and len(w.text) <= 3]
-    if len(totals) != 1:
-        return Snapshot()
-    total = totals[0]
+    total = _footprint_total(frame, task)
+    if total is None:
+        return uncertain('足迹总数未读清')
     rows = words(516, 285, 1645, 866, 1.1)
     claims = _claims(frame, rows, hit)
     if claims is None:
-        return Snapshot()
+        return uncertain(f'足迹 {total}，任务进度、奖励或按钮未确认')
 
     ready, done = [], []
     for level, y in zip(reversed(TIERS), (342, 429, 515, 601, 688)):
@@ -68,12 +82,12 @@ def read_roam(frame, task, hit):
             if (frame[y-19:y+19, 309:347, :3].mean() < 132
                     or not any(hit(name, *region, threshold=.70)
                                for name in ('gift', 'gift_bright', 'lit1', 'lit2'))):
-                return Snapshot()
+                return uncertain(f'足迹 {total}，{level} 档礼盒亮度或图标未确认')
             ready.append((level, y))
         elif tick and not dot and level <= total:
             done.append(level)
         elif dot or tick or level <= total or not hit('gift_locked', *region, threshold=.75):
-            return Snapshot()
+            return uncertain(f'足迹 {total}，{level} 档状态未确认')
     targets = ()
     if claims:
         targets = (Target('roam_claim', claims[0][2]),)

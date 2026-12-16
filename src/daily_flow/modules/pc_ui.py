@@ -187,10 +187,7 @@ def read_pc(frame, task, features, mode):
                 task.info_set('漫游复核', '已选中漫游，等待足迹面板')
             return Snapshot()
         from src.daily_flow.modules.roam import read_roam
-        result = read_roam(frame, task, hit)
-        if task is not None and result.page != ROAM:
-            task.info_set('漫游复核', '足迹面板已显示，任务或档位未确认')
-        return result
+        return read_roam(frame, task, hit)
     if mode == 'mail' and not (h or tab or j or esc or alt):
         return Snapshot()
     if task is not None:
