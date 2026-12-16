@@ -2,7 +2,9 @@
 import argparse
 import csv
 import math
+import os
 from pathlib import Path
+import tempfile
 
 import cv2
 import numpy as np
@@ -14,6 +16,11 @@ FIELDS = (
     "e_white_core_d0", "e_white_core_d60", "q_input", "q_release",
 )
 CLIENT_SIZE = (1920, 1080)
+# The portable build has image processing but omits OpenCV's video I/O module.
+# The public property IDs also let a supplied capture work in this environment.
+POS_MSEC = getattr(cv2, "CAP_PROP_POS_MSEC", 0)
+FPS = getattr(cv2, "CAP_PROP_FPS", 5)
+FRAME_COUNT = getattr(cv2, "CAP_PROP_FRAME_COUNT", 7)
 _DY, _DX = np.ogrid[-45:46, -45:46]
 _RING = ((_DX**2 + _DY**2) > 35**2) & ((_DX**2 + _DY**2) < 44**2)
 
@@ -67,26 +74,49 @@ def observe(frame):
 
 
 def replay(capture, box, every):
-    capture_open = capture.isOpened()
-    fps = float(capture.get(cv2.CAP_PROP_FPS))
-    if not capture_open or not math.isfinite(fps) or fps <= 0 or every < 1:
+    if not capture.isOpened() or not isinstance(every, int) or every < 1:
+        raise ValueError("unreadable video or invalid sample spacing")
+    fps = float(capture.get(FPS))
+    if not math.isfinite(fps) or fps <= 0:
         raise ValueError("unreadable video, invalid FPS, or invalid sample spacing")
+    expected = float(capture.get(FRAME_COUNT))
+    # read() returns False both for EOF and for a decoder failure.
+    if not math.isfinite(expected) or not expected.is_integer() or expected <= 0:
+        raise ValueError("decoder did not report a valid frame count")
     previous = -1.0
     index = 0
     while True:
         ok, frame = capture.read()
         if not ok:
             break
-        if index == 0 or index % every == 0:
-            timestamp = float(capture.get(cv2.CAP_PROP_POS_MSEC)) / 1000
-            # Fail closed if the backend omits or repeats sample timestamps.
-            if not math.isfinite(timestamp) or timestamp < 0 or timestamp <= previous:
-                raise ValueError("decoder did not provide increasing timestamps")
-            previous = timestamp
-            yield dict(frame=index, t_s=f"{timestamp:.6f}", **observe(client_crop(frame, box)))
+        client = client_crop(frame, box)
+        timestamp = round(float(capture.get(POS_MSEC)) / 1000, 6)
+        if not math.isfinite(timestamp) or timestamp < 0 or timestamp <= previous:
+            raise ValueError(f"decoder did not provide increasing timestamps at frame {index}")
+        previous = timestamp
+        if index % every == 0:
+            yield dict(frame=index, t_s=f"{timestamp:.6f}", **observe(client))
         index += 1
-    if index == 0:
-        raise ValueError("video provided no decodable frames")
+    if index != expected:
+        raise ValueError(f"incomplete or inconsistent video: decoded {index} of {int(expected)} frames")
+
+
+def _export(output, rows):
+    """Publish a complete file without replacing a concurrent writer's output."""
+    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=output.parent,
+                                         prefix=".replay-", suffix=".tmp", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            writer = csv.DictWriter(stream, FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        if os.name == "nt":
+            temporary.rename(output)  # Windows refuses an existing destination.
+        else:
+            os.link(temporary, output)  # POSIX rename would replace the destination.
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main(argv=None):
@@ -98,15 +128,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.video.is_file() or args.video.suffix.lower() not in {".mp4", ".mov", ".mkv", ".avi", ".webm"}:
         parser.error("provide a local video file")
+    if os.path.lexists(args.output):
+        raise FileExistsError(args.output)
+    if not callable(getattr(cv2, "VideoCapture", None)):
+        parser.error("当前 OpenCV 缺少视频解码功能。请在单独安装 opencv-python-headless 的离线环境运行。")
     capture = cv2.VideoCapture(str(args.video))
     try:
-        rows = iter(replay(capture, args.client, args.every))
-        first = next(rows)
-        with args.output.open("x", encoding="utf-8", newline="") as stream:
-            writer = csv.DictWriter(stream, FIELDS)
-            writer.writeheader()
-            writer.writerow(first)
-            writer.writerows(rows)
+        _export(args.output, replay(capture, args.client, args.every))
     finally:
         capture.release()
 
