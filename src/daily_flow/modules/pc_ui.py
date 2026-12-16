@@ -21,6 +21,8 @@ def templates(mode, *, required_only=False):
     keys = [*COMMON, ENTRY[mode], *NEEDS[mode]]
     if not required_only:
         keys.append('hud_tab')
+        if mode == 'signin':
+            keys.append('calendar_menu')
     return ['sp_auto_' + k for k in keys]
 
 
@@ -119,17 +121,25 @@ def read_pc(frame, task, features, mode):
             task.info_set('主界面复核', f'模板 H,{"Alt" if alt else "Esc"},{"Tab" if tab else "J"}')
         return page(HOME)
     if events:
-        if hit('sign_anchor', 1681, 146, 1854, 223):
+        opening = hit('sign_anchor', 1681, 146, 1854, 223)
+        calendar = hit('calendar', 1560, 172, 1869, 304)
+        if opening and calendar:
+            return Snapshot()
+        if opening:
             result = _calendar(frame, hit, True)
-            return page(SIGN, result[1], result[0]) if result else Snapshot()
+            if not result:
+                return Snapshot()
+            entry = hit('calendar_menu', 47, 161, 318, 246)
+            targets = (Target('calendar_entry', entry),) if entry else ()
+            return page(SIGN, targets+result[1], result[0])
         entry = hit('sign_entry', 46, 221, 332, 362, threshold=.84)
+        targets = (Target('sign_entry', entry),) if entry else ()
+        if calendar:
+            result = _calendar(frame, hit, False)
+            if result:
+                return page(EVENTS, targets+result[1], result[0])
+            return page(EVENTS, targets, ('unknown',))
         if entry:
-            targets = (Target('sign_entry', entry),)
-            if hit('calendar', 1560, 172, 1869, 304):
-                result = _calendar(frame, hit, False)
-                if result:
-                    return page(EVENTS, targets+result[1], result[0])
-                return page(EVENTS, targets, ('unknown',))
             return page(EVENTS, targets, ('other',))
         return Snapshot()
     if mail:

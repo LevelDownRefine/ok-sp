@@ -10,9 +10,10 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.pc_ui import page, read_pc
 from src.daily_flow.modules.reward_ui import (
-    CLOSE, ESC, HOME, MAIL, MENU, OVERLAY, PC, ROAM, Profile, Snapshot, Target,
+    CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, PC, ROAM, SIGN, Profile, Snapshot, Target,
 )
 from src.daily_flow.modules.roam import RoamModule
+from src.daily_flow.modules.signin import DONE, READY, WAIT, SignInModule
 
 
 class PcCycleTests(unittest.TestCase):
@@ -63,7 +64,7 @@ class PcCycleTests(unittest.TestCase):
                 hits.remove(blocker)
             confirm.assert_not_called()
 
-    def mail(self, *screens):
+    def run_screens(self, module, *screens):
         state = iter(screens)
         self.current = next(state)
         def send(key, _):
@@ -71,8 +72,48 @@ class PcCycleTests(unittest.TestCase):
             self.current = next(state, self.current)
         driver = SimpleNamespace(send=send)
         with WindowLeaseManager().acquire() as lease:
-            return MailModule(Profile(execution_scope=PC)).execute(
+            return module(Profile(execution_scope=PC)).execute(
                 self.task, lease, self.gateway, driver, lambda: self.current)
+
+    def mail(self, *screens):
+        return self.run_screens(MailModule, *screens)
+
+    def test_both_calendar_orders_check_each_once(self):
+        menu = page(MENU, (Target('events_entry', (449, 481)),))
+        ready = (DONE, READY) + (WAIT,)*5
+        taken = (DONE, DONE) + (WAIT,)*5
+        first = Target('calendar_entry', (136, 212))
+        second = Target('sign_entry', (124, 319))
+        opening = page(SIGN, (first, Target('signin_claim', (818, 772))), ready)
+        calendar = page(EVENTS, (second, Target('calendar_claim', (1275, 490))), ready)
+        done_sign = page(SIGN, (first,), taken)
+        done_calendar = page(EVENTS, (second,), taken)
+        for screens, steps in (
+            ((opening, done_sign, calendar, done_calendar), ['signin_claim', 'calendar_entry', 'calendar_claim']),
+            ((calendar, done_calendar, opening, done_sign), ['calendar_claim', 'sign_entry', 'signin_claim']),
+            ((done_sign, done_calendar), ['calendar_entry']),
+        ):
+            self.sent.clear()
+            result = self.run_screens(SignInModule, self.home, menu, *screens, self.home)
+            self.assertEqual(self.sent, [ESC, 'events_entry', *steps, ESC])
+            self.assertEqual(result.verified_actions, len(steps)-1)
+            self.assertTrue(result.returned_home)
+            self.assertFalse(self.journal.has_pending())
+
+    def test_sign_no_tab_and_unconfirmed_claim(self):
+        menu = page(MENU, (Target('events_entry', (449, 481)),))
+        no_tab = page(SIGN, (), (DONE,) + (WAIT,)*6)
+        result = self.run_screens(SignInModule, self.home, menu, no_tab, self.home)
+        self.assertEqual(self.sent, [ESC, 'events_entry', ESC])
+        self.assertTrue(result.returned_home)
+        self.assertEqual(result.status, ModuleStatus.PARTIAL)
+        self.sent.clear()
+        opening = page(SIGN, (Target('calendar_entry', (136, 212)), Target('signin_claim', (624, 772))),
+                       (READY,) + (WAIT,)*6)
+        result = self.run_screens(SignInModule, self.home, menu, opening, self.overlay, opening)
+        self.assertEqual(self.sent, [ESC, 'events_entry', 'signin_claim', CLOSE])
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
 
     def test_mail_disabled_after_one_submission(self):
         result = self.mail(self.home, self.menu, self.ready, self.overlay, self.done, self.menu, self.home)

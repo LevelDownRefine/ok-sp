@@ -40,32 +40,41 @@ def run_pc(module, current, task, gateway, counts, stable, send, check):
     else:
         pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM}}
         current = goto(menu, entry, pages[module.mode])
-    if current.page == EVENTS:
-        if current.target('calendar_claim'):
-            before = current.payload
-            expected = tuple(DONE if value == READY else value for value in before)
-            current = claim(current, 'calendar_claim', lambda v: v.page == EVENTS and v.payload == expected)
-            notes.append('十四日推演已领取')
-        elif len(current.payload) == 7 and DONE in current.payload:
-            notes.append('十四日推演当前页无待领')
-        else:
-            partial = True
-            notes.append('十四日推演未确认')
-        current = goto(current, 'sign_entry', {SIGN})
-    elif current.page == SIGN:
-        partial = True
-        notes.append('直接进入开幕签到，未检查十四日推演')
-    if current.page == SIGN:
-        decision = module.decision(current)
-        if decision == 'claim':
-            before = current
-            current = claim(current, 'signin_claim', lambda v: module.verified(before, v))
-            notes.append('开幕签到已领取')
-        elif decision == 'skip':
-            notes.append('开幕签到无待领')
-        else:
-            partial = True
-            notes.append('未确认当日格')
+    if current.page in (SIGN, EVENTS):
+        # 活动可能停在任一页。先处理当前活动，核验后只切换一次，不循环切页。
+        if current.page == EVENTS and current.payload == ('other',):
+            current = goto(current, 'sign_entry', {SIGN})
+        for index in range(2):
+            if current.page == SIGN:
+                decision = module.decision(current)
+                if decision == 'claim':
+                    before = current
+                    current = claim(current, 'signin_claim', lambda v: module.verified(before, v))
+                    notes.append('开幕签到已领取')
+                elif decision == 'skip':
+                    notes.append('开幕签到无待领')
+                else:
+                    partial = True
+                    notes.append('未确认当日格')
+                key, destination, title = 'calendar_entry', EVENTS, '十四日推演'
+            else:
+                if current.target('calendar_claim'):
+                    expected = tuple(DONE if value == READY else value for value in current.payload)
+                    current = claim(current, 'calendar_claim', lambda v: v.page == EVENTS and v.payload == expected)
+                    notes.append('十四日推演已领取')
+                elif len(current.payload) == 7 and DONE in current.payload:
+                    notes.append('十四日推演当前页无待领')
+                else:
+                    partial = True
+                    notes.append('十四日推演未确认')
+                key, destination, title = 'sign_entry', SIGN, '开幕签到'
+            if index == 1:
+                break
+            if not current.target(key):
+                partial = True
+                notes.append(f'{title}入口未匹配，未点击')
+                break
+            current = goto(current, key, {destination})
     elif current.page == MAIL:
         if current.payload == ('all_ready',):
             current = claim(current, 'mail_all', lambda v: v.page == MAIL and v.payload == ('all_done',))
