@@ -38,7 +38,13 @@ def main():
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
     else:
+        activities = '--activities' in sys.argv
+        if activities:
+            sys.argv.remove('--activities')
         config = choose()
+        if activities and config and any(item[1] == 'GameEstateTask' for item in config['onetime_tasks']):
+            config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in
+                                       ('CoffeeTask', 'VineTask', 'RidingTask')]
     if config:
         create_app(config).start()
 

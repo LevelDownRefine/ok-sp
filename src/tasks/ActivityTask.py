@@ -1,0 +1,53 @@
+"""独立活动入口。只从已打开的目标活动开始。"""
+from ok import BaseTask
+from ok.ui.qt.kit import icon
+
+from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.activities import run_activity
+from src.daily_flow.journal import ActionJournal
+from src.daily_flow.modules import coffee, riding, vine
+
+
+class _ActivityTask(BaseTask):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.name = self.title
+        self.icon = icon('scan')
+        self.description = f'从{self.start_page}启动。结算不领取消耗空闲行程的奖励。'
+        self.default_config.update({'通关后进入下一关': True, '当前关为末关': False,
+                                    '末关额外次数': 0, '总超时（秒）': 900})
+        self.config_type['末关额外次数'] = {'min': 0, 'max': 30}
+        self.config_type['总超时（秒）'] = {'min': 30, 'max': 7200}
+
+    def run(self):
+        journal = ActionJournal()
+        with acquire_window_lease() as lease:
+            journal.assert_clear()
+            native = self.executor.interaction.estate_input()
+            try:
+                status = run_activity(self, native, lease, journal, self.mode,
+                                      self.player, self.templates)
+                self.info_set('结果', status)
+                self.log_info(status)
+            finally:
+                monitors = native.hwnd_window.visible_monitors
+                if native in monitors:
+                    monitors.remove(native)
+
+
+class CoffeeTask(_ActivityTask):
+    title, mode, player = '咖啡工坊', 'coffee', coffee.Player
+    start_page = '已选中的「理论与实践」或营业中'
+    templates = coffee.templates()
+
+
+class VineTask(_ActivityTask):
+    title, mode, player = '红藤秘弈', 'vine', vine.Player
+    start_page = '「红蔷薇」挑战页或牌局中'
+    templates = ['sp_auto_'+key for key in vine.NEEDS]
+
+
+class RidingTask(_ActivityTask):
+    title, mode, player = '皇家骑术竞技赛', 'riding', riding.Player
+    start_page = '已选中的「白日大道教堂北区」或比赛中'
+    templates = ['sp_auto_'+key for key in riding.NEEDS]

@@ -1,0 +1,163 @@
+"""活动单局执行。独立启动，不接管一键日常，不领取消耗行程的结算奖励。"""
+from time import monotonic
+
+from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.estate_runner import FrameGate
+from src.daily_flow.modules.reward_ui import Feature, unique_hit
+
+# 仅允许录像中见过的交互区。红藤桌边服务只允许下一回合。
+AREAS = {
+    'coffee': {'list': [(1523,881,1810,980)], 'beans': [(1490,260,1815,524), (1590,953,1742,1023)],
+               'extras': [(1490,260,1815,750), (1590,953,1742,1023)]},
+    'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
+             'hand': [(576,672,621,711),(1099,672,1143,711)],
+             'shop': [(1175,942,1248,996)]},
+    'riding': {'setup': [(1421,905,1605,1001)], 'score': [(935,1001,990,1040)]},
+}
+
+
+def point_allowed(mode, page, point):
+    x,y = point
+    if mode == 'vine' and page == 'hand' and y in (780, 965):
+        return x in range(581, 1352, 110)
+    return any(l <= x < r and t <= y < b for l,t,r,b in AREAS[mode].get(page, ()))
+
+
+def continuation(result, advance, repeats, marked_last):
+    if result.get('page') != 'result' or result.get('won') is not True:
+        return None
+    if result.get('next'):
+        if advance and not marked_last and result.get('last') is not True:
+            return '下一关', result['next']
+        return None
+    if (repeats > 0 and result.get('again') and
+            (result.get('last') is True or (marked_last and result.get('last') is None))):
+        return '重新挑战', result['again']
+    return None
+
+
+def run_activity(task, native, lease, journal, mode, player_cls, templates):
+    deadline = monotonic() + int(task.config['总超时（秒）'])
+    repeats = int(task.config['末关额外次数'])
+    marked_last = task.config['当前关为末关'] is True
+    advance = task.config['通关后进入下一关'] is True
+    features = task.executor.feature_set
+    gate = FrameGate()
+    player = player_cls()
+    previous = last_click = None
+    played = False
+    checked = False
+    changed = last_seen = monotonic()
+
+    def guard():
+        lease.assert_valid()
+        check_task_runtime(task)
+        if monotonic() >= deadline:
+            raise RuntimeError('达到活动总超时')
+        native.check()
+
+    while True:
+        guard()
+        frame = gate.accept(task.next_frame(), task.executor)
+        if (frame.shape[:2] != (1080,1920) or native.size != (1920,1080)
+                or task.executor.method.hwnd_window is not native.hwnd_window
+                or native.hwnd_window.hwnd != native.target):
+            raise RuntimeError('活动窗口或客户区发生变化')
+        if not checked:
+            if not features.check_size(frame) or any(not features.feature_exists(k) for k in templates):
+                raise RuntimeError('缺少活动模板')
+            checked = True
+
+        def hit(name, x, y, r, b, threshold=.90):
+            return unique_hit(frame, features, Feature('sp_auto_'+name,
+                              (x/1920, y/1080, r/1920, b/1080)), threshold)
+
+        state = player.step(frame, task, hit)
+        page = state['page']
+        guard()
+        now = monotonic()
+        if page in ('unknown', 'transition'):
+            previous = None
+            if now - last_seen > 18:
+                return '未确认活动画面，停止操作'
+            task.sleep(.08)
+            continue
+        if page == 'stuck':
+            return state['label']
+        last_seen = now
+        point = state.get('click')
+        label = state.get('label', page)
+        if page == 'result':
+            if not played:
+                if last_click is None or now-changed > 10:
+                    return '当前停在结算页，不重复提交'
+                task.sleep(.15)
+                continue
+            # 下一关和末关须来自当前玩法的专用本地模板，不从页码或列表位置推断。
+            if advance and state.get('won') is True:
+                if not state.get('next'):
+                    state['next'] = hit(mode+'_next_stage', 0, 0, 1920, 1080, .95)
+                if state.get('last') is None and hit(mode+'_last_stage', 0, 0, 1920, 1080, .95):
+                    state['last'] = True
+            route = continuation(state, advance, repeats, marked_last)
+            if not route:
+                return '到达结算页，已停止。未点击消耗空闲行程的领取按钮'
+            label, point = route
+        if page in ('race','hand','beans','extras','brew','foam','round','shop','finish','score'):
+            played = True
+        signature = (page, label, point, state.get('cards'), state.get('selected'),
+                     state.get('plays'), state.get('discards'))
+        if point:
+            # 按钮在悬停时可能偏移几像素。同一操作须等内容更新，不能靠坐标变化重发。
+            identity = signature[:2] + signature[3:]
+            if signature != previous or identity == last_click:
+                if identity == last_click and now-changed > 7:
+                    return '点击后界面未变化，已停止'
+                previous = signature
+                task.sleep(.06)
+                continue
+            if page != 'result' and not point_allowed(mode, page, point):
+                return '操作目标超出已确认区域'
+            # 结算仅接受已定位的无消耗控件。复查当前文字，以免动画将按钮换成领奖。
+            if page == 'result':
+                x,y = point
+                if not (110 < x < 1810 and 80 < y < 1030):
+                    return '结算位置不明确'
+                if label == '重新挑战' and not (955 <= y <= 1020 and (900 <= x <= 1020 or 1150 <= x <= 1260)):
+                    return '重试按钮超出已验证区域'
+                labels = task.ocr(frame=frame[y-34:y+34,x-110:x+110,:3], threshold=.86,
+                                  log=False, screenshot=False)
+                if [b.name.strip() for b in labels] != [label]:
+                    return '结算按钮未确认'
+                if label == '下一关':
+                    nearby = task.ocr(frame=frame[max(0,y-108):y+44, max(0,x-183):x+183,:3],
+                                      threshold=.65, log=False, screenshot=False)
+                    if [b.name.strip() for b in nearby] != [label]:
+                        return '下一关附近有其他提示，未点击'
+            journal.assert_clear()
+            guard()
+            native.click_client('activity_'+page, point, guard)
+            task.info_set('当前操作', label)
+            last_click, changed = identity, now
+            previous = None
+            if page == 'result':
+                if label == '重新挑战':
+                    repeats -= 1
+                else:
+                    marked_last = False
+                player = player_cls()
+                played = False
+                task.info_set('剩余重复次数', repeats)
+            task.sleep(.30 if mode=='vine' else .14)
+        elif 'keys' in state:
+            if (mode,page) not in {('coffee','brew'), ('coffee','foam'), ('riding','race')}:
+                return '按键与活动不匹配'
+            journal.assert_clear()
+            native.activity_keys(state['keys'], state['seconds'], guard)
+            last_click = previous = None
+            changed = now
+        else:
+            previous = None
+            if now-changed > 25:
+                return '等待活动状态变化超时'
+            task.sleep(.035 if page in ('brew','foam') else .10)

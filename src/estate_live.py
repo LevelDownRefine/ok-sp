@@ -171,6 +171,9 @@ class LiveInput(PynputInteraction):
                             'signin_claim', 'mail_claim', 'reward_close_overlay',
                             'calendar_claim', 'mail_all'}:
             raise RuntimeError('不支持的日常输入')
+        self.click_client(action, point, guard)
+
+    def click_client(self, action, point, guard):
         x, y = point
         if not (0 <= x < 1920 and 0 <= y < 1080):
             raise RuntimeError('目标超出客户区')
@@ -191,6 +194,32 @@ class LiveInput(PynputInteraction):
         guard()
         self.clickable()
         self.click(name=action, down_time=.06)
+
+    def activity_keys(self, keys, seconds, guard):
+        if keys == ('space',):
+            allowed = seconds in (.07, .95)
+        else:
+            allowed = keys in (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift')) and 0 < seconds <= .12
+        if not allowed:
+            raise RuntimeError('不支持的操作')
+        self.point = None
+        guard()
+        self.clickable()
+        held = []
+        try:
+            for key in keys:
+                guard()
+                control, code = self._key_controller(key)
+                held.append((control, code))
+                control.press(code)
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                guard()
+                time.sleep(min(.025, max(0, end-time.monotonic())))
+        finally:
+            # 焦点丢失时仍需释放本任务按下的键，不能再通过要求前台的按键入口。
+            for control, code in reversed(held):
+                control.release(code)
 
     def confirmed(self, action):
         if self.pending != action:
