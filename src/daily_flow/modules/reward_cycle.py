@@ -290,7 +290,7 @@ class RewardModule:
                 if frame is None or frame.shape[:2] != (1080, 1920):
                     raise FlowError('新模块需要完整 1920×1080 客户区')
                 if not features or not features.check_size(frame) or any(
-                        not features.feature_exists(name) for name in templates(self.mode)):
+                        not features.feature_exists(name) for name in templates(self.mode, required_only=True)):
                     raise FlowError('当前本地模板不完整')
             if not features or any(not features.feature_exists(f.name)
                                    for f in [*(self.profile.feature(k) for k in keys), *specs]):

@@ -32,19 +32,23 @@ class PcCycleTests(unittest.TestCase):
 
     def test_home_uses_esc_for_both_toolbar_states(self):
         frame = SimpleNamespace(shape=(1080, 1920, 3))
-        hits = {'hud_h', 'hud_j'}
+        hits = {'hud_h'}
 
         def find(_, features, spec, threshold):
             return (1, 1) if spec.name.removeprefix('sp_auto_') in hits else None
 
         module = 'src.daily_flow.modules.pc_ui'
         with patch(module+'.unique_hit', find), patch(module+'._estate_home') as confirm:
-            for icon in ('hud_alt', 'hud_esc'):
-                hits.add(icon)
-                self.assertEqual(read_pc(frame, self.task, None, 'signin'), self.home)
-                hits.remove(icon)
+            for third in ('hud_tab', 'hud_j'):
+                for icon in ('hud_alt', 'hud_esc'):
+                    hits.update((third, icon))
+                    for mode, blocker in (('signin', 'events_anchor'), ('mail', 'mail_anchor'), ('roam', 'roam')):
+                        self.assertEqual(read_pc(frame, self.task, None, mode), self.home)
+                        hits.add(blocker)
+                        self.assertEqual(read_pc(frame, self.task, None, mode), Snapshot())
+                        hits.remove(blocker)
+                    hits.difference_update((third, icon))
             confirm.assert_not_called()
-            hits.remove('hud_j')
             hits.add('hud_alt')
             confirm.return_value = True
             self.assertEqual(read_pc(frame, self.task, None, 'mail'), self.home)

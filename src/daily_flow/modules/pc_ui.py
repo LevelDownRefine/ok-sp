@@ -17,8 +17,11 @@ NEEDS = {
 }
 
 
-def templates(mode):
-    return ['sp_auto_' + k for k in (*COMMON, ENTRY[mode], *NEEDS[mode])]
+def templates(mode, *, required_only=False):
+    keys = [*COMMON, ENTRY[mode], *NEEDS[mode]]
+    if not required_only:
+        keys.append('hud_tab')
+    return ['sp_auto_' + k for k in keys]
 
 
 def page(name, targets=(), payload=()):
@@ -90,11 +93,13 @@ def read_pc(frame, task, features, mode):
     menu = hit('menu_anchor', 250, 255, 475, 355, threshold=.84)
     label = hit('menu_label', 490, 568, 632, 644)
     h = hit('hud_h', 310, 25, 365, 88, threshold=.84)
-    j = hit('hud_j', 38, 134, 108, 220, threshold=.81)
-    # 快捷栏收起时原位显示 Alt，仅作视觉标记。两种主界面共用 Esc 导航。
+    # 收起和展开都保留右下角 Tab。Tab 被遮挡时仍可用左侧任务图标。
+    tab = hit('hud_tab', 1780, 1008, 1895, 1069, threshold=.84)
+    j = not tab and hit('hud_j', 38, 134, 108, 220, threshold=.81)
+    # Alt 和 Tab 仅作视觉标记，两种主界面共用 Esc 导航。
     esc = hit('hud_esc', 1780, 77, 1895, 135, threshold=.81)
     alt = not esc and hit('hud_alt', 1780, 77, 1895, 135, threshold=.81)
-    home = h and j and (esc or alt)
+    home = h and (tab or j) and (esc or alt)
     if menu or label:
         if home or not (menu and label):
             return Snapshot()
@@ -103,9 +108,17 @@ def read_pc(frame, task, features, mode):
         key = ENTRY[mode]
         pos = hit(key, *box, threshold=.85)
         return page(MENU, (Target(key, pos),) if pos else ())
+    events = mode == 'signin' and hit('events_anchor', 50, 28, 286, 106)
+    mail = mode == 'mail' and hit('mail_anchor', 48, 22, 222, 115)
+    roam = mode == 'roam' and hit('roam', 290, 191, 497, 281)
     if home:
+        # 转场时有时仍能看到底层 HUD，不向输入层交付相互矛盾的目标。
+        if events or mail or roam:
+            return Snapshot()
+        if task is not None:
+            task.info_set('主界面复核', f'模板 H,{"Alt" if alt else "Esc"},{"Tab" if tab else "J"}')
         return page(HOME)
-    if mode == 'signin' and hit('events_anchor', 50, 28, 286, 106):
+    if events:
         if hit('sign_anchor', 1681, 146, 1854, 223):
             result = _calendar(frame, hit, True)
             return page(SIGN, result[1], result[0]) if result else Snapshot()
@@ -119,7 +132,7 @@ def read_pc(frame, task, features, mode):
                 return page(EVENTS, targets, ('unknown',))
             return page(EVENTS, targets, ('other',))
         return Snapshot()
-    if mode == 'mail' and hit('mail_anchor', 48, 22, 222, 115):
+    if mail:
         # 仅核对信箱页和底栏。删除已读只作位置参照，永远不交给输入层。
         if not hit('mail_footer', 79, 939, 251, 1026, threshold=.85):
             return Snapshot()
@@ -132,14 +145,14 @@ def read_pc(frame, task, features, mode):
         if dim and not ready and luminance < 92:
             return page(MAIL, payload=('all_done',))
         return Snapshot()
-    if mode == 'roam' and hit('roam', 290, 191, 497, 281):
+    if roam:
         if not hit('foot', 215, 732, 352, 880):
             return Snapshot()
         from src.daily_flow.modules.roam import read_roam
         return read_roam(frame, task, hit)
     if task is not None:
         confirmed = _estate_home(frame, task, features)
-        matched = [name for name, pos in (('H', h), ('J', j), ('Esc', esc), ('Alt', alt)) if pos]
+        matched = [name for name, pos in (('H', h), ('Tab', tab), ('J', j), ('Esc', esc), ('Alt', alt)) if pos]
         task.info_set('主界面复核', f'模板 {",".join(matched) or "无"} · 地产识别 {"通过" if confirmed else "未通过"}')
         if confirmed:
             return page(HOME)
