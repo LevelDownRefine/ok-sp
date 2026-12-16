@@ -1,0 +1,93 @@
+import unittest
+from unittest.mock import patch
+from src.daily_flow.modules import vine
+
+
+class VineTests(unittest.TestCase):
+    def test_level_one_table_and_counted_cards(self):
+        hands = [
+            ('族中秘闻', 'aR kR qR jR tR', (100, 10), 1510, 5),
+            ('四家族', 'aR aY aB aG kR', (80, 8), 992, 4),
+            ('三二互证', 'aR aY aB kG kR', (60, 6), 678, 5),
+            ('同族', 'kB 7B 6B 5B 2B', (50, 6), 480, 5),
+            ('连环', 'kR qR jG tB 9Y', (40, 4), 356, 5),
+            ('三方', 'aR kR kY kG qY', (40, 3), 210, 3),
+            ('双发', '8R 8G qY qB 7G', (40, 2), 152, 4),
+            ('成对', '8R 8G kY qB 7G', (30, 2), 92, 2),
+            ('散证', 'aG 7B 6B 5B 2B', (10, 1), 21, 1),
+        ]
+        self.assertEqual(len(vine.VALUES), len(hands))
+        for expected, cards, base, total, size in hands:
+            with self.subTest(expected):
+                self.assertEqual(vine.VALUES[expected], base)
+                name, points, ids = vine.score(cards.split())
+                self.assertEqual((name, points, len(ids)), (expected, total, size))
+        self.assertEqual(vine.score('6B 5R 4B 3Y 2Y'.split())[1], 240)
+
+    def test_eight_cards_no_duplicate_submission_or_discard_overdraft(self):
+        cards = 'aG kB tG 9G 7B 6B 5B 2B'.split()
+        self.assertEqual(vine.choose(cards, 0, 1), ('play', (1, 4, 5, 6, 7), '同族', 480))
+        cards = 'aR kY qY jY 8Y 8G 7R 2G'.split()
+        self.assertEqual(vine.choose(cards, 4, 4)[:2], ('discard', (0, 5, 6, 7)))
+        self.assertEqual(vine.choose(cards, 4, 4, 20)[:2], ('play', (4, 5)))
+        self.assertEqual(vine.choose(cards, 0, 4)[0], 'play')
+        for invalid in (cards[:-1], cards[:-1]+cards[:1]):
+            with self.assertRaises(ValueError):
+                vine.choose(invalid, 1, 1)
+
+    def test_shop_and_results_never_claim_or_refresh(self):
+        frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
+        player = vine.Player()
+        buttons = {'vine_shop': (512, 248), 'vine_refresh': (748, 967)}
+        def hit(name, *region, **kw):
+            return buttons.get(name)
+        self.assertEqual(player.step(frame, None, hit), {'page': 'unknown'})
+        buttons['vine_next'] = (1209, 968)
+        self.assertEqual(player.step(frame, None, hit)['click'], (1209, 968))
+        buttons.clear()
+        buttons.update(vine_items=(960, 408), vine_failed=(961, 201), vine_exit=(617, 986),
+                       vine_again=(974, 988), vine_cost=(1301, 930))
+        result = player.step(frame, None, hit)
+        self.assertFalse(result['won'])
+        self.assertEqual(result['again'], (974, 988))
+        self.assertNotIn('click', result)
+        del buttons['vine_cost']
+        self.assertIsNone(player.step(frame, None, hit)['again'])
+        del buttons['vine_failed']
+        self.assertEqual(player.step(frame, None, hit), {'page': 'unknown'})
+        with patch.object(vine, '_text', return_value='竞秘成功'):
+            success = player.step(frame, None, hit)
+            self.assertTrue(success['won'])
+            self.assertIsNone(success['next'])
+            self.assertIsNone(success['last'])
+            self.assertNotIn('click', success)
+
+    def test_selection_refreshes_before_submission(self):
+        class Frame:
+            shape = (1080, 1920, 3)
+            def __getitem__(self, slices):
+                self.dark = slices[1].start < 1000
+                return self
+            def mean(self):
+                return 30 if self.dark else 220
+        frame = Frame()
+        for hand, desired, action in (
+            ('aR kY qY jY 8Y 8G 7R 2G', (0,5,6,7), '弃牌'),
+            ('kR qR jG tB 9Y 9G 7Y 3B', (0,1,2,3,4), '出牌·连环'),
+        ):
+            cards = tuple(hand.split())
+            player = vine.Player()
+            def hit(name, *region, **kw):
+                visible = ('size', 'order', 'discard', 'd4', 'play' if selected else 'play_off',
+                           'a4' if selected else 'p4')
+                return (1,1) if name.removeprefix('vine_') in visible else None
+            for n in range(len(desired)+1):
+                selected = desired[:n]
+                with patch.object(vine, 'read_hand', return_value=(cards, selected)):
+                    result = player.step(frame, None, hit)
+                if n < len(desired):
+                    self.assertEqual(result['label'], f'选择第{desired[n]+1}张')
+                else:
+                    self.assertEqual(result['label'], action)
+            with patch.object(vine, 'read_hand', return_value=None):
+                self.assertNotIn('click', player.step(frame, None, hit))
