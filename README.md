@@ -14,7 +14,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.18 测试版" src="https://img.shields.io/badge/beta-v0.0.18-917334">
+  <img alt="v0.0.19-beta1 测试版" src="https://img.shields.io/badge/beta-v0.0.19--beta1-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -37,7 +37,7 @@
 - **安装版** 下载以 `-http-update.exe` 结尾的安装程序，安装后从快捷方式启动。
 - **便携版** 下载文件名含 `-full-` 的 ZIP，完整解压并双击 `ok-sp.exe`。不要重命名启动器或拆开 data 目录。
 
-具备本地授权模板时，可以在任务页单独测试[咖啡工坊、红藤秘弈和皇家骑术竞技赛](docs/activities.md)。这些项目尚未通过实机验收，默认不加入一键日常。
+具备本地授权模板时，可以在任务页单独测试[单场自动战斗](docs/combat.md)和[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。这些项目尚未通过实机验收，默认不加入一键日常。
 
 ## 一键日常
 
