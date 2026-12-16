@@ -1,5 +1,6 @@
 """活动单局执行。独立启动，不接管一键日常，不领取消耗行程的结算奖励。"""
-from time import monotonic
+from contextlib import ExitStack
+from time import monotonic, sleep
 
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.estate_runner import FrameGate
@@ -36,6 +37,46 @@ def continuation(result, advance, repeats, marked_last):
     return None
 
 
+def hold_keys(controller, keys, seconds, guard):
+    # 释放不要求窗口仍在前台。某一键释放异常也要继续释放其余键。
+    with ExitStack() as held:
+        for key in keys:
+            guard()
+            control, code = controller(key)
+            held.callback(control.release, code)
+            control.press(code)
+        end = monotonic() + seconds
+        while monotonic() < end:
+            guard()
+            sleep(min(.025, max(0, end-monotonic())))
+
+
+def check_key_runtime(task):
+    # OK 的 check_enabled() 默认会等暂停结束，持键期间必须使用非阻塞检查。
+    executor = task.executor
+    event = getattr(executor, 'exit_event', None)
+    if event is not None and event.is_set():
+        raise RuntimeError('助手正在退出，已停止活动按键')
+    if getattr(task, 'paused', False) or getattr(executor, 'paused', False):
+        raise RuntimeError('活动已暂停，停止按键')
+    executor.check_enabled(check_pause=False)
+
+
+def result_route(state, mode, hit, advance, repeats, marked_last):
+    if state.get('won') is not True or (not advance and repeats <= 0):
+        return None
+    # 限制在结算底栏。禁止把其他位置的同名入口或未经模板复核的坐标当作切关控件。
+    next_button = hit(mode+'_next_stage', 460, 912, 1460, 1040, .95)
+    if state.get('next') and state['next'] != next_button:
+        return None
+    last = state.get('last')
+    if hit(mode+'_last_stage', 0, 0, 1920, 1080, .95):
+        if last is False:
+            return None
+        last = True
+    return continuation(dict(state, next=next_button, last=last), advance, repeats, marked_last)
+
+
 def run_activity(task, native, lease, journal, mode, player_cls, templates):
     deadline = monotonic() + int(task.config['总超时（秒）'])
     repeats = int(task.config['末关额外次数'])
@@ -45,13 +86,17 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
     gate = FrameGate()
     player = player_cls()
     previous = last_click = None
+    pending_hand = None
     played = False
     checked = False
     changed = last_seen = monotonic()
 
-    def guard():
+    def guard(holding=False):
         lease.assert_valid()
-        check_task_runtime(task)
+        if holding:
+            check_key_runtime(task)
+        else:
+            check_task_runtime(task)
         if monotonic() >= deadline:
             raise RuntimeError('达到活动总超时')
         native.check()
@@ -87,6 +132,15 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
         last_seen = now
         point = state.get('click')
         label = state.get('label', page)
+        if mode == 'vine' and page == 'hand' and pending_hand:
+            # 结算动画中已选牌会先落下。只有对应次数扣减才是本手提交回执。
+            counter, before = pending_hand
+            if state.get(counter) != before - 1:
+                previous = None
+                if now-changed > 7:
+                    return '未确认出牌或弃牌次数减少，停止操作'
+                task.sleep(.08)
+                continue
         if page == 'result':
             if not played:
                 if last_click is None or now-changed > 10:
@@ -94,12 +148,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                 task.sleep(.15)
                 continue
             # 下一关和末关须来自当前玩法的专用本地模板，不从页码或列表位置推断。
-            if advance and state.get('won') is True:
-                if not state.get('next'):
-                    state['next'] = hit(mode+'_next_stage', 0, 0, 1920, 1080, .95)
-                if state.get('last') is None and hit(mode+'_last_stage', 0, 0, 1920, 1080, .95):
-                    state['last'] = True
-            route = continuation(state, advance, repeats, marked_last)
+            route = result_route(state, mode, hit, advance, repeats, marked_last)
             if not route:
                 return '到达结算页，已停止。未点击消耗空闲行程的领取按钮'
             label, point = route
@@ -130,6 +179,8 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                 if [b.name.strip() for b in labels] != [label]:
                     return '结算按钮未确认'
                 if label == '下一关':
+                    if not (500 <= x <= 1420 and 946 <= y <= 1020):
+                        return '下一关按钮超出结算底栏'
                     nearby = task.ocr(frame=frame[max(0,y-108):y+44, max(0,x-183):x+183,:3],
                                       threshold=.65, log=False, screenshot=False)
                     if [b.name.strip() for b in nearby] != [label]:
@@ -137,6 +188,12 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
             journal.assert_clear()
             guard()
             native.click_client('activity_'+page, point, guard)
+            if mode == 'vine':
+                if page == 'hand' and point[1] == 692:
+                    counter = 'plays' if state['action'] == 'play' else 'discards'
+                    pending_hand = (counter, state[counter])
+                elif page in ('round', 'shop', 'result'):
+                    pending_hand = None
             task.info_set('当前操作', label)
             last_click, changed = identity, now
             previous = None
@@ -153,7 +210,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
             if (mode,page) not in {('coffee','brew'), ('coffee','foam'), ('riding','race')}:
                 return '按键与活动不匹配'
             journal.assert_clear()
-            native.activity_keys(state['keys'], state['seconds'], guard)
+            native.activity_keys(state['keys'], state['seconds'], lambda: guard(holding=True))
             last_click = previous = None
             changed = now
         else:

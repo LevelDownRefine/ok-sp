@@ -205,21 +205,10 @@ class LiveInput(PynputInteraction):
         self.point = None
         guard()
         self.clickable()
-        held = []
-        try:
-            for key in keys:
-                guard()
-                control, code = self._key_controller(key)
-                held.append((control, code))
-                control.press(code)
-            end = time.monotonic() + seconds
-            while time.monotonic() < end:
-                guard()
-                time.sleep(min(.025, max(0, end-time.monotonic())))
-        finally:
-            # 焦点丢失时仍需释放本任务按下的键，不能再通过要求前台的按键入口。
-            for control, code in reversed(held):
-                control.release(code)
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 87)):
+            raise RuntimeError('检测到空格或移动键按下，停止活动输入')
+        from src.daily_flow.activities import hold_keys
+        hold_keys(self._key_controller, keys, seconds, guard)
 
     def confirmed(self, action):
         if self.pending != action:

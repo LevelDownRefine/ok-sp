@@ -2,7 +2,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from src.daily_flow.activities import continuation, point_allowed, run_activity
+from src.daily_flow.activities import (
+    check_key_runtime, continuation, hold_keys, point_allowed, result_route, run_activity,
+)
 from src.daily_flow.actions import acquire_window_lease
 
 
@@ -27,7 +29,42 @@ class ActivityCases(unittest.TestCase):
         self.assertFalse(point_allowed('coffee','beans',(1295,989)))
         self.assertFalse(point_allowed('riding','setup',(1220,989)))
 
-    def simulate(self, views):
+    def test_releases_all_keys_if_one_release_fails(self):
+        events = []
+
+        def release(key):
+            events.append('-'+key)
+            if key == 'a':
+                raise RuntimeError('release failed')
+
+        fake = SimpleNamespace(press=lambda key: events.append('+'+key), release=release)
+        with self.assertRaisesRegex(RuntimeError, 'release failed'):
+            hold_keys(lambda k: (fake, k), ('w', 'a'), 0, lambda: None)
+        self.assertEqual(events, ['+w', '+a', '-a', '-w'])
+
+    def test_pause_inside_key_hold_never_blocks(self):
+        for who in ('task', 'executor'):
+            executor = SimpleNamespace(paused=False, check_enabled=Mock())
+            task = SimpleNamespace(paused=False, executor=executor)
+            fake = Mock()
+            fake.press.side_effect = lambda _: setattr(task if who == 'task' else executor, 'paused', True)
+            with self.assertRaisesRegex(RuntimeError, '暂停'):
+                hold_keys(lambda k: (fake,k), ('space',), .95, lambda: check_key_runtime(task))
+            executor.check_enabled.assert_called_once_with(check_pause=False)
+            fake.release.assert_called_once_with('space')
+
+    def test_last_detection_independent_of_advance_and_next_must_match(self):
+        end = dict(page='result', won=True, next=None, last=None, again=(964,984))
+        def hit(name, x, y, r, b, threshold):
+            if name == 'vine_next_stage':
+                self.assertEqual((x,y,r,b), (460,912,1460,1040))
+                return None
+            return (850, 194)
+        self.assertEqual(result_route(end, 'vine', hit, False, 2, False), ('重新挑战',(964,984)))
+        self.assertIsNone(result_route(dict(end, last=False), 'vine', hit, True, 2, True))
+        self.assertIsNone(result_route(dict(end, next=(410,90)), 'vine', hit, True, 2, False))
+
+    def simulate(self, views, mode='coffee'):
         window = SimpleNamespace(hwnd=5)
         native = SimpleNamespace(hwnd_window=window, target=5, size=(1920,1080), check=Mock(),
                                  click_client=Mock(), activity_keys=Mock())
@@ -42,7 +79,7 @@ class ActivityCases(unittest.TestCase):
         player = SimpleNamespace(step=Mock(side_effect=views))
         with acquire_window_lease() as lease:
             result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
-                                  'coffee', lambda: player, ())
+                                  mode, lambda: player, ())
         return native,result
 
     def test_no_second_click_without_receipt(self):
@@ -54,3 +91,17 @@ class ActivityCases(unittest.TestCase):
         native.activity_keys.assert_not_called()
         native,_ = self.simulate([end])
         native.click_client.assert_not_called()
+
+    def test_vine_reset_selection_is_not_an_action_receipt(self):
+        for action, label, point, count in [('play', '出牌·散证', (1117,692), 'plays'),
+                                            ('discard', '弃牌', (601,692), 'discards')]:
+            before = dict(page='hand', action=action, cards=('aR','kG','qY','9B','8G','6Y','4R','2B'),
+                          selected=(0,), label=label, click=point, plays=2, discards=2)
+            reset = dict(before, selected=(), label='选择第1张', click=(581,965))
+            end = dict(page='result', won=False)
+            sequence = [before,before,reset,reset,before,before]
+            native,_ = self.simulate(sequence+[end], 'vine')
+            self.assertEqual(native.click_client.call_count, 1)
+            next_hand = dict(reset, **{count: 1})
+            native,_ = self.simulate(sequence+[next_hand,next_hand,end], 'vine')
+            self.assertEqual([c.args[1] for c in native.click_client.call_args_list], [point, (581,965)])
