@@ -57,6 +57,8 @@ def main():
                 for prefix, name in [('coffee', 'CoffeeTask'), ('vine', 'VineTask'), ('ride', 'RidingTask')]:
                     if activities or any(Path('assets/templates').glob(f'sp_auto_{prefix}_*.png')):
                         config['onetime_tasks'].append(['src.tasks.ActivityTask', name])
+                if not activities and any(Path('assets/templates').glob('sp_auto_combat_clock_*.png')):
+                    config['onetime_tasks'].append(['src.tasks.CombatTask', 'CombatTask'])
     if config:
         create_app(config).start()
 

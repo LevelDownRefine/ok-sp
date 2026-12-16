@@ -19,14 +19,29 @@ class CombatReadTests(unittest.TestCase):
         self.markers = {'clock', 'objective', 'e_key', 'shift', 'q_key', 'q_lit', 'e_lit'}
         self.dx = 0
 
-    def detect(self):
+    def detect(self, config=None):
         def hit(name, x, y, r, b, threshold):
             self.assertTrue(0 <= x < r <= 1920 and 0 <= y < b <= 1080)
             self.assertLessEqual((r-x)*(b-y), 256000)
             key = name.removeprefix('combat_')
             if key in self.markers:
                 return (1768+self.dx, 897) if key == 'e_key' else ((x+r)//2, (y+b)//2)
-        return self.player.step(self.image, SimpleNamespace(ocr=None), hit)
+        return self.player.step(self.image, SimpleNamespace(ocr=None, config=config or {}), hit)
+
+    def test_single_objective_is_opt_in_and_stops_with_lingering_skill_hud(self):
+        from src.daily_flow.modules.combat import SINGLE
+        self.draw_lights()
+        self.markers.remove('clock')
+        self.markers.add('single_active')
+        self.assertEqual(self.detect()['page'], 'unknown')
+        options = {SINGLE: True}
+        self.assertEqual(self.detect(options)['page'], 'combat')
+        self.markers.remove('objective')
+        self.assertEqual(self.detect(options)['page'], 'unknown')
+        self.markers.update(('objective', 'single_done'))
+        result = self.detect(options)
+        self.assertEqual(result['page'], 'settlement')
+        self.assertFalse(result['ultimate_ready'] or result['skill_ready'])
 
     def draw_lights(self):
         x, y = 1694+self.dx, 975
@@ -57,6 +72,9 @@ class CombatReadTests(unittest.TestCase):
         result = self.detect()
         self.assertEqual(result['page'], 'settlement')
         self.assertFalse(any(result[k] for k in ('ultimate_ready', 'skill_ready', 'parry', 'dodge')))
+        self.markers.remove('objective_done')
+        self.markers.add('objective_done_2')
+        self.assertEqual(self.detect()['page'], 'settlement')
 
     def test_both_layouts_and_alt_icon(self):
         for self.dx in (0, 60):
@@ -119,7 +137,7 @@ class DecisionTests(unittest.TestCase):
         self.assertIsNone(step(self.frame, self.config, 7))
         self.assertEqual(step(self.frame, self.config, 8), 'attack')
         for i in range(3):
-            step(dict(self.frame, ultimate_ready=False), self.config, 9+i)
+            step(dict(self.frame, ultimate_ready=False, ultimate_dim=True), self.config, 9+i)
         self.assertIsNone(step(self.frame, self.config, 12))
         self.assertEqual(step(self.frame, self.config, 13), 'ultimate_ready')
 
@@ -135,7 +153,7 @@ class DecisionTests(unittest.TestCase):
     def test_unknown_is_not_release_or_rearm(self):
         d, evidence = self.player, self.c.SkillEvidence()
         ready = dict(self.frame, layout=0)
-        dark = dict(ready, ultimate_ready=False)
+        dark = dict(ready, ultimate_ready=False, ultimate_dim=True)
         config = {'大招 Q': True}
         self.assertIsNone(d.next_action(ready, config, 0))
         self.assertEqual(d.next_action(ready, config, .1), 'ultimate_ready')
@@ -161,9 +179,35 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(evidence.unknown['ultimate_ready'], 1)
         self.assertIn('回执不明1', evidence.report())
 
+    def test_pending_window_and_template_misses_do_not_rearm(self):
+        for flag, option in self.c.SkillEvidence.FLAGS.items():
+            step = self.c.Decision().next_action
+            config = {option: True}
+            missing = dict(self.frame, **{flag: False})
+            dim = dict(missing, **{flag.replace('_ready', '_dim'): True})
+            self.assertIsNone(step(self.frame, config, 0))
+            self.assertEqual(step(self.frame, config, .02), flag)
+            for time in (.06, .09, .12):
+                self.assertIsNone(step(dim, config, time))
+            for time in (.18, .21, .54, .89):
+                self.assertIsNone(step(self.frame, config, time))
+            for time in (1., 1.1, 1.2):
+                self.assertIsNone(step(missing, config, time))
+            for time in (1.3, 1.4):
+                self.assertIsNone(step(self.frame, config, time))
+            for time in (2., 2.1, 2.2):
+                self.assertIsNone(step(dim, config, time))
+            self.assertIsNone(step(self.frame, config, 2.3))
+            self.assertEqual(step(self.frame, config, 2.4), flag)
+            evidence = self.c.SkillEvidence()
+            evidence.attempted(flag, .02)
+            with self.assertRaises(RuntimeError):
+                evidence.attempted(flag, .21)
+            self.assertEqual(evidence.attempts[flag], 1)
+
     def test_stop_after_press_releases_even_without_focus(self):
         from unittest.mock import Mock, patch
-        for key in ('attack', 'parry', 'dodge', 'ultimate_ready', 'skill_ready'):
+        for key in ('attack', 'parry', 'dodge', 'ultimate_ready', 'skill_ready', 'lock'):
             device = Mock()
             native = SimpleNamespace(target=7, size=(1920,1080), clickable=lambda: True,
                                      _key_controller=lambda k:(device,k), get_mouse_button=lambda k:k)
@@ -244,6 +288,52 @@ class DecisionTests(unittest.TestCase):
         device.press.assert_called_once_with('left')
         self.assertEqual([('left',), ('left',)], [c.args for c in device.release.call_args_list])
 
+    def test_failed_or_expired_timer_never_presses(self):
+        from unittest.mock import Mock, patch
+        for fail in (True, False):
+            device = Mock()
+            class Fuse:
+                def __init__(self, duration, fn, args):
+                    self.fire = lambda: fn(*args)
+                def start(self):
+                    if fail:
+                        raise OSError('timer failed')
+                    self.fire()
+                def cancel(self):
+                    pass
+            hold = self.c.AttackHold(Fuse)
+            with patch.object(self.c, '_controller', return_value=lambda key: (device, 'left')):
+                if fail:
+                    with self.assertRaises(OSError):
+                        hold.start(object(), lambda: None)
+                else:
+                    self.assertFalse(hold.start(object(), lambda: None))
+                hold.stop()
+            device.press.assert_not_called()
+            device.release.assert_not_called()
+
+    def test_watchdog_can_release_while_backend_is_in_press(self):
+        from unittest.mock import Mock, patch
+        from threading import Thread
+        events = []
+        def press(code):
+            events.append('press')
+            thread = Thread(target=fuse.fire, daemon=True)
+            thread.start()
+            thread.join(1)
+            self.assertFalse(thread.is_alive())
+            events.append('returned')
+        device = SimpleNamespace(press=press, release=lambda code: events.append('release'))
+        fuse = Mock()
+        def factory(seconds, callback, args):
+            fuse.fire = lambda: callback(*args)
+            return fuse
+        hold = self.c.AttackHold(factory)
+        with patch.object(self.c, '_controller', return_value=lambda key: (device, 'left')):
+            self.assertTrue(hold.start(object(), lambda: None))
+            hold.stop()
+        self.assertEqual(events, ['press', 'release', 'returned', 'release'])
+
     def test_nonblocking_attack_is_released_on_next_state_or_interruption(self):
         from unittest.mock import Mock, patch
         from src.daily_flow.actions import acquire_window_lease
@@ -305,6 +395,26 @@ class DecisionTests(unittest.TestCase):
                 fuses[-1].fire()
                 self.assertEqual(events, ['down', 'up'])
 
+    def test_attack_has_gap_and_expired_timer_cannot_end_next_pulse(self):
+        from unittest.mock import Mock, patch
+        calls, device = [], Mock()
+        def timer(seconds, callback, args):
+            calls.append(lambda: callback(*args))
+            return Mock()
+        hold = self.c.AttackHold(timer)
+        with patch.object(self.c, '_controller', return_value=lambda key: (device, 'left')), \
+                patch('time.monotonic') as clock:
+            clock.return_value = 1.
+            self.assertTrue(hold.start(None, lambda: None))
+            calls[0]()
+            self.assertFalse(hold.start(None, lambda: None))
+            clock.return_value = 1.05
+            self.assertTrue(hold.start(None, lambda: None))
+            calls[0]()
+            self.assertEqual(device.release.call_count, 1)
+            hold.stop()
+        self.assertEqual(device.release.call_count, 2)
+
     def test_optional_prompt_without_template_stops(self):
         from unittest.mock import Mock
         features = Mock()
@@ -312,3 +422,39 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(self.c.prompt_regions(features, {}), {})
         with self.assertRaises(RuntimeError):
             self.c.prompt_regions(features, {self.c.OPTIONAL['parry']: True})
+
+    def test_control_mapping_and_no_relock_after_an_interruption(self):
+        self.assertEqual([self.c.KEYS[k][0] for k in ('lock','attack','parry','dodge')],
+                         ['middle','left','right','shift'])
+        d = self.c.Decision()
+        options = {self.c.LOCK_ONCE: True, self.c.ATTACK: True}
+        ready = dict(self.frame, lock_hint=True, ultimate_ready=False, skill_ready=False)
+        sequence = [ready, ready, ready, {'page':'unknown'}, ready, ready]
+        actions = [d.next_action(s, options, i*.2) for i, s in enumerate(sequence)]
+        self.assertEqual(actions, [None, 'lock', 'attack', None, None, 'attack'])
+        guard = self.c.Decision()
+        options[self.c.OPTIONAL['parry']] = True
+        defense = dict(ready, parry=True)
+        self.assertIsNone(guard.next_action(defense, options, 0))
+        self.assertEqual(guard.next_action(defense, options, .05), 'parry')
+
+    def test_attack_continues_while_frames_confirm_then_releases_on_stall(self):
+        from unittest.mock import Mock, patch
+        callbacks, device = [], Mock()
+        def timer(seconds, callback, args):
+            callbacks.append(callback)
+            return Mock()
+        hold = self.c.AttackHold(timer)
+        with patch.object(self.c, '_controller', return_value=lambda k: (device, k)), patch('time.monotonic') as clk:
+            clk.return_value = 1.
+            self.assertTrue(hold.start(None, lambda: None))
+            clk.return_value = 1.06
+            self.assertFalse(hold.start(None, lambda: None))
+            clk.return_value = 1.10
+            callbacks[0]()
+            device.release.assert_not_called()
+            device.press.assert_called_once_with('left')
+            clk.return_value = 1.17
+            callbacks[1]()
+            hold.stop()
+            device.release.assert_called_once_with('left')

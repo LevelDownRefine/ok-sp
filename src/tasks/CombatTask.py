@@ -5,16 +5,16 @@ from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules.combat import ATTACK, OPTIONAL, run_combat
+from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE, run_combat
 
 
 class CombatTask(BaseTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
-        self.name = '限时自动战斗'
-        self.description = '在限时战斗中启动。仅适配已采样的角色与技能栏，不进入关卡、不领奖。技能操作意图与实际回执分列；回执未验证。'
-        self.default_config.update({'大招 Q': True, '技能 E': True, ATTACK: False,
+        self.name = '自动战斗（单场测试）'
+        self.description = '进入战斗后手动启动。默认限时场景，露天 0/1 需另行勾选。不会自动进关或领奖。'
+        self.default_config.update({'大招 Q': True, '技能 E': True, ATTACK: False, LOCK_ONCE: False, SINGLE: False,
                                     **dict.fromkeys(OPTIONAL.values(), False), '总超时（秒）': 300})
         self.config_type['总超时（秒）'] = {'min': 10, 'max': 900}
 

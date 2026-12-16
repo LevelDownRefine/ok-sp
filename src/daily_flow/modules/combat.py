@@ -1,6 +1,6 @@
-"""国服 PC 限时战斗提示。局部视觉判定与独立短按控制。"""
+"""国服 PC 单场战斗。局部视觉判定与独立短按控制。"""
 from sys import exc_info
-from threading import Lock, Timer
+from threading import Event, Lock, Timer
 
 import numpy as np
 
@@ -11,6 +11,9 @@ NEEDS = tuple('combat_' + k for k in (
 _Y, _X = np.ogrid[-45:46, -45:46]
 _RADIUS = _X**2 + _Y**2
 _RING = (_RADIUS > 35**2) & (_RADIUS < 44**2)
+RECEIPT_WINDOW = .8
+DONE_MARKS = ('objective_done', 'objective_done_1', 'objective_done_2',
+              'objective_done_3', 'objective_done_4')
 
 
 def _ultimate_lit(frame, dx, dy):
@@ -25,6 +28,10 @@ def _ultimate_lit(frame, dx, dy):
         return False
     return sum(np.count_nonzero(orange[a:a+45, b:b+45]) >= 12
                for a in (0, 46) for b in (0, 46)) >= 3
+
+
+SINGLE = '允许无计时单目标（0/1）'
+SINGLE_MARKS = ('single_active', 'single_active_alt', 'single_done', 'single_done_alt')
 
 
 class Player:
@@ -56,15 +63,24 @@ class Player:
                 return dict(unknown, page=key, label=label)
 
         # Matched locally against a verified completion mark, not generic HUD text.
-        if find('objective_done', 54, 235, 395, 308, .97):
+        if any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS):
             return dict(unknown, page='settlement', label='已识别目标完成')
 
-        # 结束时技能栏可能仍在。计时器与目标标题缺一即停止。
-        if not find('clock', 870, 140, 999, 214, .74):
-            return unknown
-        if not (find('objective', 54, 235, 275, 308, .67)
-                or find('boss', 54, 235, 275, 308, .80)):
-            return unknown
+        # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
+        timed = bool(find('clock', 870, 140, 999, 214, .74))
+        if timed:
+            if not (find('objective', 54, 235, 275, 308, .67)
+                    or find('boss', 54, 235, 275, 308, .80)):
+                return unknown
+        else:
+            if getattr(task, 'config', {}).get(SINGLE) is not True:
+                return unknown
+            def count_mark(keys):
+                return any(find(k, 200, 243, 291, 298, .89) for k in keys)
+            if count_mark(SINGLE_MARKS[2:]):
+                return dict(unknown, page='settlement', label='单目标已完成，停止战斗')
+            if not find('objective', 54, 235, 275, 308, .67) or not count_mark(SINGLE_MARKS[:2]):
+                return unknown
         key = find('e_key', 1740, 870, 1855, 928, .71)
         if not key:
             return unknown
@@ -77,9 +93,10 @@ class Player:
             return find(name, x+dx, y+dy, min(1920, r+dx), b+dy, threshold)
 
         # 同步平移的两种 HUD 布局。右侧说明只能证明所处场景。
+        lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
         if not (right('shift', (1767, 614, 1856, 655), .67)
                 or right('guard_hint', (1780, 568, 1859, 616), .73)
-                or right('lock_hint', (1780, 528, 1859, 571), .76)):
+                or lock_hint):
             return unknown
         parry, dodge = (bool(name in self.prompts and find(name+'_prompt', *self.prompts[name], .94))
                          for name in ('parry', 'dodge'))
@@ -87,18 +104,24 @@ class Player:
             return unknown
         e = right('e_lit', (1775, 834, 1844, 909), .77)
         lit = frame[845+dy:899+dy, 1781+dx:1835+dx, :3].min(axis=2) > 180
-        skill = bool(e and np.count_nonzero(lit) > 220)
-        ultimate = bool(_ultimate_lit(frame, dx, dy)
+        white = np.count_nonzero(lit)
+        skill = bool(e and white > 220)
+        # 图标漏检不等于冷却。较低阈值只用于交叉确认暗态，不能触发输入。
+        skill_dim = bool(white <= 160 and (e or right('e_lit', (1775, 834, 1844, 909), .62)))
+        alternate = right('q_alt', (1656, 922, 1738, 1019), .76)
+        ultimate = bool(not alternate and _ultimate_lit(frame, dx, dy)
                         and right('q_key', (1639, 951, 1683, 1003), .76)
-                        and right('q_lit', (1656, 922, 1738, 1019), .84)
-                        and not right('q_alt', (1656, 922, 1738, 1019), .76))
-        return dict(page='combat', label='限时战斗', layout=(0 if abs(dx) <= 8 else 60), ultimate_ready=ultimate,
-                    skill_ready=skill, parry=parry, dodge=dodge)
+                        and right('q_lit', (1656, 922, 1738, 1019), .84))
+        return dict(page='combat', label='限时战斗' if timed else '单目标战斗', timed=timed,
+                    layout=(0 if abs(dx) <= 8 else 60), ultimate_ready=ultimate,
+                    skill_ready=skill, skill_dim=skill_dim, ultimate_dim=bool(alternate),
+                    lock_hint=bool(lock_hint), parry=parry, dodge=dodge)
 
 
-ATTACK = '已确认普攻为鼠标左键'
-OPTIONAL = {'parry': '化解（需本地预警模板）', 'dodge': '闪避（需本地预警模板）'}
-KEYS = {'parry': ('right', .045), 'dodge': ('shift', .045), 'ultimate_ready': ('q', .05),
+ATTACK = '左键长按普攻'
+LOCK_ONCE = '开场按一次中键锁敌（请从未锁定开始）'
+OPTIONAL = {'parry': '右键格挡（需本地预警模板）', 'dodge': 'Shift 闪避（需本地预警模板）'}
+KEYS = {'lock': ('middle', .05), 'parry': ('right', .045), 'dodge': ('shift', .045), 'ultimate_ready': ('q', .05),
         'skill_ready': ('e', .05), 'attack': ('left', .10)}
 
 
@@ -124,7 +147,13 @@ class Decision:
     def __init__(self):
         self.previous = None
         self.consumed = {}
+        self.locked_until = {}
         self.until = 0
+        self.opening = True
+
+    def attempted(self, flag, now):
+        if flag in SkillEvidence.FLAGS:
+            self.locked_until[flag] = now + RECEIPT_WINDOW
 
     def next_action(self, state, config, now):
         if state['page'] != 'combat':
@@ -133,15 +162,26 @@ class Decision:
             self.consumed = dict.fromkeys(self.consumed, 0)
             return None
         previous, self.previous = self.previous, state
-        if previous and state.get('layout') != previous.get('layout'):
+        if previous and any(state.get(k) != previous.get(k) for k in ('layout', 'timed')):
             self.consumed = dict.fromkeys(self.consumed, 0)
             return None
         for flag in tuple(self.consumed):
-            self.consumed[flag] = 0 if state[flag] else self.consumed[flag]+1
+            dim = flag in OPTIONAL or state.get(flag.replace('_ready', '_dim')) is True
+            if state[flag] or not dim or now < self.locked_until.get(flag, 0):
+                self.consumed[flag] = 0
+                continue
+            self.consumed[flag] += 1
             if self.consumed[flag] >= 3:
                 del self.consumed[flag]
         if not previous:
             return None
+        # 常驻提示不能证明玩家尚未锁定。只响应用户显式要求的单次开场动作。
+        if self.opening:
+            self.opening = False
+            if (config.get(LOCK_ONCE) is True and state.get('lock_hint') and previous.get('lock_hint')
+                    and not any(state[k] for k in OPTIONAL)):
+                self.until = now + .16
+                return 'lock'
         for flag, option in (*OPTIONAL.items(), ('ultimate_ready', '大招 Q'), ('skill_ready', '技能 E')):
             if config.get(option) is not True or not state[flag]:
                 continue
@@ -152,6 +192,7 @@ class Decision:
             if not previous[flag] or (flag not in OPTIONAL and now < self.until):
                 return None
             self.consumed[flag] = 0
+            self.attempted(flag, now)
             self.until = now + (.40 if flag == 'ultimate_ready' else .16)
             return flag
         if config.get(ATTACK) is True and now >= self.until:
@@ -172,7 +213,7 @@ class SkillEvidence:
         if flag not in self.FLAGS:
             return
         if flag in self.pending:
-            self.close(flag)
+            raise RuntimeError('同一技能仍在等待回执，未重复提交')
         self.attempts[flag] += 1
         self.pending[flag] = now
 
@@ -183,7 +224,7 @@ class SkillEvidence:
 
     def observe(self, state, now):
         for flag, started in tuple(self.pending.items()):
-            if state['page'] != 'combat' or now-started >= .8:
+            if state['page'] != 'combat' or now-started >= RECEIPT_WINDOW:
                 self.close(flag)
 
     def finish(self):
@@ -206,7 +247,7 @@ def _controller(native, guard, on_attempt=None):
     if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
         raise RuntimeError('检测到手动技能按键，停止战斗任务')
     def controller(button):
-        if button not in ('left', 'right'):
+        if button not in ('left', 'right', 'middle'):
             pair = native._key_controller(button)
         else:
             from pynput import mouse
@@ -230,53 +271,98 @@ def send_action(native, flag, guard, *, on_attempt=None):
 
 
 class AttackHold:
-    """Opt-in short pulse, checked at next frame, with independent release fuse."""
+    """仅在新帧持续确认普攻时延长按住时间。失去新帧时由独立计时器松键。"""
     def __init__(self, timer_factory=Timer):
         self.timer_factory = timer_factory
         self.lock = Lock()
         self.release_call = None
         self.timer = None
         self.error = None
+        self.starting = False
+        self.restart_at = 0
+        self.renew_until = 0
 
     def start(self, native, guard):
+        from time import monotonic
+        guard()
         with self.lock:
             if self.error:
                 raise RuntimeError('普攻释放失败，停止战斗任务') from self.error
-            if self.release_call is not None:
+            if self.starting or monotonic() < self.restart_at:
                 return False
+            if self.release_call is not None:
+                self.renew_until = monotonic() + KEYS['attack'][1]
+                return False
+            self.renew_until = 0
             device, code = _controller(native, guard)('left')
             release = lambda: device.release(code)
-            self.release_call = release
-            try:
-                device.press(code)
-                self.timer = self.timer_factory(KEYS['attack'][1], self._release, args=(release,))
-                self.timer.daemon = True
-                self.timer.start()
-                return True
-            except BaseException:
-                self._release_locked(release)
-                raise
+            expired = Event()
+            def expire():
+                expired.set()
+                with self.lock:
+                    if self.release_call is not release:
+                        return
+                    remaining = self.renew_until - monotonic()
+                    if remaining > 0 and not self.starting:
+                        try:
+                            follow = self.timer_factory(remaining, expire, args=())
+                            follow.daemon = True
+                            self.timer = follow
+                            follow.start()
+                            return
+                        except Exception as error:
+                            self.error = error
+                    self._release_locked(release)
+            timer = self.timer_factory(KEYS['attack'][1], expire, args=())
+            timer.daemon = True
+            self.timer = timer
+            self.starting = True
+        dispatched = completed = False
+        try:
+            timer.start()
+            guard()
+            with self.lock:
+                if expired.is_set() or self.timer is not timer:
+                    return False
+                self.release_call = release
+                dispatched = True
+            # 后端可能阻塞。不要持锁调用，否则计时线程也无法尝试松键。
+            device.press(code)
+            completed = True
+            return True
+        finally:
+            with self.lock:
+                self.starting = False
+                if not dispatched:
+                    if self.timer is timer:
+                        self.timer = None
+                        timer.cancel()
+                elif not completed or self.release_call is None:
+                    # 若按下调用晚于计时器的松键返回，需在调用结束后再次确保松键。
+                    self.release_call = release
+                    self._release_locked(release)
 
     def _release_locked(self, expected=None):
+        from time import monotonic
         if self.release_call is None or (expected is not None and expected is not self.release_call):
             return
         release = self.release_call
-        if self.timer:
-            self.timer.cancel()
-            self.timer = None
+        timer, self.timer = self.timer, None
         try:
             release()
         except Exception as error:
             self.error = error
         else:
             self.release_call = None
-
-    def _release(self, expected=None):
-        with self.lock:
-            self._release_locked(expected)
+            self.restart_at = monotonic() + .035
+        finally:
+            if timer is not None:
+                timer.cancel()
 
     def stop(self):
         with self.lock:
+            if self.starting and self.release_call is None:
+                self.timer = None
             self._release_locked()
             if self.release_call is not None:
                 # Retry only the same owned release, never another press.
@@ -300,6 +386,7 @@ def run_combat(task, native, lease, journal):
     deadline = monotonic() + min(900, max(10, int(task.config['总超时（秒）'])))
     last_seen = monotonic()
     entered = False
+    first_mode = None
     total = 0
 
     def guard():
@@ -330,6 +417,9 @@ def run_combat(task, native, lease, journal):
             if player is None:
                 if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in NEEDS):
                     raise RuntimeError('缺少本地限时战斗模板')
+                if task.config.get(SINGLE) is True and not all(
+                        features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
+                    raise RuntimeError('单目标战斗模板不完整')
                 player = Player(prompt_regions(features, task.config))
 
             def hit(name, x, y, r, b, threshold=.90):
@@ -347,20 +437,27 @@ def run_combat(task, native, lease, journal):
                 attack_hold.stop()
             if state['page'] == 'combat':
                 if not entered:
-                    task.info_set('状态', '限时战斗')
+                    first_mode = state.get('timed')
+                    task.info_set('状态', state.get('label', '限时战斗'))
+                elif first_mode != state.get('timed'):
+                    return '战斗目标类型发生变化，停止当前场次'
                 entered = True
                 last_seen = now
             elif now-last_seen > (6 if entered else 12):
-                return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认限时战斗，未发送输入'
+                return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
                 if action == 'attack':
                     total += int(attack_hold.start(native, guard))
                 else:
-                    send_action(native, action, guard, on_attempt=lambda: evidence.attempted(action, monotonic()))
+                    def attempted():
+                        stamp = monotonic()
+                        evidence.attempted(action, stamp)
+                        decision.attempted(action, stamp)
+                    send_action(native, action, guard, on_attempt=attempted)
                     total += 1
                 if action != 'attack' or total == 1:
-                    task.info_set('上次操作意图', {'attack': '普攻', 'parry': '化解', 'dodge': '闪避',
+                    task.info_set('上次操作意图', {'lock': '中键锁敌', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
                                              'ultimate_ready': '大招 Q', 'skill_ready': '技能 E'}[action])
             report = evidence.report()
             if report != last_report:
