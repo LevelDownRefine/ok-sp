@@ -1,0 +1,16 @@
+<p align="center"><img src="../assets/ok-sp.png" width="160" height="160" alt="ok-sp"></p>
+<h1 align="center">ok-sp</h1>
+<p align="center">QQ group <strong>698130590</strong></p>
+<p align="center">A visual daily assistant for Silver Palace on Windows, built with <a href="https://github.com/ok-oldking/ok-script">ok-script</a>.</p>
+<p align="center"><strong>English</strong> · <a href="../README.md">简体中文</a></p>
+
+This unofficial test project is for study only. Use it at your own risk. Check the game rules and the scope of your authorization before use. Automated input may result in account penalties.
+
+## Running a daily session
+
+1. Use the Simplified Chinese PC client at 1920 × 1080. Leave one game window open on the main screen.
+2. Run `ok-sp.cmd` from the extracted Windows x64 package. Connecting to a window does not start a claim.
+3. In the manual task list, select **一键日常**, enable only the tasks you intend to run, then click **运行任务** once. Keep the game in the foreground.
+4. Check the result and the local report in `reports/daily/`. If a claim is unresolved, verify it manually before running again. Keep pending records intact.
+
+Game templates are local to the private test package. The source archive contains no game captures. See the [test record](../TEST-RESULT.txt) and [third-party notices](../THIRD_PARTY.md) for the verification scope and license details.

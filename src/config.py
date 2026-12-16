@@ -2,7 +2,7 @@
 import os
 import re
 
-VERSION = 'v0.0.13'
+VERSION = 'v0.0.14'
 
 # 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
@@ -37,6 +37,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
     return {
         'gui': {'type': 'qt', 'window_size': {'width': 1200, 'height': 800, 'min_width': 900, 'min_height': 560}},
         'gui_title': 'ok-sp助手',
+        'gui_icon': 'assets/ok-sp.ico',
         'version': VERSION,
         'debug': False,
         'custom_tasks': False,
@@ -48,7 +49,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
         'locale': 'zh_CN',
         'ocr': {'auto_simplify': True, 'default': {'lib': 'onnxocr', 'params': {'use_openvino': True}}},
         'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
-        'about': '非官方视觉测试版 · 基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
+        'about': 'QQ 交流群 698130590\n基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
         'onetime_tasks': [['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
                           ['src.tasks.AutoEstateTask', 'GameEstateTask'],

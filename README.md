@@ -1,12 +1,33 @@
-# ok-sp助手
+<p align="center">
+  <img src="assets/ok-sp.png" width="160" height="160" alt="ok-sp 金色侦探图标">
+</p>
+<h1 align="center">ok-sp</h1>
 
-**仅供学习使用，风险自负。**
+<p align="center">QQ 交流群 <strong>698130590</strong></p>
 
-Windows x64 · v0.0.13 国服 PC 测试版 · 非官方
+<p align="center">
+  基于 <a href="https://github.com/ok-oldking/ok-script">ok-script</a> 的《白银之城》国服 PC 日常助手<br>
+  A visual daily assistant for Silver Palace on Windows, built with <a href="https://github.com/ok-oldking/ok-script">ok-script</a>.
+</p>
 
-基于 [ok-script](https://github.com/ok-oldking/ok-script) 的 Qt、WGC、FeatureSet、本地 OCR 和前台模拟键鼠。启动只连接游戏。点击「一键日常」的「运行任务」后才会实际领取。
+<p align="center">
+  <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
+  <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
+  <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
+  <img alt="v0.0.14 测试版" src="https://img.shields.io/badge/beta-v0.0.14-917334">
+</p>
 
-[日常使用说明](docs/unified-daily.md) · [测试记录](TEST-RESULT.txt) · [公测研究](docs/launch.md)
+<p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
+<p align="center">
+  <a href="docs/unified-daily.md">日常使用说明</a> ·
+  <a href="TEST-RESULT.txt">测试记录</a> ·
+  <a href="docs/launch.md">公测研究</a> ·
+  <a href="THIRD_PARTY.md">版权与许可</a>
+</p>
+
+> **仅供学习使用，风险自负。** 本项目为非官方测试版。请先核实游戏规则与适用授权，模拟操作可能导致账号处罚。
+
+启动时自动连接已打开的游戏窗口。助手通过 WGC 截图、图像模板和本地 OCR 判断页面。点击「一键日常」的「运行任务」后才会使用前台键鼠领取奖励。
 
 ## 一键日常
 
@@ -52,7 +73,7 @@ Windows x64 · v0.0.13 国服 PC 测试版 · 非官方
 4. 选择「当前画面 OCR（只读）」并运行。首次加载模型可能需要等待。结果窗口中可选择、复制文字。可修改最低置信度（默认 60%），也可关闭「同时预览截图」。
 5. 在授权范围内手动打开待检查的页面，等画面稳定，再运行「日常页面检查（只读）」。首选简中 16:9 无黑边窗口。任务只看当前帧，按进度、足迹及同一行的按钮核对任务。名称来自 OCR，未列出或未知均请人工复核。不会判断档位到账、整页完成或重置时间。
 6. 要汇总多页，运行「日常巡检（手动翻页）」。默认 60 秒，可设 10 至 180 秒。保持同一账号，按需手动切换页面，每页等到「已确认」出现页名。连续两次读数一致才收录，地产倒计时允许变化。每页只保留最近稳定视图，同页滚动不会累加。换账号或跨日请重新运行。
-7. 从「日志」查看运行情况。首次启动不注册全局热键，按需在框架设置中选择。更换客户端、调整窗口尺寸后请退出助手重新连接。右上角的启动按钮是框架通用控件，本项目不代启动游戏。
+7. 从「日志」查看运行情况。首次启动不注册全局热键，按需在框架设置中选择。更换客户端、调整窗口尺寸后请退出助手重新连接。TapTap 启动入口位于等待游戏窗口的对话框。
 
 自动地产只使用 WGC。未获取画面时请检查客户端是否可见、权限级别和窗口比例。不要关闭系统或游戏保护功能。
 

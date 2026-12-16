@@ -1,4 +1,5 @@
 name: "ok-sp"
+icon: "assets/ok-sp.ico"
 uac: false
 profiles:
   - name: "Windows"

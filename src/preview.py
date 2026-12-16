@@ -3,7 +3,7 @@ from PySide6.QtCore import QObject, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
 from src.overview import Overview
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QPlainTextEdit
 from ok.ui.qt.debug.diagnosis_page import ScreenshotView
 
 
@@ -16,6 +16,7 @@ class Preview(QObject):
         self.ready.connect(self.show_result, Qt.ConnectionType.QueuedConnection)
 
     def on_show_main_window(self, window):
+        QApplication.setWindowIcon(window.windowIcon())
         self.window = window
         self.dialog = None
 

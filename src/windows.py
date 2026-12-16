@@ -46,8 +46,10 @@ def connect_game():
 
 
 def choose(tools=False):
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
     app = QApplication([])
+    app.setWindowIcon(QIcon('assets/ok-sp.ico'))
     errors = (ValueError, RuntimeError, OSError, psutil.Error, pywintypes.error)
     message = '离线工具和独立测试窗口不会操作游戏。'
     if not tools:
@@ -60,7 +62,7 @@ def choose(tools=False):
             return config
 
     dialog = QDialog()
-    dialog.setWindowTitle('ok-sp · 本地工具' if tools else 'ok-sp · 等待游戏窗口')
+    dialog.setWindowTitle('ok-sp助手 · 本地工具' if tools else 'ok-sp助手 · 等待游戏窗口')
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(24, 20, 24, 20)
     status = QLabel(message)
