@@ -2,12 +2,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules.mail import MailModule
-from src.daily_flow.modules.pc_ui import page
+from src.daily_flow.modules.pc_ui import page, read_pc
 from src.daily_flow.modules.reward_ui import (
     CLOSE, ESC, HOME, MAIL, MENU, OVERLAY, PC, ROAM, Profile, Snapshot, Target,
 )
@@ -28,6 +29,35 @@ class PcCycleTests(unittest.TestCase):
         self.done = page(MAIL, payload=('all_done',))
         self.overlay = Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),))
         self.sent = []
+
+    def test_home_uses_esc_for_both_toolbar_states(self):
+        frame = SimpleNamespace(shape=(1080, 1920, 3))
+        hits = {'hud_h', 'hud_j'}
+
+        def find(_, features, spec, threshold):
+            return (1, 1) if spec.name.removeprefix('sp_auto_') in hits else None
+
+        module = 'src.daily_flow.modules.pc_ui'
+        with patch(module+'.unique_hit', find), patch(module+'._estate_home') as confirm:
+            for icon in ('hud_alt', 'hud_esc'):
+                hits.add(icon)
+                self.assertEqual(read_pc(frame, self.task, None, 'signin'), self.home)
+                hits.remove(icon)
+            confirm.assert_not_called()
+            hits.remove('hud_j')
+            hits.add('hud_alt')
+            confirm.return_value = True
+            self.assertEqual(read_pc(frame, self.task, None, 'mail'), self.home)
+            confirm.assert_called_once_with(frame, self.task, None)
+            confirm.return_value = False
+            self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot())
+            confirm.reset_mock()
+            confirm.return_value = True
+            for blocker in ('obtained', 'close_text', 'menu_anchor', 'menu_label', 'events_anchor'):
+                hits.add(blocker)
+                self.assertEqual(read_pc(frame, self.task, None, 'signin'), Snapshot())
+                hits.remove(blocker)
+            confirm.assert_not_called()
 
     def mail(self, *screens):
         state = iter(screens)
