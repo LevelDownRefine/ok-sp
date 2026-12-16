@@ -88,7 +88,7 @@ class DailyOrchestrator:
             self.actions.clock = self.clock
             stopped = False
 
-            for module in enabled:
+            for index, module in enumerate(enabled):
                 check_task_runtime(self.task)
                 if stopped:
                     report.modules.append(self._result(
@@ -118,8 +118,13 @@ class DailyOrchestrator:
 
                 if hasattr(self.task, 'info_set'):
                     self.task.info_set('当前模块', module.title)
+                following = enabled[index+1] if index+1 < len(enabled) else None
+                keep_menu = (getattr(module, 'supports_menu', False) is True
+                             and getattr(following, 'supports_menu', False) is True
+                             and self._evidence(following) in AUTO_EVIDENCE)
                 try:
-                    result = module.run(self.task, lease, self.actions)
+                    options = {'keep_menu': True} if keep_menu else {}
+                    result = module.run(self.task, lease, self.actions, **options)
                 except Exception as error:
                     if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
                         raise
@@ -131,6 +136,10 @@ class DailyOrchestrator:
                     result = self._result(
                         module, ModuleStatus.FAILED, '模块返回了无效结果。', returned_home=False)
 
+                if result.returned_menu and not (keep_menu and result.status in (
+                        ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK)):
+                    result.returned_menu = False
+                    result.returned_home = False
                 report.modules.append(result)
                 report.action_count += result.actions
                 report.verified_count += result.verified_actions
@@ -138,7 +147,7 @@ class DailyOrchestrator:
                     report.pending = True
                     stopped = True
                     report.notes.append(f'{result.display_name()} 结果不明，停止后续自动输入。')
-                elif result.returned_home is not True:
+                elif result.returned_home is not True and not result.returned_menu:
                     stopped = True
                     report.notes.append(
                         f'{result.display_name()} 未确认返回主界面，停止后续自动模块。')
@@ -151,7 +160,7 @@ class DailyOrchestrator:
             elif any(result.status is ModuleStatus.NOT_RETURNED
                      or (result.status not in {
                          ModuleStatus.NOT_IMPLEMENTED, ModuleStatus.PENDING, ModuleStatus.NOT_AUTHORIZED}
-                         and result.returned_home is not True)
+                         and result.returned_home is not True and not result.returned_menu)
                      for result in report.modules):
                 status = 'not_returned'
             elif any(result.status is ModuleStatus.FAILED for result in report.modules):
@@ -166,7 +175,7 @@ class DailyOrchestrator:
 
             homes = [result.returned_home for result in report.modules
                      if result.returned_home is not None]
-            report.returned_home = all(homes) if homes else None
+            report.returned_home = homes[-1] if homes else None
             return report.finish(status)
         finally:
             lease.release()

@@ -7,7 +7,7 @@ from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_veri
 from src.daily_flow.modules.signin import READY, DONE
 
 
-def run_pc(module, current, task, gateway, counts, stable, send, check):
+def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False):
     notes = []
     partial = False
 
@@ -134,11 +134,17 @@ def run_pc(module, current, task, gateway, counts, stable, send, check):
 
     # 直接回到大世界时绝不继续按 Esc。只有识别到中间页才继续返回。
     for source, destinations in ((SIGN, {HOME, MENU, EVENTS}), (EVENTS, {MENU, HOME}),
-                                 (MAIL, {MENU, HOME}), (ROAM, {MENU, HOME}), (MENU, {HOME})):
+                                 (MAIL, {MENU, HOME}), (ROAM, {MENU, HOME})):
         if current.page == source:
             current = goto(current, ESC, destinations)
-    if current.page != HOME:
+    if current.page == MENU and (not keep_menu or partial):
+        current = goto(current, ESC, {HOME})
+    if current.page not in (HOME, MENU):
         raise FlowError('未确认返回主界面')
     status = (ModuleStatus.PARTIAL if partial else ModuleStatus.COMPLETED
               if counts.verified else ModuleStatus.SKIPPED_NO_WORK)
-    return module.result(status, counts, True, '，'.join(notes))
+    if current.page == MENU:
+        notes.append('已回到主菜单，继续下一项')
+    result = module.result(status, counts, current.page == HOME, '，'.join(notes))
+    result.returned_menu = current.page == MENU
+    return result

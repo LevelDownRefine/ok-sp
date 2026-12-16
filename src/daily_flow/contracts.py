@@ -71,6 +71,7 @@ class ModuleResult:
     verified_actions: int = 0
     returned_home: bool | None = None
     note: str = ''
+    returned_menu: bool = False
 
     def display_name(self) -> str:
         return self.title or self.module_id
@@ -88,6 +89,7 @@ class ModuleResult:
             'actions': self.actions,
             'verified_actions': self.verified_actions,
             'returned_home': self.returned_home,
+            'returned_menu': self.returned_menu,
             'note': self.note,
         }
 

@@ -7,6 +7,7 @@ from unittest.mock import patch
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal
+from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.detective import DetectiveModule, TASKS, TRACK
 from src.daily_flow.modules.pc_ui import TODO_TRAINING, page, read_pc
@@ -193,6 +194,50 @@ class PcCycleTests(unittest.TestCase):
         self.assertFalse(RoamModule.verified(before, page(ROAM, payload=(99, (), (20,), ()))))
         self.assertFalse(RoamModule.verified(after, page(ROAM, payload=(100, (), (100,), (80, 60, 40, 20)))))
         self.assertTrue(RoamModule.verified(after, page(ROAM, payload=(100, (), (), (100, 80, 60, 40, 20)))))
+
+    def test_menu_handoff_after_combined_roam_claim(self):
+        profile = Profile(execution_scope=PC)
+        roam = RoamModule(profile)
+        detective = DetectiveModule(profile)
+        menu = page(MENU, (Target('roam_entry', (559, 481)), Target('pass_entry', (1466, 460))))
+        landing = Snapshot(TODO_TRAINING, (Target('roam_tab', (378, 240)),))
+        tiers = (100, 80, 60, 40, 20)
+        before = page(ROAM, (Target('roam_claim', (1542, 364)),),
+                      (100, (('任务甲', 30), ('任务乙', 30)), (), tiers, ()))
+        after = page(ROAM, payload=(160, (), (), tiers, ()))
+        self.assertFalse(RoamModule.verified(before, page(ROAM, payload=(130, (), (), tiers, ()))))
+        tasks_tab = Target('pass_tasks_tab', (888, 64))
+        track_tab = Target('pass_track_tab', (797, 64))
+        track = page(TRACK, (tasks_tab,), ('done', 16, 200, 7200, False, True))
+        tasks = page(TASKS, (track_tab, Target('pass_tasks_claim', (1404, 989))),
+                     ('ready', 16, 200, 7200, False, True))
+        gained = page(TASKS, (track_tab,), ('done', 17, 200, 8200, True, False))
+        earned = page(TRACK, (tasks_tab, Target('pass_track_claim', (1404, 989))),
+                      ('ready', 17, 200, 8200, True, False))
+        done = page(TRACK, (tasks_tab,), ('done', 17, 200, 8200, False, False))
+        def simulate(module, task, lease, gateway, **options):
+            def send(key, _):
+                self.sent.append(key)
+                self.current = next(self.views, self.current)
+            return module.execute(task, lease, gateway, SimpleNamespace(send=send),
+                                  lambda: self.current, **options)
+        for enabled in (True, False):
+            self.sent.clear()
+            self.current = menu
+            follow = (track, tasks, gained, earned, self.overlay, done, menu) if enabled else ()
+            self.views = iter((landing, before, after, menu, *follow, self.home))
+            config = {'自动执行授权': True, detective.config_key: enabled}
+            with patch('src.daily_flow.modules.reward_cycle.RewardModule.run', simulate):
+                report = DailyOrchestrator(self.task, [roam, detective], self.gateway, config=config).run()
+            self.assertEqual(report.overall_status, 'completed')
+            self.assertTrue(report.returned_home)
+            self.assertFalse(report.pending)
+            self.assertEqual(report.modules[0].returned_menu, enabled)
+            self.assertEqual(report.modules[0].returned_home, not enabled)
+            self.assertEqual(report.verified_count, 3 if enabled else 1)
+            steps = ['pass_entry', 'pass_tasks_tab', 'pass_tasks_claim', 'pass_track_tab',
+                     'pass_track_claim', CLOSE, ESC] if enabled else []
+            self.assertEqual(self.sent, ['roam_entry', 'roam_tab', 'roam_claim', ESC, *steps, ESC])
 
     def test_training_landing_switches_once_and_requires_roam(self):
         menu = page(MENU, (Target('roam_entry', (559, 481)),))

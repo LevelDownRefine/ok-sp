@@ -32,9 +32,12 @@ class FlowError(RuntimeError):
 
 
 class RewardModule:
+    supports_menu = False
+
     def __init__(self, profile=None):
         self.profile = profile or Profile()
         if self.profile.execution_scope == PC:
+            self.supports_menu = True
             self.evidence_level = EvidenceLevel.PC_TEST
             return
         steps = {f'{a}:{k}:{b}' for a,k,b in (*ROUTES.get(self.mode, ()), *RETURNS.get(self.mode, ()))}
@@ -86,7 +89,7 @@ class RewardModule:
         return ModuleResult(self.module_id, status, self.title, self.evidence_level,
                             counts.actions, counts.verified, home, note)
 
-    def execute(self, task, lease, gateway, driver, read, *, start_at_open=False):
+    def execute(self, task, lease, gateway, driver, read, *, start_at_open=False, keep_menu=False):
         """Core for deterministic replay. Production entry is run(), never call this with native driver directly."""
         counts = Counts()
         pc = self.profile.execution_scope == PC
@@ -169,7 +172,7 @@ class RewardModule:
                 from src.daily_flow.modules.pc_ui import ENTRY
                 current = stable(lambda v: v.page == HOME or (
                     v.page == MENU and v.target(ENTRY[self.mode]) is not None), budget=36)
-                return run_pc(self, current, task, gateway, counts, stable, send, check)
+                return run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu)
             start = self.page if start_at_open else HOME
             current = stable(lambda v: v.page == start)
             at_home = current.page == HOME
@@ -251,7 +254,7 @@ class RewardModule:
         return self.result(ModuleStatus.UNCONFIRMED, Counts(), None,
                            '只读观察未取得连续一致的签到页面')
 
-    def run(self, task, lease, gateway):
+    def run(self, task, lease, gateway, *, keep_menu=False):
         counts = Counts()
         scope = self.profile.execution_scope
         if scope == LOCKED:
@@ -309,7 +312,7 @@ class RewardModule:
             if scope == OBSERVE_SIGNIN:
                 return self.observe(task, reader)
             return self.execute(task, lease, gateway, driver, reader,
-                                start_at_open=(scope == SINGLE_CLAIM_MANUAL_DISMISS))
+                                start_at_open=(scope == SINGLE_CLAIM_MANUAL_DISMISS), keep_menu=keep_menu)
         except stop_types:
             raise
         except Exception as error:
