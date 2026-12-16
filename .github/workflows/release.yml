@@ -23,7 +23,8 @@ jobs:
         uses: ok-oldking/pyappify-action@b5cdc88a19d855e43e60810f1d93e1638f991323
         with:
           version: v2.0.1
-          build_setup: false
+          build_setup: true
+          add_version_name: true
           package_zip: false
           package_update: true
       - name: Verify public archive
@@ -44,6 +45,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $assets = @(Get-ChildItem pyappify_dist -File | Where-Object { $_.Name -match '-full-.*\.zip$|-update\.json$|^SHA256SUMS\.txt$' } | Select-Object -ExpandProperty FullName)
-          if ($assets.Count -ne 3) { throw 'Unexpected assets' }
+          $assets = @(Get-ChildItem pyappify_dist -File | Where-Object { $_.Name -match '-full-.*\.zip$|-update\.json$|^SHA256SUMS\.txt$|-http-update\.exe$' } | Select-Object -ExpandProperty FullName)
+          if ($assets.Count -ne 4) { throw 'Unexpected assets' }
           gh release create $env:GITHUB_REF_NAME --verify-tag --title "ok-sp $env:GITHUB_REF_NAME" --notes-file pyappify_release_notes.md @assets

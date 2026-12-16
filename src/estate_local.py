@@ -21,7 +21,7 @@ _pending = None
 def launch():
     global _child, _title
     if not all((Path('estate-replay') / (k+'.png')).is_file() for k in PAGES):
-        raise ValueError('请把本地专用 estate-replay 文件夹放在 ok-sp.cmd 旁边。')
+        raise ValueError('请把本地专用 estate-replay 文件夹放在 main.py 旁边。')
     _title = 'ok-sp 独立地产验收 ' + secrets.token_hex(8)
     exe = Path(sys.executable)
     config = build_config(exe.name, title=_title)

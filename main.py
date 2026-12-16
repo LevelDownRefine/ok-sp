@@ -31,6 +31,9 @@ def create_app(config):
 
 def main():
     os.chdir(Path(__file__).resolve().parent)
+    import pyappify
+    if pyappify.is_package_install():
+        pyappify.install_portable_launcher()
     from src.windows import choose
     if '--tools' in sys.argv:
         sys.argv.remove('--tools')
@@ -42,9 +45,12 @@ def main():
         if activities:
             sys.argv.remove('--activities')
         config = choose()
-        if activities and config and any(item[1] == 'GameEstateTask' for item in config['onetime_tasks']):
-            config['onetime_tasks'] = [['src.tasks.ActivityTask', name] for name in
-                                       ('CoffeeTask', 'VineTask', 'RidingTask')]
+        if config and any(item[1] == 'GameEstateTask' for item in config['onetime_tasks']):
+            if activities:
+                config['onetime_tasks'] = []
+            for prefix, name in [('coffee', 'CoffeeTask'), ('vine', 'VineTask'), ('ride', 'RidingTask')]:
+                if activities or any(Path('assets/templates').glob(f'sp_auto_{prefix}_*.png')):
+                    config['onetime_tasks'].append(['src.tasks.ActivityTask', name])
     if config:
         create_app(config).start()
 

@@ -36,7 +36,7 @@
 | [packaging](https://pypi.org/project/packaging/26.3/) | 26.3 | Apache-2.0 OR BSD-2-Clause |
 | [pillow](https://pypi.org/project/pillow/13.0.0/) | 13.0.0 | MIT-CMU |
 | [psutil](https://pypi.org/project/psutil/7.2.2/) | 7.2.2 | BSD-3-Clause |
-| [pyappify](https://pypi.org/project/pyappify/1.0.28/) | 1.0.28 | MIT（上游元数据） |
+| [pyappify](https://pypi.org/project/pyappify/1.0.29/) | 1.0.29 | MIT（上游元数据） |
 | [pycaw](https://pypi.org/project/pycaw/20240210/) | 20240210 | MIT |
 | [pyclipper](https://pypi.org/project/pyclipper/1.4.0/) | 1.4.0 | MIT |
 | [pycparser](https://pypi.org/project/pycparser/3.12/) | 3.12 | BSD-3-Clause |

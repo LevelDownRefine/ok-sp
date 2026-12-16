@@ -1,4 +1,4 @@
-PyAppify Python package 1.0.28 — ok-oldking
+PyAppify Python package 1.0.29 — ok-oldking
 https://github.com/ok-oldking/pyappify-python
 MIT License (as classified in upstream package metadata)
 

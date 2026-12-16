@@ -9,10 +9,10 @@ This unofficial test project is for study only. Use it at your own risk. Check t
 ## Running a daily session
 
 1. Use the Simplified Chinese PC client at 1920 × 1080. Leave one game window open in the world or on the Esc menu. The assistant opens the menu only when needed.
-2. Download the Windows x64 `-full-` ZIP from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest), extract it and run the top-level `ok-sp.cmd`. Public builds omit private game templates. A module that needs a missing template cannot claim rewards.
+2. Download the Windows x64 `-full-` ZIP from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest), extract it and run the top-level `ok-sp.exe`. Public builds omit private game templates. A module that needs a missing template cannot claim rewards.
 3. In the manual task list, select **一键日常**, enable only the tasks you intend to run, then click **运行任务** once. Keep the game in the foreground.
 4. Check the result and the local report in `reports/daily/`. If a claim is unresolved, verify it manually before running again. Keep pending records intact.
 
 ![Daily task settings](daily-ui.png)
 
-Run `ok-sp.cmd --tools` for diagnostics. PyAppify uses GitHub Releases for updates. See the [test record](../TEST-RESULT.txt) and [third-party notices](../THIRD_PARTY.md) for the verification scope and license details.
+Run `ok-sp.exe --tools` for diagnostics. PyAppify uses GitHub Releases for updates. See the [test record](../TEST-RESULT.txt) and [third-party notices](../THIRD_PARTY.md) for the verification scope and license details.

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 from zipfile import ZipFile
@@ -21,11 +22,15 @@ def check(folder, version):
         names = set(bundle.namelist())
         if len(names) != len(bundle.namelist()) or bundle.testzip():
             raise ValueError('压缩包校验失败')
-        for path in ('ok-sp/ok-sp.cmd', 'ok-sp/ok-sp-updater.cmd', base+'python/pythonw.exe',
+        for path in ('ok-sp/ok-sp.exe', base+'pyappify-launcher.exe', base+'python/pythonw.exe',
                      base+'working/main.py', base+'working/licenses/ok-script.txt'):
             if path not in names:
                 raise ValueError(f'缺少 {path}')
         meta = json.loads(bundle.read(base+'pyappify-package.json'))
+        launcher = bundle.read('ok-sp/ok-sp.exe')
+        if (not launcher.startswith(b'MZ') or launcher != bundle.read(base+'pyappify-launcher.exe')
+                or hashlib.sha256(launcher).hexdigest() != meta['files']['pyappify-launcher.exe']['sha256']):
+            raise ValueError('原生启动器和受管副本不匹配')
         if meta['version'] != version or meta['index_name'] != index_path.name:
             raise ValueError('包版本或更新索引名无效')
         if {'type': 'github', 'repo': 'Xicheng-Z/ok-sp'} not in meta['update']['sources']:
@@ -37,9 +42,33 @@ def check(folder, version):
             if path.startswith((base+'working/configs/', base+'working/logs/', base+'working/reports/',
                                 base+'working/screenshots/', base+'working/assets/templates/')) and not path.endswith('/'):
                 raise ValueError('含本地配置、日志或私有模板')
+    # 只移除上游在受管目录以外额外生成的两个脚本。原始清单与数据目录保持不变。
+    scripts = {'ok-sp/ok-sp.cmd', 'ok-sp/ok-sp-updater.cmd'}
+    if names & scripts:
+        temporary = archive.with_suffix('.tmp')
+        with ZipFile(archive) as original, ZipFile(temporary, 'w') as clean:
+            for item in original.infolist():
+                if item.filename not in scripts:
+                    with original.open(item) as src, clean.open(item, 'w') as dst:
+                        shutil.copyfileobj(src, dst, 1024*1024)
+        with ZipFile(temporary) as final:
+            if set(final.namelist()) != names-scripts or final.testzip():
+                raise ValueError('EXE 便携包完整性校验失败')
+        temporary.replace(archive)
+        with archive.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        index['full'].update(size=archive.stat().st_size, sha256=digest)
+        index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding='utf8')
+    installer, = folder.glob('*-http-update.exe')
+    with installer.open('rb') as stream:
+        if stream.read(2) != b'MZ':
+            raise ValueError('安装程序格式错误')
+        stream.seek(0)
+        installer_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
     index_hash = hashlib.sha256(index_path.read_bytes()).hexdigest()
     (folder / 'SHA256SUMS.txt').write_text(
-        f'{digest}  {archive.name}\n{index_hash}  {index_path.name}\n', encoding='ascii')
+        f'{installer_hash}  {installer.name}\n{digest}  {archive.name}\n{index_hash}  {index_path.name}\n',
+        encoding='ascii')
 
 
 if __name__ == '__main__':

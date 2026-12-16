@@ -6,7 +6,8 @@ ok-sp 在原 v0.0.1 工程上继续开发。自有代码版权归各权利人所
 
 - [ok-script](https://github.com/ok-oldking/ok-script) 3.0.26，Copyright (c) 2026 ok-oldking。适用 [ok-script 许可证原文](licenses/ok-script.txt)，包含 [Apache 2.0](licenses/Apache-2.0.txt)、Commons Clause 及附加条款。保留可见署名和上游链接，遵守有关出售框架、竞争性产品、合法授权及 Qt 组件的限制。本应用只在自身运行时适配窗口信息查询，不修改上游安装文件。
 - [ok-script-app](https://github.com/ok-oldking/ok-script-app) 用于核对入口、依赖和打包配置。ok-ap、ok-ww、March7thAssistant 和 ok-genshin-impact 仅作工程参考，详见[项目来源和许可说明](docs/daily.md)。未复制这些项目的源码、图标或识别素材。公开录像仅作人工观察，未获得再分发许可的画面不随包提供。
-- [PyAppify Python 包](https://github.com/ok-oldking/pyappify-python) 1.0.28 的构建元数据标为 MIT，wheel 未附独立许可文件。随附 [MIT 条文](licenses/PyAppify-MIT.txt) 与出处。独立启动器不包含在内。
+- [PyAppify Python 包](https://github.com/ok-oldking/pyappify-python) 1.0.29 的构建元数据标为 MIT，随附 [MIT 条文](licenses/PyAppify-MIT.txt) 与出处。
+- 独立启动器由 [PyAppify v2.0.1 源码](https://github.com/ok-oldking/pyappify/tree/v2.0.1)构建，遵循 [GPLv3](licenses/GPL-3.0.txt)。[生成流程](https://github.com/Xicheng-Z/ok-sp/blob/main/.github/workflows/release.yml)使用[指定版本的上游工具](https://github.com/ok-oldking/pyappify-action/tree/b5cdc88a19d855e43e60810f1d93e1638f991323)应用本项目的名称、图标和配置。启动器和 Python 应用分别运行。
 
 ## 本地测试环境
 
