@@ -74,7 +74,7 @@ def _estate_home(frame, task, features):
     from src.estate import HOME as ESTATE_HOME
     from src.estate_reader import inspect
     view, _, _ = inspect(frame, features, lambda image: task.ocr(
-        frame=image, threshold=.75, log=False, screenshot=False))
+        frame=image, threshold=.75, log=False, screenshot=False), hud_only=True)
     return view.page == ESTATE_HOME
 
 
@@ -112,10 +112,11 @@ def read_pc(frame, task, features, mode):
         return page(MENU, (Target(key, pos),) if pos else ())
     events = mode == 'signin' and hit('events_anchor', 50, 28, 286, 106)
     mail = mode == 'mail' and hit('mail_anchor', 48, 22, 222, 115)
+    footer = mode == 'mail' and hit('mail_footer', 79, 939, 251, 1026, threshold=.85)
     roam = mode == 'roam' and hit('roam', 290, 191, 497, 281)
     if home:
         # 转场时有时仍能看到底层 HUD，不向输入层交付相互矛盾的目标。
-        if events or mail or roam:
+        if events or mail or footer or roam:
             return Snapshot()
         if task is not None:
             task.info_set('主界面复核', f'模板 H,{"Alt" if alt else "Esc"},{"Tab" if tab else "J"}')
@@ -142,9 +143,9 @@ def read_pc(frame, task, features, mode):
         if entry:
             return page(EVENTS, targets, ('other',))
         return Snapshot()
-    if mail:
+    if mail or footer:
         # 仅核对信箱页和底栏。删除已读只作位置参照，永远不交给输入层。
-        if not hit('mail_footer', 79, 939, 251, 1026, threshold=.85):
+        if not mail or not footer:
             return Snapshot()
         ready = hit('all_text', 286, 942, 476, 1025, threshold=.87)
         dim = hit('all_off', 286, 942, 476, 1025, threshold=.83)
@@ -160,6 +161,8 @@ def read_pc(frame, task, features, mode):
             return Snapshot()
         from src.daily_flow.modules.roam import read_roam
         return read_roam(frame, task, hit)
+    if mode == 'mail' and not (h or tab or j or esc or alt):
+        return Snapshot()
     if task is not None:
         confirmed = _estate_home(frame, task, features)
         matched = [name for name, pos in (('H', h), ('Tab', tab), ('J', j), ('Esc', esc), ('Alt', alt)) if pos]

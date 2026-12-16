@@ -62,6 +62,10 @@ class PcCycleTests(unittest.TestCase):
                 hits.add(blocker)
                 self.assertEqual(read_pc(frame, self.task, None, 'signin'), Snapshot())
                 hits.remove(blocker)
+            for remaining in (set(), {'mail_footer'}, {'mail_anchor'}, {'mail_footer', 'hud_h'}):
+                hits.clear()
+                hits.update(remaining)
+                self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot())
             confirm.assert_not_called()
 
     def run_screens(self, module, *screens):

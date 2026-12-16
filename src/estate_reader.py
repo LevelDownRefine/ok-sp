@@ -40,7 +40,7 @@ def numbers(words, left, top, right, bottom):
                    and re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,9}', b.name)])
 
 
-def inspect(frame, features, read, recognize=None):
+def inspect(frame, features, read, recognize=None, *, hud_only=False):
     image = client(frame)
     boxes, logs, hits = [], [], set()
     if image is None:
@@ -48,6 +48,8 @@ def inspect(frame, features, read, recognize=None):
     try:
         if features and features.check_size(image):
             for key, (label, (x, y, r, b)) in CROPS.items():
+                if hud_only and key != 'estate_hud':
+                    continue
                 if not features.feature_exists(key):
                     continue
                 if features.find_feature(image, key, threshold=.92, x=x/1920, y=y/1080,
@@ -74,7 +76,17 @@ def inspect(frame, features, read, recognize=None):
     def names(words):
         return {v.name for v in words}
 
+    def home():
+        # 日常模块的回退识别只看两侧按键，避免在未知画面上扫描列表或正文。
+        left = (243, 10, 370, 100) if hud_only else (20, 10, 380, 230)
+        right = (1780, 77, 1895, 135) if hud_only else (1700, 0, 1915, 150)
+        if ('H' in names(scan(*left)) or 'estate_hud' in hits) and names(scan(*right)) & {'Esc', 'Alt'}:
+            return View(HOME)
+        return View()
+
     def result():
+        if hud_only:
+            return home()
         panel = scan(16, 32, 490, 251)
         title = names([a for a in panel if a.y < 86])
         if ESTATE not in title and 'sp_estate' not in hits:
@@ -85,10 +97,7 @@ def inspect(frame, features, read, recognize=None):
                 return View()
             if (CITY in buttons or 'estate_menu' in hits) and {'待办事项', '背包'} <= buttons:
                 return View(MENU)
-            hud = names(scan(20, 10, 380, 230))
-            if ('H' in hud or 'estate_hud' in hits) and names(scan(1700, 0, 1915, 150)) & {'Esc', 'Alt'}:
-                return View(HOME)
-            return View()
+            return home()
         if CITY in title or hits & {'estate_hud', 'estate_menu', 'estate_city'}:
             return View()
 
