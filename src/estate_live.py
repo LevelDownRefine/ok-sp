@@ -195,9 +195,9 @@ class LiveInput(PynputInteraction):
         self.clickable()
         self.click(name=action, down_time=.06)
 
-    def activity_keys(self, keys, seconds, guard):
+    def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ('space',):
-            allowed = seconds in (.07, .95)
+            allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
         else:
             allowed = keys in (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift')) and 0 < seconds <= .12
         if not allowed:
@@ -208,7 +208,7 @@ class LiveInput(PynputInteraction):
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 87)):
             raise RuntimeError('检测到空格或移动键按下，停止活动输入')
         from src.daily_flow.activities import hold_keys
-        hold_keys(self._key_controller, keys, seconds, guard)
+        hold_keys(self._key_controller, keys, seconds, guard, release_when)
 
     def confirmed(self, action):
         if self.pending != action:
