@@ -1,9 +1,9 @@
-"""Explicit local test profiles. Missing/invalid files keep all modules locked."""
+"""仅本地模板包显式指定 PC 测试范围。"""
 import json
 from pathlib import Path
 
 from src.daily_flow.modules.reward_ui import (
-    Feature, Profile, LOCKED, OBSERVE_SIGNIN, SINGLE_CLAIM_MANUAL_DISMISS,
+    Feature, Profile, PC, LOCKED, OBSERVE_SIGNIN, SINGLE_CLAIM_MANUAL_DISMISS,
 )
 
 DEFAULT_PROFILE_PATH = Path('configs/daily-test-profile.json')
@@ -50,6 +50,9 @@ def load_local_profiles(path=None):
         data = json.loads(target.read_text(encoding='utf8'))
     except (OSError, ValueError) as error:
         raise ValueError('本地测试配置无法读取') from error
+    if data == {'layout': PC}:
+        return {key: Profile(execution_scope=PC, close_point=(960, 998))
+                for key in ('signin', 'mail', 'roam')}
     if not isinstance(data, dict) or set(data) - {'signin', 'mail'}:
         raise ValueError('本地测试配置包含未知字段')
     profiles = {}

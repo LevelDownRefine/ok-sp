@@ -1,9 +1,9 @@
-"""Scoped observations and native input adapter for the two reward modules."""
+"""共享视觉快照和受窗口约束的日常键鼠适配器。"""
 from dataclasses import dataclass
 from math import isfinite
 
 from src.daily import Word, words_from_boxes
-from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.actions import check_task_runtime, input_enabled
 
 HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN = (
     'reward_home', 'reward_menu', 'reward_events', 'reward_sign',
@@ -14,6 +14,8 @@ LOCKED = 'locked'
 OBSERVE_SIGNIN = 'signin_observe'
 SINGLE_CLAIM_MANUAL_DISMISS = 'signin_single_claim_manual_dismiss'
 FULL = 'full'
+PC = 'cn_pc_16'
+ROAM = 'reward_roam'
 
 @dataclass(frozen=True)
 class Target:
@@ -96,7 +98,7 @@ def valid_point(point):
             and 0 <= point[0] < 1920 and 0 <= point[1] < 1080)
 
 
-def unique_hit(frame, features, spec):
+def unique_hit(frame, features, spec, threshold=.92):
     """Only existing OK FeatureSet; no OCR, image saves, or diagnostic output."""
     if not features or not features.check_size(frame) or not features.feature_exists(spec.name):
         return None
@@ -108,7 +110,7 @@ def unique_hit(frame, features, spec):
             or max(v[0] for v in cv2.meanStdDev(template)[1]) < 5):
         raise RuntimeError('无效视觉模板')
     # Existing matcher receives normalized region; reject clipped/ambiguous results.
-    hits = features.find_feature(frame, spec.name, threshold=.92,
+    hits = features.find_feature(frame, spec.name, threshold=threshold,
                                  x=x, y=y, to_x=r, to_y=b, limit=2) or ()
     if len(hits) > 1:
         raise RuntimeError('视觉目标存在多个匹配')
@@ -171,7 +173,7 @@ class NativeRewardDriver:
         check_task_runtime(self.task)
         if self.gateway.expired():
             raise RuntimeError('日常总超时')
-        if input_required and getattr(self.task, 'config', {}).get('自动执行授权') is not True:
+        if input_required and not input_enabled(self.task):
             raise RuntimeError('自动执行未授权')
 
     def send(self, action, boxes):
@@ -216,6 +218,12 @@ class NativeReader:
                 native.hwnd_window.hwnd != native.target):
             raise RuntimeError('窗口绑定或画面尺寸变化')
         features = self.task.executor.feature_set
+        if self.profile.execution_scope == PC:
+            from src.daily_flow.modules.pc_ui import read_pc
+            result = read_pc(frame, self.task, features, self.mode)
+            self.driver.guard()
+            native.check()
+            return result
         snapshot, hit = classify(frame, features, self.profile, self.mode)
         if self.mode == 'signin' and snapshot.page == SIGN:
             from src.daily_flow.modules.signin import parse_sign

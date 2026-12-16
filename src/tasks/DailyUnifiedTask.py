@@ -1,4 +1,4 @@
-"""OK 原生一键日常入口：自动调度已获授权且已有实机证据的模块。"""
+"""OK 原生一键日常入口：每次点击运行执行一轮。"""
 from ok import BaseTask, og
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
@@ -8,26 +8,24 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
 from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.modules.mail import MailModule
-from src.daily_flow.modules.unavailable import UnavailableModule
+from src.daily_flow.modules.roam import RoamModule
 from src.daily_flow.modules.signin import SignInModule
 from src.daily_flow.orchestrator import DailyOrchestrator
 
 
 class DailyUnifiedTask(BaseTask):
+    manual_daily = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '一键日常'
-        self.description = (
-            '自动执行已获授权且具备实机闭环证据的日常模块；其他模块明确显示未实现，'
-            '不会伪装成自动完成。默认未授权，不发送任何输入。')
+        self.description = '从主界面开始，按顺序领取地产、签到、邮件及漫游奖励。运行时请勿操作键鼠。'
         self.default_config.update({
-            '自动执行授权': False,
             '城市地产': True,
             '活动签到': True,
             '城中漫游/足迹': True,
             '邮件': True,
-            '历练': True,
             '保存执行报告': True,
             '总超时（秒）': 600,
         })
@@ -37,14 +35,13 @@ class DailyUnifiedTask(BaseTask):
         try:
             profiles = load_local_profiles()
         except ValueError as error:
-            self.log_warning(f'本地测试配置无效，全部保持锁定：{error}', screenshot=False)
+            self.log_warning(f'本地配置无效，签到、邮件、漫游不运行：{error}', screenshot=False)
             profiles = {}
         return [
             EstateModule(),
             SignInModule(profiles.get('signin')),
-            UnavailableModule('roam', '城中漫游/足迹', 30),
             MailModule(profiles.get('mail')),
-            UnavailableModule('training', '历练', 50),
+            RoamModule(profiles.get('roam')),
         ]
 
     def check_runtime(self):
@@ -56,7 +53,9 @@ class DailyUnifiedTask(BaseTask):
         self.executor.check_enabled()
 
     def run(self):
-        config = getattr(self, 'config', None) or dict(self.default_config)
+        config = dict(getattr(self, 'config', None) or self.default_config)
+        # 一次性手动任务。显式禁用始终优先，旧设置无需迁移。
+        config.setdefault('自动执行授权', True)
         self.check_runtime()
         journal = ActionJournal()
         gateway = ActionGateway(self, journal)

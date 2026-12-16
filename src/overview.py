@@ -17,6 +17,20 @@ class Overview(QTextEdit):
         if result.page == UNKNOWN:
             self.setPlainText(result.report())
             return
+        if result.page == '一键日常':
+            labels = {'completed': '已核验', 'skipped_no_work': '无可领奖励',
+                      'skipped_cooldown': '冷却中', 'partial': '部分完成', 'unconfirmed': '未确认',
+                      'not_implemented': '缺少适配', 'not_authorized': '未启用', 'pending': '未执行',
+                      'uncertain': '待核账', 'not_returned': '未返回', 'failed': '已停止'}
+            lines = ['<h3>一键日常</h3>', escape(result.note), '<hr>']
+            for row in result.items:
+                state = labels.get(row.value, row.value)
+                color = '#147052' if row.value == 'completed' else '#7a4323'
+                lines.append(f'<p><b>{escape(row.name)}</b>　'
+                             f'<span style="color:{color}">{escape(state)}</span>'
+                             f'<br>{escape(row.evidence)}</p>')
+            self.setHtml(''.join(lines))
+            return
         colors = {READY: '#a14e00', TODO: '#1758a0', DONE: '#147052', UNKNOWN: '#576673'}
         if result.source == '地产专查':
             colors.update({'读数': '#1758a0', '预览': '#576673'})

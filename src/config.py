@@ -2,7 +2,7 @@
 import os
 import re
 
-VERSION = 'v0.0.9'
+VERSION = 'v0.0.10'
 
 # 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
@@ -50,7 +50,8 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
         'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
         'about': '非官方视觉测试版 · 基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
-        'onetime_tasks': [['src.tasks.AutoEstateTask', 'GameEstateTask'],
+        'onetime_tasks': [['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
+                          ['src.tasks.AutoEstateTask', 'GameEstateTask'],
                           ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],
@@ -58,7 +59,6 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '') -> dict:
                           ['src.tasks.MailReadTask', 'MailReadTask'],
                           ['src.tasks.TrainingReadTask', 'TrainingReadTask'],
                           ['src.tasks.DailyInspectionTask', 'DailyInspectionTask'],
-                          ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
                           ['src.tasks.EstateTask', 'EstateTask']],
         'trigger_tasks': [],
     }

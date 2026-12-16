@@ -72,10 +72,11 @@ class ActionJournal:
         if self.legacy_path.exists():
             raise PendingOperationError('地产待核验记录存在')
         record = self._read()
-        allowed = {'signin': 'signin_claim', 'mail': 'mail_claim'}
+        allowed = {'signin': {'signin_claim', 'calendar_claim'},
+                   'mail': {'mail_claim', 'mail_all'}, 'roam': {'footprint_claim'}}
         if (not isinstance(record, dict) or record.get('token') != token
                 or module_id not in allowed or record.get('module_id') != module_id
-                or record.get('target_key') != allowed[module_id]
+                or record.get('target_key') not in allowed[module_id]
                 or record.get('overlay_close_attempted')):
             raise PendingOperationError('本次弹层关闭权限无效')
 

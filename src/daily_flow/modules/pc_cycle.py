@@ -1,0 +1,104 @@
+"""国服 PC 路径。取帧、双帧确认、动作前复读和提交都由 RewardModule 提供。"""
+from src.daily_flow.contracts import ModuleStatus
+from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
+from src.daily_flow.modules.reward_cycle import FlowError
+from src.daily_flow.modules.pc_ui import ENTRY
+from src.daily_flow.modules.signin import READY, DONE
+
+
+def run_pc(module, current, task, gateway, counts, stable, send, check):
+    notes = []
+    partial = False
+
+    def goto(view, key, pages):
+        send(view, key)
+        return stable(lambda v: v.page in pages, budget=52)
+
+    def claim(view, key, confirmed, *, overlay=True):
+        receipt = send(view, key, claim=True)
+        if not receipt.dispatched or not receipt.token:
+            raise FlowError('领取记录缺失')
+        def is_result(v):
+            return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
+                    or confirmed(v))
+        result = stable(is_result, budget=230 if key == 'calendar_claim' else 44)
+        if result.page == OVERLAY:
+            send(result, CLOSE, continuation=receipt.token)
+            result = stable(confirmed, budget=44)
+        check()
+        gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
+        counts.verified += 1
+        task.info_set('已核验领取', counts.verified)
+        return result
+
+    menu = goto(current, ESC, {MENU})
+    entry = ENTRY[module.mode]
+    if not menu.target(entry):
+        partial = True
+        notes.append('菜单入口未匹配，未点击')
+        current = menu
+    else:
+        pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM}}
+        current = goto(menu, entry, pages[module.mode])
+    if current.page == EVENTS:
+        if current.target('calendar_claim'):
+            before = current.payload
+            expected = tuple(DONE if value == READY else value for value in before)
+            current = claim(current, 'calendar_claim', lambda v: v.page == EVENTS and v.payload == expected)
+            notes.append('十四日推演已领取')
+        elif len(current.payload) == 7 and DONE in current.payload:
+            notes.append('十四日推演当前页无待领')
+        else:
+            partial = True
+            notes.append('十四日推演未确认')
+        current = goto(current, 'sign_entry', {SIGN})
+    elif current.page == SIGN:
+        partial = True
+        notes.append('直接进入开幕签到，未检查十四日推演')
+    if current.page == SIGN:
+        decision = module.decision(current)
+        if decision == 'claim':
+            before = current
+            current = claim(current, 'signin_claim', lambda v: module.verified(before, v))
+            notes.append('开幕签到已领取')
+        elif decision == 'skip':
+            notes.append('开幕签到无待领')
+        else:
+            partial = True
+            notes.append('未确认当日格')
+    elif current.page == MAIL:
+        if current.payload == ('all_ready',):
+            current = claim(current, 'mail_all', lambda v: v.page == MAIL and v.payload == ('all_done',))
+            notes.append('领取全部已变灰')
+        elif current.payload == ('all_done',):
+            notes.append('领取全部未亮')
+        else:
+            raise FlowError('未确认邮件按钮状态')
+    elif current.page == ROAM:
+        submitted = set()
+        for _ in range(12):
+            total, rows, gifts, done = current.payload
+            if not rows and not gifts:
+                break
+            key = 'roam_claim' if rows else 'footprint_claim'
+            identity = (key, rows[0] if rows else gifts[0])
+            if identity in submitted:
+                raise FlowError('目标已操作，本轮不再领取')
+            submitted.add(identity)
+            before = current
+            current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows)
+        if current.payload[1] or current.payload[2]:
+            partial = True
+            notes.append('达到本轮领取上限')
+        notes.append(f'可见任务和足迹已检查，足迹合计 {current.payload[0]}')
+
+    # 直接回到大世界时绝不继续按 Esc。只有识别到中间页才继续返回。
+    for source, destinations in ((SIGN, {HOME, MENU, EVENTS}), (EVENTS, {MENU, HOME}),
+                                 (MAIL, {MENU, HOME}), (ROAM, {MENU, HOME}), (MENU, {HOME})):
+        if current.page == source:
+            current = goto(current, ESC, destinations)
+    if current.page != HOME:
+        raise FlowError('未确认返回主界面')
+    status = (ModuleStatus.PARTIAL if partial else ModuleStatus.COMPLETED
+              if counts.verified else ModuleStatus.SKIPPED_NO_WORK)
+    return module.result(status, counts, True, '，'.join(notes))

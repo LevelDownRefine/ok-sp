@@ -8,6 +8,7 @@ from src.daily import DONE, UNKNOWN, Item
 
 class EvidenceLevel(str, Enum):
     """模块或单项操作当前具备的验证等级。"""
+    PC_TEST = 'pc_test'  # 本地实机候选，独立标注，未宣称实机通过。
     PLANNED = 'planned'
     OFFLINE_VERIFIED = 'offline_verified'
     WINDOW_VERIFIED = 'window_verified'
@@ -16,9 +17,8 @@ class EvidenceLevel(str, Enum):
     BLOCKED = 'blocked'
 
 
-# 只有存在实机证据的模块才允许进入自动执行流程。
-# LIVE_PARTIAL 仅允许模块内部已单独验证过的动作；未验证动作仍需保持关闭。
-AUTO_EVIDENCE = frozenset({EvidenceLevel.LIVE_PARTIAL, EvidenceLevel.LIVE_VERIFIED})
+# PC_TEST 仅由本地适配包启用，不修改其他证据等级。
+AUTO_EVIDENCE = frozenset({EvidenceLevel.PC_TEST, EvidenceLevel.LIVE_PARTIAL, EvidenceLevel.LIVE_VERIFIED})
 
 
 class ModuleStatus(str, Enum):

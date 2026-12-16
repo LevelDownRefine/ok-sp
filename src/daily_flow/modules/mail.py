@@ -38,7 +38,7 @@ def read_mail_snapshot(frame, task, features, base, hit, profile):
 
 
 class MailModule(RewardModule):
-    module_id, title, config_key, order = 'mail', '邮件', '邮件', 40
+    module_id, title, config_key, order = 'mail', '邮件', '邮件', 30
     mode, page, claim_key = 'mail', MAIL, 'mail_claim'
 
     def decision(self, before):

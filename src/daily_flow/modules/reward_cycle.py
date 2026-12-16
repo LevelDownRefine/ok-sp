@@ -1,11 +1,11 @@
 """Bounded reward flow over existing ActionGateway, not a second scheduler."""
 from dataclasses import dataclass
-from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.modules.reward_ui import (
     HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, ESC, CLOSE, Profile,
     NativeReader, NativeRewardDriver, LOCKED, OBSERVE_SIGNIN,
-    SINGLE_CLAIM_MANUAL_DISMISS, FULL, required_features,
+    SINGLE_CLAIM_MANUAL_DISMISS, FULL, PC, required_features,
 )
 
 ROUTES = {
@@ -34,9 +34,10 @@ class FlowError(RuntimeError):
 class RewardModule:
     def __init__(self, profile=None):
         self.profile = profile or Profile()
-        # Local profile must be supplied by code after native verification;
-        # no user checkbox can promote a path from replay evidence.
-        steps = {f'{a}:{k}:{b}' for a,k,b in (*ROUTES[self.mode], *RETURNS[self.mode])}
+        if self.profile.execution_scope == PC:
+            self.evidence_level = EvidenceLevel.PC_TEST
+            return
+        steps = {f'{a}:{k}:{b}' for a,k,b in (*ROUTES.get(self.mode, ()), *RETURNS.get(self.mode, ()))}
         steps |= {'native_timestamp', 'native_privacy', f'{self.mode}:claim', f'{self.mode}:close'}
         if self.mode == 'mail':
             steps.add('mail:selection_continuity')
@@ -63,6 +64,8 @@ class RewardModule:
                                else EvidenceLevel.OFFLINE_VERIFIED)
 
     def scope_permitted(self, scope):
+        if scope == PC:
+            return self.profile.execution_scope == PC
         if scope == LOCKED or not (self.assets_ok and self.anchors_ok):
             return False
         if scope in (OBSERVE_SIGNIN, SINGLE_CLAIM_MANUAL_DISMISS) and self.mode != 'signin':
@@ -86,6 +89,7 @@ class RewardModule:
     def execute(self, task, lease, gateway, driver, read, *, start_at_open=False):
         """Core for deterministic replay. Production entry is run(), never call this with native driver directly."""
         counts = Counts()
+        pc = self.profile.execution_scope == PC
         at_home = False
         token = None
         # Framework stop classes are imported only when available (offline tests).
@@ -109,9 +113,14 @@ class RewardModule:
 
         def stable(predicate, budget=12):
             previous = None
-            for _ in range(budget):
+            for attempt in range(budget):
                 view = sample()
-                if predicate(view):
+                if pc:
+                    task.info_set('当前页面', view.page)
+                # 进场动画中能先看到侧栏，卡片状态稍后才会稳定。
+                if pc and view.page == EVENTS and view.payload == ('unknown',) and attempt < 9:
+                    previous = None
+                elif predicate(view):
                     if previous == view:
                         return view
                     previous = view
@@ -139,6 +148,8 @@ class RewardModule:
                                        target_ok=lambda view, _: view == before and view.target(key) == target,
                                        driver_managed_pending=False, **kwargs)
             counts.actions += 1
+            if pc:
+                task.info_set('本次操作', key)
             return receipt
 
         def follow(route, current):
@@ -152,7 +163,10 @@ class RewardModule:
         try:
             gateway.journal.assert_clear()
             start = self.page if start_at_open else HOME
-            current = stable(lambda v: v.page == start)
+            current = stable(lambda v: v.page == start, budget=36 if pc else 12)
+            if pc:
+                from src.daily_flow.modules.pc_cycle import run_pc
+                return run_pc(self, current, task, gateway, counts, stable, send, check)
             at_home = current.page == HOME
             if not start_at_open:
                 current = follow(ROUTES[self.mode], current)
@@ -208,7 +222,8 @@ class RewardModule:
             status = (ModuleStatus.UNCERTAIN if pending else
                       ModuleStatus.PARTIAL if counts.verified else ModuleStatus.FAILED)
             return self.result(status, counts, at_home and not pending,
-                               f'执行停止：{type(error).__name__}；不重试')
+                               (str(error) if isinstance(error, FlowError) else type(error).__name__)
+                               + ('，领取结果不明，未重试' if pending else '，已停止'))
 
     def observe(self, task, reader):
         previous = None
@@ -239,7 +254,7 @@ class RewardModule:
         if not self.scope_permitted(scope):
             return self.result(ModuleStatus.NOT_IMPLEMENTED, counts, None,
                                'Profile 缺少当前执行范围的授权证据')
-        if scope != OBSERVE_SIGNIN and getattr(task, 'config', {}).get('自动执行授权') is not True:
+        if scope != OBSERVE_SIGNIN and not input_enabled(task):
             return self.result(ModuleStatus.NOT_AUTHORIZED, counts, None, '未获执行授权')
         native = None
         try:
@@ -254,8 +269,10 @@ class RewardModule:
                 gateway.journal.assert_clear()
             if gateway.expired():
                 raise FlowError('总超时')
-            keys = list(required_features(self.mode))
-            if scope == FULL:
+            keys = [] if scope == PC else list(required_features(self.mode))
+            if scope == PC:
+                specs = []
+            elif scope == FULL:
                 if self.mode == 'signin':
                     keys += ['events_entry', 'sign_entry']
                     specs = [f for _, f in self.profile.sign_icons]
@@ -267,6 +284,14 @@ class RewardModule:
                 specs = ([f for _, f in self.profile.sign_icons]
                          if self.mode == 'signin' else list(self.profile.asset_ids))
             features = task.executor.feature_set
+            if scope == PC:
+                from src.daily_flow.modules.pc_ui import templates
+                frame = task.next_frame()
+                if frame is None or frame.shape[:2] != (1080, 1920):
+                    raise FlowError('新模块需要完整 1920×1080 客户区')
+                if not features or not features.check_size(frame) or any(
+                        not features.feature_exists(name) for name in templates(self.mode)):
+                    raise FlowError('当前本地模板不完整')
             if not features or any(not features.feature_exists(f.name)
                                    for f in [*(self.profile.feature(k) for k in keys), *specs]):
                 raise FlowError('缺少本地已验证模板')
@@ -286,7 +311,7 @@ class RewardModule:
             pending = scope != OBSERVE_SIGNIN and gateway.journal.has_pending()
             return self.result(ModuleStatus.UNCERTAIN if pending
                                else ModuleStatus.FAILED, counts, False,
-                               f'初始化停止：{type(error).__name__}')
+                               str(error) if isinstance(error, FlowError) else f'初始化停止：{type(error).__name__}')
         finally:
             if native is not None:
                 monitors = native.hwnd_window.visible_monitors

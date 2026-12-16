@@ -83,6 +83,11 @@ def check_task_runtime(task: Any) -> None:
         check_enabled()
 
 
+def input_enabled(task):
+    config = getattr(task, 'config', {})
+    return config.get('自动执行授权', getattr(task, 'manual_daily', False)) is True
+
+
 class InputDriver(Protocol):
     pending: str | None
 

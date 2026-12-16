@@ -38,6 +38,7 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(config['mcp']['enabled'])
         self.assertEqual(config['trigger_tasks'], [])
         self.assertEqual(config['onetime_tasks'], [
+            ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
             ['src.tasks.AutoEstateTask', 'GameEstateTask'],
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
@@ -46,7 +47,6 @@ class CoreTests(unittest.TestCase):
                           ['src.tasks.MailReadTask', 'MailReadTask'],
                           ['src.tasks.TrainingReadTask', 'TrainingReadTask'],
                           ['src.tasks.DailyInspectionTask', 'DailyInspectionTask'],
-                          ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
                           ['src.tasks.EstateTask', 'EstateTask']])
 
     def test_optional_class(self):

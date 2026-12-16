@@ -116,6 +116,8 @@ class DailyOrchestrator:
                         evidence=evidence))
                     continue
 
+                if hasattr(self.task, 'info_set'):
+                    self.task.info_set('当前模块', module.title)
                 try:
                     result = module.run(self.task, lease, self.actions)
                 except Exception as error:

@@ -1,0 +1,124 @@
+"""国服 PC 本地模板。只向动作层交付已确认的页面、状态及按钮中心。"""
+from src.daily_flow.modules.reward_ui import (
+    CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, ROAM, SIGN,
+    Feature, Snapshot, Target, unique_hit,
+)
+from src.daily_flow.modules.signin import DONE, READY, WAIT
+
+COMMON = ('hud_h', 'hud_j', 'hud_esc', 'hud_alt', 'menu_anchor', 'menu_label',
+          'obtained', 'mail_got', 'close_text')
+ENTRY = {'signin': 'events_entry', 'mail': 'mail_entry', 'roam': 'roam_entry'}
+NEEDS = {
+    'signin': ('events_anchor', 'sign_anchor', 'sign_entry', 'calendar', 'gem',
+               'sign_ready', 'sign_done', 'sign_wait', 'calendar_ready',
+               'calendar_wait', 'calendar_done'),
+    'mail': ('mail_anchor', 'mail_footer', 'all_text', 'all_off', 'all_dim'),
+    'roam': ('roam', 'foot', 'roam_claim', 'gift', 'gift_bright', 'gift_locked', 'gift_done', 'lit1', 'lit2'),
+}
+
+
+def templates(mode):
+    return ['sp_auto_' + k for k in (*COMMON, ENTRY[mode], *NEEDS[mode])]
+
+
+def page(name, targets=(), payload=()):
+    return Snapshot(name, (Target(ESC, None), *targets), payload)
+
+
+def _red(frame, x, y):
+    import cv2
+    return cv2.countNonZero(cv2.inRange(frame[y-13:y+13, x-13:x+13, :3],
+                                        (0, 0, 165), (115, 120, 255))) >= 65
+
+
+def _calendar(frame, hit, opening):
+    # 十四日推演只接入已见过的第一页布局。第二页不套用第一周的按钮位置。
+    if opening:
+        cells = [(624+194*i, 772, 944) for i in range(7)]
+        prefix = 'sign_'
+    else:
+        cells = [(x, 490, 576) for x in (1077, 1275, 1573)]
+        cells += [(x, 762, 848) for x in (1077, 1275, 1473, 1672)]
+        prefix = 'calendar_'
+    states, targets = [], []
+    for x, y, footer in cells:
+        region = (x-60, footer-26, x+60, footer+26)
+        matches = [state for name, state in [('ready', READY), ('done', DONE), ('wait', WAIT)]
+                   if hit(prefix+name, *region, threshold=.80)]
+        if len(matches) != 1:
+            return ()
+        state = matches[0]
+        green = frame[y-27:y+27, x-35:x+35, :3].astype('int16')
+        check = ((green[:, :, 1]-green[:, :, 2] > 16) &
+                 (green[:, :, 1]-green[:, :, 0] > 46) & (green[:, :, 1] > 147)).sum() > 90
+        dot = _red(frame, x+48, y-47)
+        if (state == DONE) != check or (state == READY) != dot:
+            return ()
+        if state == READY:
+            if opening and not hit('gem', x-51, y-53, x+51, y+41, threshold=.79):
+                return ()
+            targets.append(Target('signin_claim' if opening else 'calendar_claim', (x, y)))
+        states.append(state)
+    if len(targets) > 1 or states != sorted(states, key=(DONE, READY, WAIT).index):
+        return ()
+    return tuple(states), tuple(targets)
+
+
+def read_pc(frame, task, features, mode):
+    if frame.shape[:2] != (1080, 1920):
+        raise ValueError('请使用 1920×1080 客户区')
+    def hit(name, x, y, r, b, threshold=.90):
+        spec = Feature('sp_auto_' + name, (x/1920, y/1080, r/1920, b/1080))
+        return unique_hit(frame, features, spec, threshold)
+
+    title = hit('obtained', 874, 182, 1046, 284, threshold=.83)
+    if not title:
+        title = hit('mail_got', 874, 182, 1046, 284, threshold=.83)
+    hint = hit('close_text', 814, 932, 1106, 1030, threshold=.81)
+    if title or hint:
+        return Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),)) if title and hint else Snapshot()
+
+    menu = hit('menu_anchor', 250, 255, 475, 355, threshold=.84) and hit('menu_label', 490, 568, 632, 644)
+    home = (hit('hud_h', 310, 25, 365, 88, threshold=.84)
+            and hit('hud_j', 38, 134, 108, 220, threshold=.81)
+            and (hit('hud_esc', 1780, 77, 1895, 135, threshold=.81)
+                 or hit('hud_alt', 1780, 77, 1895, 135, threshold=.81)))
+    if menu and home:
+        return Snapshot()
+    if menu:
+        box = {'signin': (375, 445, 520, 512), 'mail': (1381, 296, 1450, 357),
+               'roam': (501, 445, 619, 515)}[mode]
+        key = ENTRY[mode]
+        pos = hit(key, *box, threshold=.85)
+        return page(MENU, (Target(key, pos),) if pos else ())
+    if home:
+        return page(HOME)
+    if mode == 'signin' and hit('events_anchor', 50, 28, 286, 106):
+        if hit('sign_anchor', 1681, 146, 1854, 223):
+            result = _calendar(frame, hit, True)
+            return page(SIGN, result[1], result[0]) if result else Snapshot()
+        entry = hit('sign_entry', 46, 221, 332, 362, threshold=.84)
+        if entry:
+            targets = (Target('sign_entry', entry),)
+            if hit('calendar', 1560, 172, 1869, 304):
+                result = _calendar(frame, hit, False)
+                if result:
+                    return page(EVENTS, targets+result[1], result[0])
+                return page(EVENTS, targets, ('unknown',))
+            return page(EVENTS, targets, ('other',))
+    if mode == 'mail' and hit('mail_anchor', 48, 22, 222, 115):
+        # 仅核对信箱页和底栏。删除已读只作位置参照，永远不交给输入层。
+        if not hit('mail_footer', 79, 939, 251, 1026, threshold=.85):
+            return Snapshot()
+        ready = hit('all_text', 286, 942, 476, 1025, threshold=.87)
+        dim = hit('all_off', 286, 942, 476, 1025, threshold=.83)
+        dim = dim or hit('all_dim', 291, 941, 461, 1024, threshold=.85)
+        luminance = frame[965:999, 298:326, :3].mean()
+        if ready and not dim and luminance > 160:
+            return page(MAIL, (Target('mail_all', ready),), ('all_ready',))
+        if dim and not ready and luminance < 92:
+            return page(MAIL, payload=('all_done',))
+    if mode == 'roam' and hit('roam', 290, 191, 497, 281) and hit('foot', 215, 732, 352, 880):
+        from src.daily_flow.modules.roam import read_roam
+        return read_roam(frame, task, hit)
+    return Snapshot()
