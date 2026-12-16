@@ -6,7 +6,9 @@ from src.config import config_from_env
 
 
 def create_app(config):
-    if not Path('.git').exists() and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION'):
+    from pyappify import is_package_install
+    if (not is_package_install() and not Path('.git').exists()
+            and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
         os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
     from src.windows import configure
     from ok import OK
@@ -35,8 +37,6 @@ def main():
         config = choose(tools=True)
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
-        config['onetime_tasks'] = [entry for entry in config['onetime_tasks']
-                                   if entry[1] not in {'GameEstateTask', 'DailyUnifiedTask'}]
     else:
         config = choose()
     if config:

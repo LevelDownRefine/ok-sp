@@ -17,3 +17,8 @@ plugins/
 custom_tasks/
 /assets/templates/*.png
 /estate-replay/
+/pyappify_dist/
+/pyappify_release_notes.md
+/update-settings.json
+/pyappify-package.json
+/.update/

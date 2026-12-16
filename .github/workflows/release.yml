@@ -1,0 +1,49 @@
+name: Windows x64 release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  package:
+    if: github.ref_type == 'tag'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check tag and release inputs
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a release tag' }
+          if (-not (Select-String -LiteralPath src/config.py -SimpleMatch "VERSION = '$env:GITHUB_REF_NAME'")) { throw 'Version mismatch' }
+      - name: Build PyAppify ZIP and update index
+        uses: ok-oldking/pyappify-action@b5cdc88a19d855e43e60810f1d93e1638f991323
+        with:
+          version: v2.0.1
+          build_setup: false
+          package_zip: false
+          package_update: true
+      - name: Verify public archive
+        run: python tools/verify_release.py pyappify_dist
+      - name: Test with the bundled interpreter
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'ok-sp-check'
+          $archive = (Get-ChildItem pyappify_dist -Filter '*-full-*.zip').FullName
+          python -m zipfile -e $archive $target
+          if ($LASTEXITCODE) { throw 'Extraction failed' }
+          $app = Join-Path $target 'ok-sp/data/apps/ok-sp'
+          Set-Location "$app/working"
+          & "$app/python/python.exe" -B -X utf8 -c "import os,sys,unittest;sys.path.insert(0,os.getcwd());import pyappify;assert pyappify.is_package_install();r=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('tests'));sys.exit(not r.wasSuccessful())"
+          if ($LASTEXITCODE) { throw 'Tests failed' }
+      - name: Publish verified assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @(Get-ChildItem pyappify_dist -File | Where-Object { $_.Name -match '-full-.*\.zip$|-update\.json$|^SHA256SUMS\.txt$' } | Select-Object -ExpandProperty FullName)
+          if ($assets.Count -ne 3) { throw 'Unexpected assets' }
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title "ok-sp $env:GITHUB_REF_NAME" --notes-file pyappify_release_notes.md @assets

@@ -1,6 +1,10 @@
 name: "ok-sp"
 icon: "assets/ok-sp.ico"
 uac: false
+update:
+  sources:
+    - type: github
+      repo: Xicheng-Z/ok-sp
 profiles:
   - name: "Windows"
     git_url: "https://github.com/Xicheng-Z/ok-sp.git"
