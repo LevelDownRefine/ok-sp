@@ -4,6 +4,58 @@ from src.daily_flow.modules import vine
 
 
 class VineTests(unittest.TestCase):
+    def test_stage_actions_require_distinct_layouts(self):
+        class Frame:
+            shape = (1080, 1920, 3)
+            light = 230
+            def __getitem__(self, region):
+                return self
+            def mean(self):
+                return self.light
+        frame = Frame()
+        player = vine.Player()
+        markers = {'vine_stage_title': (160, 69), 'vine_stage_rose': (585, 870),
+                   'vine_stage_rules': (1512, 194)}
+        def read():
+            return player.step(frame, None, lambda name,*a,**kw: markers.get(name))
+        markers['vine_stage_begin'] = (1668, 988)
+        self.assertEqual(read(), {'page': 'stage', 'click': (1668, 988), 'label': '开始竞秘'})
+        markers.update(vine_stage_progress=(1645,920), vine_stage_finish=(1557,988),
+                       vine_stage_resume=(1777,988))
+        self.assertNotIn('click', read())
+        del markers['vine_stage_begin']
+        self.assertEqual(read(), {'page': 'stage', 'click': (1777, 988), 'label': '继续游戏'})
+        for name in tuple(markers):
+            value = markers.pop(name)
+            self.assertNotIn('click', read())
+            markers[name] = value
+        markers['vine_notice'] = (960, 411)
+        self.assertEqual(read()['page'], 'stuck')
+        self.assertNotIn('click', read())
+        del markers['vine_notice']
+        frame.light = 76
+        self.assertNotIn('click', read())
+        frame.light = 230
+        markers['vine_stage_resume'] = (1557, 988)
+        self.assertNotIn('click', read())
+
+    def test_round_success_is_not_final_settlement_or_round_start(self):
+        frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
+        markers = {key: (1,1) for key in ('win_banner','win_round','win_ten','win_clue')}
+        markers['blank'] = (962, 972)
+        def read():
+            return vine.Player().step(frame, None, lambda name,*a,**kw: markers.get(name[5:]))
+        self.assertEqual(read(), {'page': 'round_win', 'click': (960, 969), 'label': '回合胜利继续'})
+        for name in tuple(markers):
+            value = markers.pop(name)
+            self.assertNotIn('click',read())
+            markers[name] = value
+        markers['items'] = (960,401)
+        self.assertNotIn('click',read())
+        markers.clear()
+        markers.update(start=(419,520), goal=(1266,544), blank=(962,972))
+        self.assertEqual(read()['page'], 'round')
+
     def test_level_one_table_and_counted_cards(self):
         hands = [
             ('族中秘闻', 'aR kR qR jR tR', (100, 10), 1510, 5),
