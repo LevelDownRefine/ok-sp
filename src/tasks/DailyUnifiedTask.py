@@ -24,7 +24,7 @@ class DailyUnifiedTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '一键日常'
-        self.description = '从大世界或主菜单开始。历练默认不刷，仅支持直接传送。选择目标并授权 60 精力后最多双倍领奖一次。'
+        self.description = '从大世界或主菜单开始。历练可按分类选择直达副本，每轮打一次最高已解锁难度。默认单倍 30 精力。'
         self.default_config.update({
             '城市地产': True,
             '活动签到': True,
@@ -50,9 +50,10 @@ class DailyUnifiedTask(BaseTask):
             self.log_warning(f'本地配置无效，签到、邮件、漫游和行令不运行：{error}', screenshot=False)
             profiles = {}
         config = getattr(self, 'config', None) or self.default_config
-        target = config.get(training_run.TARGET, training_run.OFF)
+        target = training_run.training_options.selected(config, daily=True)
         if target != training_run.OFF and (target not in training_run.TARGETS or not training_run.authorized(self)):
-            self.info_set('历练', '已跳过，请选择副本并授权 60 精力')
+            self.info_set('历练', '跳过重案回顾，尚未适配编队' if target == '永恒与瞬息'
+                          else '已跳过，请选择分类和副本，并允许消耗精力领奖')
             target = training_run.OFF
         return [
             EstateModule(),

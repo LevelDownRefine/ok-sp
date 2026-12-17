@@ -10,7 +10,7 @@ class TrainingTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动历练（最高已解锁）'
-        self.description = '从大世界、主菜单或历练页开始。所选副本自动打最高已解锁难度一场，双倍领奖需 60 精力。战斗中接手不领奖。'
+        self.description = '从大世界、主菜单或历练页开始。自动打最高已解锁难度一场，单倍 30 精力，双倍 60 精力。战斗中接手不领奖。'
         self.default_config.pop(combat.SINGLE, None)
         self.default_config[combat.ATTACK] = True
         training_run.configure(self)
@@ -22,7 +22,10 @@ class TrainingTask(CombatTask):
             journal.assert_clear()
             native = self.executor.interaction.estate_input()
             try:
-                target = self.config.get(training_run.TARGET, training_run.EXERCISE)
+                target = training_run.training_options.selected(self.config)
+                if target not in training_run.TARGETS:
+                    self.info_set('结果','重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '请先选择分类和副本')
+                    return
                 try:
                     result = training_run.run_training(self, native, lease, journal, prepare=prepare, target=target)
                 except training_run.TrainingSkip as error:
