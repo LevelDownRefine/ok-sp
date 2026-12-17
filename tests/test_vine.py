@@ -145,11 +145,14 @@ class VineTests(unittest.TestCase):
 
     def test_round_success_is_not_final_settlement_or_round_start(self):
         frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
-        markers = {key: (1,1) for key in ('win_banner','win_round','win_ten','win_clue')}
+        markers = {key: (1,1) for key in ('win_banner','win_clue')}
         markers['blank'] = (962, 972)
         def read():
-            return vine.Player().step(frame, None, lambda name,*a,**kw: markers.get(name[5:]))
-        self.assertEqual(read(), {'page': 'round_win', 'click': (960, 969), 'label': '回合胜利继续'})
+            def hit(name, *a, **kw):
+                self.assertNotIn(name, ('vine_win_round', 'vine_win_ten'))
+                return markers.get(name[5:])
+            return vine.Player().step(frame, None, hit)
+        self.assertEqual(read(), {'page': 'round_win', 'click': (962, 972), 'label': '回合胜利继续'})
         for name in tuple(markers):
             value = markers.pop(name)
             self.assertNotIn('click',read())
@@ -159,6 +162,15 @@ class VineTests(unittest.TestCase):
         markers.clear()
         markers.update(start=(419,520), goal=(1266,544), blank=(962,972))
         self.assertEqual(read()['page'], 'round')
+
+    def test_round_success_requires_visible_bottom_continue_prompt(self):
+        frame = type('Frame', (), {'shape': (1080,1920,3)})()
+        for point in (None, (960, 500), (950, 940), (990, 972)):
+            markers = {'win_banner': (450, 500), 'win_clue': (1378, 460), 'blank': point}
+            state = vine.Player().step(frame, None, lambda key,*a,**kw: markers.get(key[5:]))
+            self.assertNotIn('click', state)
+        self.assertNotIn('vine_win_ten', vine.NEEDS)
+        self.assertNotIn('vine_win_round', vine.NEEDS)
 
     def test_level_one_table_and_counted_cards(self):
         hands = [

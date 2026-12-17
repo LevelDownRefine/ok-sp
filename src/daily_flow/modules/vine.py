@@ -7,7 +7,7 @@ KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
         'size', 'order', 'play', 'play_off', 'discard', 'rule', 'notice',
         'stage_title', 'stage_rose', 'stage_rules', 'stage_progress', 'stage_finish',
-        'stage_resume', 'stage_begin', 'win_banner', 'win_round', 'win_ten', 'win_clue')
+        'stage_resume', 'stage_begin', 'win_banner', 'win_clue')
 NEEDS = tuple('vine_' + k for k in (
     *KEYS, *(p+r for p in 'rs' for r in RANKS),
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
@@ -136,13 +136,13 @@ class Player:
         if match('stage_title', 62, 13, 284, 131):
             return _stage(frame, match)
         if match('win_banner', 301, 454, 597, 562, threshold=.83):
-            # 桌边回合胜利和整局结算不同。继续提示未出现时等待，不能点击中央弹窗。
-            if (match('win_round', 345, 546, 486, 619, threshold=.84)
-                    and match('win_ten', 433, 546, 560, 619, threshold=.84)
-                    and match('win_clue', 1233, 397, 1540, 502, threshold=.85)
-                    and match('blank', 800, 911, 1143, 1012, threshold=.81)):
+            # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
+            # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
+            prompt = match('blank', 800, 911, 1143, 1012, threshold=.81)
+            if (match('win_clue', 1233, 397, 1540, 502, threshold=.85)
+                    and prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986):
                 self._key = None
-                return {'page': 'round_win', 'click': (960, 969), 'label': '回合胜利继续'}
+                return {'page': 'round_win', 'click': prompt, 'label': '回合胜利继续'}
             return unknown
         if match('title', 56, 24, 318, 111) and match('rose', 211, 312, 517, 470):
             point = match('challenge', 1535, 871, 1810, 1012, threshold=.84)
