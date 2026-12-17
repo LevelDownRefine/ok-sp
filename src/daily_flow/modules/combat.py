@@ -409,7 +409,7 @@ class AttackHold:
                 raise RuntimeError('普攻释放失败，停止战斗任务') from self.error
 
 
-def run_combat(task, native, lease, journal, *, training=False):
+def run_combat(task, native, lease, journal, *, training=False, runtime_guard=None):
     from time import monotonic
     from src.daily_flow.activities import check_key_runtime
     from src.daily_flow.estate_runner import FrameGate
@@ -429,6 +429,8 @@ def run_combat(task, native, lease, journal, *, training=False):
     previous_prompt = False
 
     def guard():
+        if runtime_guard is not None:
+            runtime_guard()
         exit_policy = getattr(task, 'check_exit_policy', None)
         if exit_policy is not None:
             exit_policy()
@@ -441,6 +443,7 @@ def run_combat(task, native, lease, journal, *, training=False):
     attack_hold = AttackHold()
     previous_frame = None
     last_report = None
+    previous_settlement = None
     try:
         while True:
             guard()
@@ -469,8 +472,21 @@ def run_combat(task, native, lease, journal, *, training=False):
             guard()
             now = monotonic()
             evidence.observe(state, now)
-            if state['page'] in ('settlement', 'error'):
+            if state['page'] == 'error':
+                if training:
+                    raise RuntimeError(state['label'] + '，未继续寻找历练奖励')
                 return state['label'] + '，已停止单场任务'
+            settlement = state['label'] if state['page'] == 'settlement' else None
+            if settlement:
+                # 第一帧即停止输入，给第二张新帧确认结算。偶发误识别不会直接结束本场。
+                attack_hold.stop()
+                decision.next_action(state, task.config, now)
+                if previous_settlement == settlement:
+                    return settlement + '，已停止单场任务'
+                previous_settlement = settlement
+                task.sleep(.065)
+                continue
+            previous_settlement = None
             if state['page'] == 'combat':
                 if state['parry'] and not previous_prompt:
                     prompts += 1

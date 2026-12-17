@@ -313,6 +313,39 @@ class DecisionTests(unittest.TestCase):
         self.assertIn('已停止', message)
         self.assertEqual(calls, [('ultimate_ready', .5), ('skill_ready', 2.5)])
 
+    def test_first_settlement_frame_silences_input_but_needs_confirmation(self):
+        from unittest.mock import Mock, patch
+        from src.daily_flow.actions import acquire_window_lease
+        window = SimpleNamespace(hwnd=8)
+        driver = SimpleNamespace(hwnd_window=window, target=8, size=(1920,1080), check=Mock())
+        executor = SimpleNamespace(feature_set=Mock(), method=SimpleNamespace(hwnd_window=window),
+                                   check_enabled=Mock(), _last_frame_time=1.0)
+        task = SimpleNamespace(executor=executor, info_set=Mock(), sleep=Mock(),
+                               config={'总超时（秒）': 90, self.c.ATTACK: True})
+        def capture():
+            executor._last_frame_time += 1
+            return SimpleNamespace(shape=(1080,1920,3))
+        task.next_frame = Mock(side_effect=capture)
+        terminal = {'page':'settlement', 'label':'已识别目标完成'}
+        sequence = [self.frame, self.frame, terminal, self.frame, self.frame, terminal, terminal]
+        hold = Mock()
+        hold.start.return_value = True
+        with acquire_window_lease() as lease, patch.object(self.c, 'AttackHold', return_value=hold), \
+                patch.object(self.c.Player, 'step', side_effect=sequence):
+            result = self.c.run_combat(task, driver, lease, SimpleNamespace(assert_clear=Mock()))
+        self.assertIn('已停止单场任务', result)
+        self.assertEqual(task.next_frame.call_count, 7)
+        self.assertEqual(hold.start.call_count, 2)
+
+    def test_training_checks_shared_guard_before_capture(self):
+        from unittest.mock import Mock
+        guard = Mock(side_effect=RuntimeError('本轮精力授权已变化'))
+        task = SimpleNamespace(executor=SimpleNamespace(feature_set=Mock()), info_set=Mock(),
+                               config={'总超时（秒）': 90}, next_frame=Mock())
+        with self.assertRaisesRegex(RuntimeError,'精力授权'):
+            self.c.run_combat(task, Mock(), Mock(), Mock(), training=True, runtime_guard=guard)
+        task.next_frame.assert_not_called()
+
     def test_attack_hold_retries_only_release_after_backend_exception(self):
         from unittest.mock import Mock, patch
 
