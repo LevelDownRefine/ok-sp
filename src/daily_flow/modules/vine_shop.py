@@ -1,6 +1,7 @@
 """红藤桌边服务。每次进店最多一件，只使用 3 枚本局秘密线索升级牌型。"""
 from dataclasses import dataclass
 import re
+from unicodedata import normalize
 
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.modules.coffee_reward import _read
@@ -73,6 +74,26 @@ def _banner(frame, task, offer):
         return int(level[1]), int(words[1]), int(words[2])
 
 
+def _refusal(frame, task):
+    """识别明确拒购语义，不能把余额不变、普通提示或询问当作拒购回执。
+
+    不依赖未知弹窗坐标；只在本次购买后读取。通用文案仍需真实买满画面验证。
+    """
+    ocr = getattr(task, 'ocr', None)
+    if not callable(ocr):
+        return ''
+    words = ocr(frame=frame, threshold=.80, log=False, screenshot=False)
+    for word in words or ():
+        text = ''.join(normalize('NFKC', word.name).split())
+        if any(w in text for w in ('是否', '确认', '?', '未达', '尚未')):
+            continue
+        if re.search(r'(?:无法购买|不能购买|不可购买|已售罄|'
+                     r'(?:购买次数|升级次数|等级)(?:已)?(?:达到|达|至)(?:最大|最高)?上限|'
+                     r'(?:已达到|已达)(?:最大|最高)等级|等级已满)', text):
+            return text
+    return ''
+
+
 def handle_shop(task, native, lease, journal, read, guard):
     """返回已核验的本局牌型分值。调用方重新识别下一回合按钮，不在同一店二次调用。"""
     def check():
@@ -114,15 +135,27 @@ def handle_shop(task, native, lease, journal, read, guard):
         old = None
         confirmed = None
         settled = False
+        refused = ''
+        rejected_settled = False
+        debit_seen = False
         for _ in range(60):
             task.sleep(.06)
             frame, hit = sample()
             if frame is None or frame.shape[:2] != (1080, 1920):
                 raise RuntimeError('升级期间窗口画面无效')
-            if hit('vine_notice', 870, 355, 1050, 469, threshold=.86):
-                raise RuntimeError('出现额外确认提示')
+            clues = _clues(frame, task)
+            debit_seen = debit_seen or (clues is not None and clues != offer.clues)
+            notice = hit('vine_notice', 870, 355, 1050, 469, threshold=.86)
+            if notice:
+                refused = refused or _refusal(frame, task)
+                if not refused:
+                    raise RuntimeError('出现额外确认提示')
+                rejected_settled = False
+                # 只等提示自行消失。未观察过的弹窗不猜确认或关闭坐标。
+                continue
             if not _shop(hit):
                 settled = False
+                rejected_settled = False
                 value = _banner(frame, task, offer)
                 if value is None:
                     continue
@@ -132,9 +165,23 @@ def handle_shop(task, native, lease, journal, read, guard):
                 if value == (old[0]+1, old[1]+offer.delta[0], old[2]+offer.delta[1]):
                     confirmed = value[1:]
                 continue
+            current_refusal = _refusal(frame, task) if old is None else ''
+            refused = refused or current_refusal
+            if refused and old is None and not debit_seen:
+                # 拒购提示后回到同一商品且余额未动，连续两帧核对后才结束记录。
+                rejected = not current_refusal and _offer(frame, task, hit) == offer
+                if rejected and rejected_settled:
+                    check()
+                    journal.confirm(token, f'购买被拒绝：{refused}；秘密线索仍为 {offer.clues}，商品未变')
+                    info = getattr(task, 'info_set', None)
+                    if callable(info):
+                        info('本局升级', '已达上限或不可购买，跳过本店升级')
+                    return {}
+                rejected_settled = rejected
+                continue
             x, y = offer.slot
             empty = hit('vine_shop_empty', 592+x, 300+y, 808+x, 491+y)
-            if not confirmed or not empty or _clues(frame, task) != expected:
+            if not confirmed or not empty or clues != expected:
                 settled = False
                 continue
             if settled:

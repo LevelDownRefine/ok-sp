@@ -15,7 +15,8 @@ class VineShopTest(unittest.TestCase):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.journal = ActionJournal(Path(root.name)/'action.json', Path(root.name)/'estate.txt')
-        self.task = SimpleNamespace(config={vine_shop.OPTION: True}, sleep=Mock())
+        self.task = SimpleNamespace(config={vine_shop.OPTION: True}, sleep=Mock(),
+                                    ocr=Mock(return_value=[]), info_set=Mock())
         self.native = Mock()
         self.lease = SimpleNamespace(assert_valid=Mock())
         self.frame = SimpleNamespace(shape=(1080,1920,3))
@@ -23,6 +24,7 @@ class VineShopTest(unittest.TestCase):
         self.balance = 30
         self.price = ('3','购买')
         self.label = ('同心拉格','提升同族等级,+15传闻+3可信度')
+        self.refusal = ''
         self.enterContext(patch.object(vine_shop, '_read', side_effect=self.ocr))
 
     def ocr(self, frame, task, x, y, r, b):
@@ -35,6 +37,8 @@ class VineShopTest(unittest.TestCase):
         return self.banner
 
     def hit(self, name, x, y, r, b, threshold=.9):
+        if name == 'vine_notice':
+            return (960,410) if self.phase == 'notice' else None
         if self.phase == 'banner':
             return None
         if name in self.marks:
@@ -48,6 +52,8 @@ class VineShopTest(unittest.TestCase):
         stream = iter(events)
         def read():
             self.phase, value = next(stream, ('empty', 27))
+            self.task.ocr.return_value = ([SimpleNamespace(name=self.refusal)]
+                                          if self.phase in ('notice','toast') else [])
             if self.phase=='banner':
                 self.banner = value
             else:
@@ -103,3 +109,44 @@ class VineShopTest(unittest.TestCase):
             self.run_shop(('offer',30),('offer',30),('banner',('同族2级','65','9')))
         self.assertTrue(self.journal.has_pending())
         self.native.click_client.assert_called_once()
+
+    def test_refused_cap_waits_for_same_shop_without_debit_and_skips(self):
+        # 通用文案合成测试，不代表已从实机确认提示原文。
+        self.refusal = '购买次数已达上限，无法购买'
+        self.assertEqual(self.run_shop(('offer',30),('offer',30),('notice',30),
+                                       ('offer',30),('offer',30)), {})
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+        self.task.info_set.assert_called_once()
+
+    def test_refusal_with_debit_or_missing_return_keeps_pending(self):
+        self.refusal = '无法购买'
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',30),('offer',30),('notice',27),
+                          ('offer',30),('offer',30))
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_cap_toast_without_notice_template_must_disappear(self):
+        self.refusal = '无法购买'
+        self.assertEqual(self.run_shop(('offer',30),('offer',30),('toast',30),
+                                       ('toast',30),('offer',30),('offer',30)), {})
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_persistent_refusal_dialog_is_not_blindly_dismissed(self):
+        self.refusal = '等级已满'
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',30),('offer',30),*([('notice',30)]*60))
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_unchanged_balance_without_explicit_refusal_is_not_receipt(self):
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',30),('offer',30),*([('offer',30)]*60))
+        self.assertTrue(self.journal.has_pending())
+
+    def test_generic_prompt_or_question_is_not_refusal(self):
+        for text in ('提示', '购买成功', '是否确认购买？', '是否无法购买', '等级尚未达到上限'):
+            self.task.ocr.return_value = [SimpleNamespace(name=text)]
+            self.assertEqual(self.shop._refusal(self.frame,self.task), '', text)
