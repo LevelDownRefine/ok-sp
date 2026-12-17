@@ -39,12 +39,20 @@ class _ActivityTask(BaseTask):
 
 class CoffeeTask(_ActivityTask):
     title, mode, player = '咖啡工坊', 'coffee', coffee.Player
-    start_page = '已选中的「理论与实践」或营业中'
+    start_page = '营业列表或制作中'
     templates = coffee.templates(required_only=True)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = '从大世界、主菜单、咖啡机或营业中启动。每次领取消耗 20 点空闲行程。'
+        self.description = '从大世界、主菜单、咖啡机或营业列表启动。默认不领奖，仅支持核验消耗 20 点行程的单笔奖励。'
+        self.default_config.update({coffee.MODE: coffee.DAILY, coffee.END: False, coffee.REPLAY: False})
+        self.config_type[coffee.MODE] = {'type': 'drop_down', 'options': list(coffee.MODES),
+                                         'sub_configs': {coffee.FAST: [coffee.END]}}
+        self.config_description[coffee.MODE] = '未通关模式选择首个已解锁的零星关卡。五杯速刷仅从「理论与实践」新开局。'
+        self.config_description[coffee.END] = '仅限五杯速刷。第六单出现后暂停、退出经营并确认结束，可能影响评分和奖励。'
+        self.config_description['领取次数'] = '0 不领。每次仅允许消耗 20 行程，核验后才继续；不补充行程。'
+        self.config_description['通关后进入下一关'] = '未通关模式在领奖核验后返回列表选下一关，达到领取次数即停。'
+        self.config_description[coffee.REPLAY] = '领取次数为 0 且标记末关时，允许放弃当前未领奖励并按末关额外次数重开。'
 
 
 class VineTask(_ActivityTask):

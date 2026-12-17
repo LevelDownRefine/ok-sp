@@ -7,9 +7,12 @@ from src.daily_flow.estate_runner import FrameGate
 from src.daily_flow.modules.reward_ui import Feature, unique_hit
 from src.resolution import normalize_frame, supported_size
 
-# 仅允许录像中见过的交互区。红藤桌边服务只允许下一回合。
+# 输入区域须结合当前页的模板或文字核对。红藤桌边服务只允许下一回合。
 AREAS = {
     'coffee': {'stage': [(105,90,265,155)], 'list': [(1523,881,1810,980)],
+               'peak_tab': [(370,100,477,150)], 'select': [(200,224,260,914)],
+               'leave': [(165,965,218,1006)], 'end': [(1100,620,1160,660)],
+               'summary': [(940,845,980,875)],
                'beans': [(1490,260,1815,524), (1590,953,1742,1023)],
                'extras': [(1490,260,1815,750), (1590,953,1742,1023)]},
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
@@ -120,6 +123,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         task.info_set('本轮行程上限', count * reward.COST)
     reward_checked = False
     entered_coffee = False
+    if mode == 'coffee':
+        from src.daily_flow.modules import coffee
+        coffee_options = coffee.options(task.config)
+        business, allow_end, allow_replay, *_ = coffee_options
+        if business not in coffee.MODES or (business == coffee.FAST and not allow_end):
+            return '请确认营业模式，五杯速刷需单独授权提前结束经营'
+        if type(task.config['末关额外次数']) is not int or not 0 <= repeats <= 30:
+            return '末关额外次数须为 0 到 30 的整数'
     race = None
     accelerating = False
     raced = False
@@ -144,6 +155,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         lease.assert_valid()
         if type(task.config.get('领取次数', 0)) is not int or task.config.get('领取次数', 0) != count:
             raise RuntimeError('领取次数已变更，停止本轮')
+        if mode == 'coffee' and coffee.options(task.config) != coffee_options:
+            raise RuntimeError('咖啡营业模式或授权已变更，停止本轮')
         if mode == 'vine' and advancing:
             from src.daily_flow.modules.vine import skip_to_next
             if not skip_to_next(task):
@@ -335,14 +348,25 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 continue
             if count:
                 point = state.get('again')
-                if not point or not (1150 <= point[0] <= 1260 and 955 <= point[1] <= 1020):
+                label = '重新挑战'
+                if mode == 'coffee' and state.get('layout') != 'paid':
+                    return '未确认咖啡到账后的结算页，停止续局'
+                if mode == 'coffee' and business == coffee.NEW and advance and not marked_last:
+                    point, label = state.get('exit'), '退出'
+                    if (player.level is None or not point or not
+                            (660 <= point[0] <= 750 and 955 <= point[1] <= 1020)):
+                        return '未确认本关或已领奖的退出入口，停止切关'
+                elif not point or not (1150 <= point[0] <= 1260 and 955 <= point[1] <= 1020):
                     if now-changed > 5:
                         return f'已核验领取 {completed}/{count}，未确认重新挑战，停止'
                     task.sleep(.12)
                     continue
-                label = '重新挑战'
             else:
-                route = result_route(state, mode, hit, advance, repeats, marked_last)
+                if mode == 'coffee':
+                    route = (continuation(state, False, repeats, marked_last)
+                             if allow_replay and marked_last and state.get('layout') == 'three' else None)
+                else:
+                    route = result_route(state, mode, hit, advance, repeats, marked_last)
                 if not route:
                     return '到达结算页，未领取。本轮核验消耗 0 点空闲行程'
                 label, point = route
@@ -416,7 +440,26 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         return '下一关附近有其他提示，未点击'
             journal.assert_clear()
             guard()
-            if advancing or page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle'):
+            if mode == 'coffee' and page in ('leave', 'end', 'summary', 'result'):
+                # 退出/结束仅可由本轮第五杯后的暂停推进。指针落位后复核，拒绝通用确认。
+                if page in ('leave', 'end') and (
+                        business != coffee.FAST or not allow_end or not player.started
+                        or player.level != coffee.LAST or player.cups != 5
+                        or player.phase != ('pause' if page == 'leave' else 'leave')):
+                    return '没有五杯速刷的结束授权或暂停记录，停止操作'
+                if page == 'summary' and (business != coffee.PEAK or not played):
+                    return '未确认本局峰值营业，停止操作'
+
+                def coffee_guard():
+                    guard()
+                    if getattr(native, 'point', None) is None:
+                        return
+                    fresh = read_frame()
+                    if player.step(fresh, task, matcher(fresh)) != state:
+                        raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
+                    guard()
+                native.click_client('activity_'+page, point, coffee_guard)
+            elif advancing or page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle'):
                 def still_on_page():
                     guard()
                     if getattr(native, 'point', None) is None:
@@ -431,6 +474,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 native.click_client('activity_'+page, point, still_on_page)
             else:
                 native.click_client('activity_'+page, point, guard)
+            if mode == 'coffee' and page != 'result' and isinstance(player, coffee.Player):
+                player.sent(state)
             read_pass = 0
             retried = retried+1 if retry else 0
             if retry:
@@ -463,7 +508,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         repeats -= 1
                     else:
                         marked_last = False
-                player = player_cls()
+                old_player, player = player, player_cls()
+                if mode == 'coffee' and isinstance(player, coffee.Player):
+                    if label == '退出':
+                        player.cleared = old_player.level
+                    else:
+                        player.started, player.level = True, old_player.level
                 shop_checked = False
                 played = False
                 raced = False
@@ -476,6 +526,23 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     task.info_set('剩余重复次数', repeats)
             task.sleep(.30 if mode=='vine' else .14)
         elif 'keys' in state:
+            if (mode, page) == ('coffee', 'pause'):
+                if (business != coffee.FAST or not allow_end or state['keys'] != ('esc',)
+                        or not player.started or player.level != coffee.LAST or player.cups != 5
+                        or player.phase is not None):
+                    return '未确认五杯完成或提前结束授权，未暂停'
+                if previous != signature:
+                    previous = signature
+                    task.sleep(.08)
+                    continue
+                journal.assert_clear()
+                native.send_reward_esc(guard)
+                player.sent(state)
+                task.info_set('当前操作', label)
+                last_click = previous = None
+                changed = now
+                task.sleep(.35)
+                continue
             if (mode, page) == ('coffee', 'enter'):
                 if entered_coffee or state['keys'] != ('f',) or state['seconds'] != .06:
                     return '咖啡机入口未变化，已停止'
