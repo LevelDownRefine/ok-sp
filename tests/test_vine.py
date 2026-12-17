@@ -4,6 +4,53 @@ from src.daily_flow.modules import vine
 
 
 class VineTests(unittest.TestCase):
+    def test_ninth_card_can_complete_best_hand_without_selecting_more_than_five(self):
+        cards = 'aR kR qR jR tG 8B 6Y 4B tR'.split()
+        action, chosen, kind, points = vine.choose(cards, 0, 1)
+        self.assertEqual((action, chosen, kind), ('play', (0,1,2,3,8), '族中秘闻'))
+        self.assertEqual(points, 1510)
+        for size in (7, 10):
+            with self.assertRaises(ValueError):
+                vine.choose((cards+['2B'])[:size], 1, 1)
+        action, chosen, _, _ = vine.choose(cards, 3, 4, 5000)
+        self.assertLessEqual(len(chosen), 5)
+        self.assertTrue(all(0 <= i < 9 for i in chosen))
+
+    def test_nine_hand_layout_uses_recorded_spacing_and_requires_complete_hand(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3), np.uint8)
+        ranks = iter('akqjt9876')
+        regions = []
+        def one(hit, keys, prefix, region, threshold):
+            regions.append(region)
+            return next(ranks)
+        with patch.object(vine, '_one', side_effect=one), patch.object(vine, '_suit', return_value='G'):
+            cards, raised = vine.read_hand(frame, None, 9)
+        self.assertEqual(cards, tuple(n+'G' for n in 'akqjt9876'))
+        self.assertEqual(raised, ())
+        self.assertEqual([box[0]+33 for box in regions], [534+98*i for i in range(9)])
+        self.assertIsNone(vine.read_hand(frame, None, 10))
+        with patch.object(vine, '_one', side_effect=list('akqjt987')+[None]), \
+             patch.object(vine, '_suit', return_value='G'):
+            self.assertIsNone(vine.read_hand(frame, None, 9))
+
+    def test_nine_card_player_requires_visible_count_and_maps_selection(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3), np.uint8)
+        cards = tuple('aR kR qR jR tG 8B 6Y 4B tR'.split())
+        visible = {'order','discard','play_off','p4','d3'}
+        def hit(name, *args, **kwargs):
+            return (1,1) if name.removeprefix('vine_') in visible else None
+        with patch.object(vine, '_text', return_value='9/9'), \
+             patch.object(vine, 'read_hand', return_value=(cards, ())) as read:
+            view = vine.Player().step(frame, None, hit)
+            self.assertEqual(view['click'], (569,965))
+            self.assertEqual(view['hand_size'], 9)
+            self.assertEqual(read.call_args.args[2], 9)
+        with patch.object(vine, '_text', return_value='10/10'), patch.object(vine, 'read_hand') as read:
+            self.assertNotIn('click', vine.Player().step(frame,None,hit))
+            read.assert_not_called()
+
     def test_failed_summary_requires_both_stat_labels_and_blank_prompt(self):
         player = vine.Player()
         frame = type('F', (), {'shape': (1080,1920,3)})()

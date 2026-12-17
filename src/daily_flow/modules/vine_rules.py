@@ -77,19 +77,19 @@ def _draw_keep(cards, ranks, counted):
 
 
 def _remainder(cards, ranks, play):
-    # 同分组合才比较余下三张。优先留下三方、三张同族或对子。
-    rest = [i for i in range(8) if i not in play]
+    # 同分组合才比较余牌。优先留下三方、同族或对子。
+    rest = [i for i in range(len(cards)) if i not in play]
     distinct = len({ranks[i] for i in rest})
     return (distinct == 1, len({cards[i][1] for i in rest}) == 1, distinct == 2,
             sum(ranks[i] for i in rest))
 
 
 def choose(cards, discards, plays, needed=None, levels=None):
-    """只用当前八张牌、可见次数和差分做确定性决策，不假设未知的补牌。"""
-    if len(cards) != 8 or len(set(cards)) != 8 or not 1 <= plays <= 4 or not 0 <= discards <= 4:
+    """只用当前八或九张牌、可见次数和差分做确定性决策，不假设未知的补牌。"""
+    if len(cards) not in (8, 9) or len(set(cards)) != len(cards) or not 1 <= plays <= 4 or not 0 <= discards <= 4:
         raise ValueError('手牌或剩余次数异常')
     options = []
-    for ix in combinations(range(8), 5):
+    for ix in combinations(range(len(cards)), 5):
         kind, value, counted = score([cards[i] for i in ix], levels)
         options.append((value, kind, tuple(ix[i] for i in counted), ix))
     value, kind, keep, _ = max(options, key=lambda a: a[0])
@@ -107,5 +107,5 @@ def choose(cards, discards, plays, needed=None, levels=None):
             keep = max(choices, key=lambda ix: _remainder(cards, ranks, ix))
         return 'play', keep, kind, value
     keep = _draw_keep(cards, ranks, keep)
-    toss = sorted((i for i in range(8) if i not in keep), key=ranks.__getitem__)[:5]
+    toss = sorted((i for i in range(len(cards)) if i not in keep), key=ranks.__getitem__)[:5]
     return 'discard', tuple(sorted(toss)), kind, value

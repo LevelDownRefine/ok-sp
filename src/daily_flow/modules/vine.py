@@ -33,10 +33,12 @@ def _one(hit, keys, prefix, region, threshold):
     return found[0] if len(found) == 1 else None
 
 
-def read_hand(frame, hit):
+def read_hand(frame, hit, count=8):
+    if count not in (8, 9):
+        return None
     cards, raised = [], []
-    for i in range(8):
-        x = 546+110*i
+    for i in range(count):
+        x = (546+110*i) if count == 8 else (534+98*i)
         up = frame[753:777, x+29:x+62, :3].mean() > 210
         y = 764 if up else 827
         if up:
@@ -159,12 +161,15 @@ class Player:
             if point:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
-        if (not match('size', 897, 979, 1031, 1048, threshold=.83)
+        count = 8 if match('size', 897, 979, 1031, 1048, threshold=.83) else None
+        if count is None and _text(frame, task, (897, 979, 1031, 1048)) == '9/9':
+            count = 9
+        if (count is None
                 or not match('order', 282, 853, 431, 946, threshold=.82)
                 or not match('discard', 623, 653, 719, 725, threshold=.81)
                 or match('rule', 831, 187, 1095, 326)):
             return unknown
-        data = read_hand(frame, match)
+        data = read_hand(frame, match) if count == 8 else read_hand(frame, match, count)
         if not data:
             return {'page': 'unknown', 'reason': '手牌未读全'}
         cards, raised = data
@@ -192,7 +197,8 @@ class Player:
         if extra or missing:
             slot = min(extra or missing)
             # 点选后原位置落在牌外，避免指针一直遮住翻起牌的中心图案。
-            point = (581+110*slot, 780 if extra else 965)
+            x = 581+110*slot if len(cards) == 8 else 569+98*slot
+            point = (x, 780 if extra else 965)
             label = ('取消' if extra else '选择')+f'第{slot+1}张'
         elif action == 'discard':
             if not discards or frame[675:705, 578:617, :3].mean() > 110:
@@ -203,4 +209,5 @@ class Player:
                 return unknown
             point, label = (1117, 692), '出牌·'+kind
         return {'page': 'hand', 'click': point, 'label': label, 'cards': cards, 'selected': raised,
+                'hand_size': len(cards),
                 'choice': chosen, 'action': action, 'kind': kind, 'estimate': points, 'plays': plays, 'discards': discards}
