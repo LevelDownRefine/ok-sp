@@ -47,6 +47,19 @@ class DailyTrainingTests(TestCase):
             self.assertIn('roam', modules)
         self.task.executor.interaction.estate_input.assert_not_called()
 
+    def test_noncombat_resume_does_not_open_battle_settings(self):
+        from src.daily_flow.orchestrator import START_AT
+        self.task.config[START_AT] = '城中漫游/足迹'
+        roam = SimpleNamespace(
+            module_id='roam', title='漫游', order=40, evidence_level=EvidenceLevel.PC_TEST,
+            run=Mock(return_value=ModuleResult('roam', ModuleStatus.COMPLETED, returned_home=True)))
+        with patch.object(self.task, 'prepare_daily') as prepare:
+            report = DailyOrchestrator(self.task,[roam],self.gateway).run()
+        self.assertEqual(report.overall_status, 'completed')
+        roam.run.assert_called_once()
+        prepare.assert_not_called()
+        self.task.executor.interaction.estate_input.assert_not_called()
+
     def test_one_receipt_then_home_before_roam(self):
         self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE, tr.ALLOW:True, tr.RATE:tr.DOUBLE})
         modules = self.task.build_modules()

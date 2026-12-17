@@ -44,7 +44,7 @@ class DailyUnifiedTask(BaseTask):
         self.config_type['总超时（秒）'] = {'min': 60, 'max': 3600}
         if hasattr(self, 'config_description'):
             self.config_description[START_AT] = (
-                '从所选模块继续，不重跑前面的模块。先回到大世界或主菜单；有待核验操作时不会继续。')
+                '从所选模块继续，不重跑前面的模块。建议从大世界或主菜单开始；部分模块支持在对应页面接手。待核验时不会继续。')
             self.config_description[combat.ATTACK] = '仅在本轮主动选择并授权历练时生效。'
 
     def build_modules(self):
@@ -104,6 +104,7 @@ class DailyUnifiedTask(BaseTask):
         config.setdefault('自动执行授权', True)
         config.setdefault('侦探行令', False)
         self.check_runtime()
+        self._daily_simple_confirmed = False
         journal = ActionJournal()
         gateway = ActionGateway(self, journal)
         orchestrator = DailyOrchestrator(

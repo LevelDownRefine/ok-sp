@@ -50,13 +50,28 @@ class DailyTraining:
 
         lease.assert_valid()
         gateway.journal.assert_clear()
-        simple = getattr(task, '_daily_simple_confirmed', False)
         if (self.target not in training_run.TARGETS
                 or training_run.training_options.selected(task.config, daily=True) != self.target
-                or not training_run.authorized(task) or (not simple and battle_mode.available())):
-            return result(ModuleStatus.NOT_AUTHORIZED, '历练目标、精力授权或简化模式未确认')
+                or not training_run.authorized(task)):
+            return result(ModuleStatus.NOT_AUTHORIZED, '历练目标或精力授权未确认')
         if self.receipt.submitted or gateway.expired():
             return result(ModuleStatus.FAILED, '本轮已提交或已超时，停止历练')
+
+        # 非战斗模块无需切换操作模式。只在轮到历练时做原生模式检查，
+        # 否则从已打开的地产或漫游页接手会在任务开始前被设置页检查拦住。
+        simple = getattr(task, '_daily_simple_confirmed', False)
+        if not simple and battle_mode.available():
+            prepare = getattr(task, 'prepare_daily', None)
+            try:
+                if not callable(prepare):
+                    return result(ModuleStatus.NOT_AUTHORIZED, '缺少简化模式准备入口')
+                task._training_gateway = gateway
+                prepare(lease, gateway.journal)
+                simple = getattr(task, '_daily_simple_confirmed', False)
+            except RuntimeError as error:
+                return result(ModuleStatus.FAILED, str(error))
+            finally:
+                task._training_gateway = None
         native = task.executor.interaction.estate_input()
         task._training_gateway = gateway
         try:

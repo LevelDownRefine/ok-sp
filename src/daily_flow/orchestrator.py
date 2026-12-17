@@ -104,18 +104,6 @@ class DailyOrchestrator:
             self.actions.deadline = deadline
             self.actions.clock = self.clock
             stopped = False
-            prepare = getattr(self.task, 'prepare_daily', None)
-            if callable(prepare) and any(self._evidence(m) in AUTO_EVIDENCE for m in enabled):
-                try:
-                    prepare(lease, self.actions.journal)
-                except Exception as error:
-                    if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
-                        raise
-                    report.notes.append(str(error) if isinstance(error, RuntimeError)
-                                        else '战斗模式检查未通过，请确认窗口。')
-                    report.returned_home = False
-                    return report.finish('failed')
-
             for index, module in enumerate(enabled):
                 check_task_runtime(self.task)
                 if stopped:
