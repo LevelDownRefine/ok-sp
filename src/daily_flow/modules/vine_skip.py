@@ -24,7 +24,8 @@ def result_action(frame, task):
     """只返回 skip/exit。调用方须确认领取为零并用新帧复核后点击左按钮。"""
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
-    if (_read(frame, task, 880, 164, 1048, 234) not in (('竞秘成功',), ('竞秘胜利',))
+    # 避开标题上沿的金色装饰，防止 OCR 在「竞秘成功」前额外读出 D。
+    if (_read(frame, task, 880, 175, 1048, 225) not in (('竞秘成功',), ('竞秘胜利',))
             or _read(frame, task, 883, 371, 1040, 456) != ('获得道具',)
             or _button_style(frame, 547) != 'dark'):
         return None
@@ -35,12 +36,12 @@ def result_action(frame, task):
     cost = ''.join(_read(frame, task, 1140, 907, 1295, 957))
     right_style = _button_style(frame, 1055)
     preview = re.fullmatch(r'([1-9][0-9]{0,2})/([1-9][0-9]{0,2})', quantity)
-    if (left in ('跳', '跳过') and right == '领取奖励' and right_style == 'light'
+    if (left == '跳过' and right == '领取奖励' and right_style == 'light'
             and preview and int(preview[1]) <= int(preview[2])
             and cost == f'消耗:{int(preview[1])*5}'
             and '需要耗费空闲行程领取' in description):
         return 'skip'
-    if (left in ('退', '退出') and right == '重新挑战' and right_style == 'dark'
+    if (left == '退出' and right == '重新挑战' and right_style == 'dark'
             and not (quantity or description or cost)):
         return 'exit'
     return None

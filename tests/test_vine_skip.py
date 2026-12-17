@@ -12,9 +12,10 @@ class VineSkipTest(unittest.TestCase):
     def setUp(self):
         self.frame = np.zeros((1080,1920,3),dtype=np.uint8)
         self.words = {
-            (880,164,1048,234): ('竞秘成功',),
+            (880,164,1048,234): ('D','竞秘成功'),
+            (880,175,1048,225): ('竞秘成功',),
             (883,371,1040,456): ('获得道具',),
-            (620,958,785,1020): ('跳',),
+            (620,958,785,1020): ('跳过',),
             (1123,958,1310,1020): ('领取奖励',),
             (899,574,1026,628): ('2/15',),
             (748,623,1176,669): ('有竞秘奖励需要耗费空闲行程领取,可能获得',),
@@ -32,8 +33,21 @@ class VineSkipTest(unittest.TestCase):
         self.frame[959:1019,x:x+5] = (170,190,210)
         self.frame[959:1019,x+314:x+319] = (170,190,210)
 
-    def test_skip_accepts_cursor_obscured_word_and_variable_quantity(self):
+    def test_skip_avoids_title_decoration_and_checks_variable_quantity(self):
         self.assertEqual(vine_skip.result_action(self.frame,self.task), 'skip')
+        self.words[(899,574,1026,628)] = ('15/15',)
+        self.words[(1140,907,1295,957)] = ('消耗:','75')
+        self.assertEqual(vine_skip.result_action(self.frame,self.task), 'skip')
+        self.words[(880,175,1048,225)] = ('D','竞秘成功')
+        self.assertIsNone(vine_skip.result_action(self.frame,self.task))
+
+    def test_skip_requires_both_complete_labels(self):
+        for left, right in (((), ('领取奖励',)), (('跳',), ('领取奖励',)),
+                            (('跳过',), ()), (('跳过',), ('奖励',))):
+            with self.subTest(left=left, right=right):
+                self.words[(620,958,785,1020)] = left
+                self.words[(1123,958,1310,1020)] = right
+                self.assertIsNone(vine_skip.result_action(self.frame,self.task))
 
     def test_exit_requires_preview_and_consumption_removed(self):
         self.words[(620,958,785,1020)] = ('退出',)
@@ -42,21 +56,21 @@ class VineSkipTest(unittest.TestCase):
             self.words[box] = ()
         self.button(1055,False)
         self.assertEqual(vine_skip.result_action(self.frame,self.task), 'exit')
+        self.words[(620,958,785,1020)] = ('退',)
+        self.assertIsNone(vine_skip.result_action(self.frame,self.task))
+        self.words[(620,958,785,1020)] = ('退出',)
         self.words[(1140,907,1295,957)] = ('消耗:','5')
         self.assertIsNone(vine_skip.result_action(self.frame,self.task))
 
-    def test_wrong_cost_or_incomplete_right_label_is_unknown(self):
+    def test_wrong_cost_is_unknown(self):
         self.words[(1140,907,1295,957)] = ('消耗:','15')
-        self.assertIsNone(vine_skip.result_action(self.frame,self.task))
-        self.words[(1140,907,1295,957)] = ('消耗:','10')
-        self.words[(1123,958,1310,1020)] = ('奖励',)
         self.assertIsNone(vine_skip.result_action(self.frame,self.task))
 
     def test_appearance_and_success_title_are_required(self):
         self.button(547,True)
         self.assertIsNone(vine_skip.result_action(self.frame,self.task))
         self.button(547,False)
-        self.words[(880,164,1048,234)] = ('竞秘失败',)
+        self.words[(880,175,1048,225)] = ('竞秘失败',)
         self.assertIsNone(vine_skip.result_action(self.frame,self.task))
 
     def test_missing_button_border_does_not_return_an_action(self):
