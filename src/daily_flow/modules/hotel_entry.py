@@ -8,6 +8,17 @@ from src.daily_flow.modules import hotel_difficulty as difficulty
 HOTEL = '希尔伯特旅馆'
 LAYER = '辉煌岁月层级'
 SCROLL_AREA = (74, 138, 306, 978)
+EVENT_TITLE = (103,43,241,91)
+
+
+def same_event_list(reference, frame):
+    """仅在已确认目录的一组滚动中，核对不随列表移动的标题。"""
+    import cv2
+    l,t,r,b = EVENT_TITLE
+    title = reference[t:b,l:r,:3]
+    current = frame[t:b,l:r,:3]
+    return (title.std() > 12 and cv2.absdiff(title, current).mean() < 12
+            and cv2.matchTemplate(current, title, cv2.TM_CCOEFF_NORMED)[0,0] > .91)
 
 
 def _text(frame, task, box):
@@ -100,7 +111,7 @@ def entry_action(frame, task, hit):
             return '第一房开启战斗', 'f'
         return None
 
-    if _text(frame,task,(103,43,241,91)) == '城中大事':
+    if _text(frame,task,EVENT_TITLE) == '城中大事':
         if (_text(frame,task,(1620,169,1890,218)) == HOTEL
                 and _text(frame,task,(1560,953,1735,1026)) == '前往'
                 and _bright(frame,(1490,969,1810,1007))):

@@ -62,9 +62,31 @@ class HotelDoorTest(unittest.TestCase):
         self.words[(30,108,395,281)] = ('进度', '辉煌岁月层级难度I')
         self.assertEqual(hotel_door.room_evidence(self.frame,self.task), (None,None))
 
-    def test_centered_battle_door_advances_one_step(self):
+    def test_centered_battle_door_advances(self):
         self.task.ocr.return_value = [self.marker(958)]
         self.assertEqual(hotel_door.door_action(self.frame,self.task), ('靠近战斗门','w'))
+
+    def test_tracker_requires_same_room_prompt_and_unique_centered_marker(self):
+        self.task.ocr.return_value = [self.marker(958)]
+        self.frame[150:180,60:90:4] = 220
+        self.frame[245:270,60:260:5] = 205
+        self.frame[295:320,80:300:6] = 215
+        track = hotel_door.DoorTrack()
+        action = hotel_door.door_action(self.frame,self.task,track=track)
+        self.assertEqual(track.follow(self.frame), action)
+        for start, end in ((140,185),(240,270),(290,325)):
+            changed = self.frame.copy()
+            changed[start:end,:320] = 0
+            self.assertIsNone(track.follow(changed))
+        moved = self.frame.copy()
+        moved[:,320:] = np.roll(moved[:,320:], 55, axis=1)
+        self.assertIsNone(track.follow(np.maximum(moved, self.frame)))
+        self.assertEqual(track.follow(moved), action)
+        moved[:,320:] = np.roll(moved[:,320:], 60, axis=1)
+        self.assertEqual(track.follow(moved), ('对准战斗门','right_small'))
+        moved[:,320:] = 0
+        self.assertIsNone(track.follow(moved))
+        self.assertEqual(self.task.ocr.call_count,1)
 
     def test_split_prompt_requires_exact_text_and_a_remaining_room(self):
         self.words[(20,280,510,335)] = ('选择一扇门', '进入下一房间')

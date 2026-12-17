@@ -31,15 +31,23 @@ class HotelFlowTests(unittest.TestCase):
             guard()
             actions.append(target)
 
+        def keys(keys, seconds, check, release_when=None):
+            if keys == ('w',):
+                self.assertTrue(callable(release_when))
+                self.assertLessEqual(seconds, 2.1)
+                task.sleep(seconds)
+            record(keys[0], check)
+
         native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, check=check,
                                  send_reward_esc=lambda check: record('esc',check),
-                                 hotel_scroll=lambda check:record('scroll',check),
+                                  hotel_scroll=lambda check,n,verify:record(('scroll',n),check) or n,
                                  click_client=lambda label,point,check:record(label,check),
-                                 activity_keys=lambda keys,seconds,check:record(keys[0],check),
+                                  activity_keys=keys,
                                  training_turn=lambda direction,check:record(direction,check))
         journal = SimpleNamespace(assert_clear=lambda: None)
         lease = SimpleNamespace(assert_valid=lambda: None)
         entries = {'home':('打开主菜单','esc'), 'menu':('打开城中大事',(449,482)),
+                   'list':('下翻活动列表','scroll'), 'hotel':('选择希尔伯特旅馆',(141,952)),
                    'travel':('前往希尔伯特旅馆',(1650,989)), 'wagon':('进入希尔伯特旅馆','f'),
                    'lobby':('选择辉煌岁月层级',(1235,981)), 'tier':('选择难度I',(116,959)),
                    'hard':('登记入住难度III',(1518,988)), 'register':('登记入住难度I',(1518,988))}
@@ -61,9 +69,9 @@ class HotelFlowTests(unittest.TestCase):
                          ('弹奏竖琴','开幕鸣铳','鸢盾与骑枪') if f[0].endswith('2') else
                          ('火海流淌','火中锻剑','盾上家徽')),
             patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f,*a:f[1:]),
-            patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f,*a,**kw: f[0] in ('door','hook')),
-            patch.object(hotel.hotel_door, 'door_action', side_effect=lambda f,*a,**kw:
-                         ('靠近战斗门','w') if f[0]=='door' else None),
+            patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f,*a,**kw: f[0] in ('door','turn','hook')),
+            patch.object(hotel.hotel_door, 'door_action', side_effect=self.direction),
+            patch.object(hotel.hotel_door.DoorTrack, 'follow', side_effect=self.direction),
             patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f,*a:
                          '非免费，停止' if f[0]=='paid' else
                          hotel.hotel_special.SOUVENIR_STOP if f[0].startswith('souvenir') else None),
@@ -84,6 +92,25 @@ class HotelFlowTests(unittest.TestCase):
             self.assertTrue(all(not c.kwargs['allow_manual_skills'] for c in battle.call_args_list))
             self.assertTrue(all(c.kwargs['hotel'] for c in battle.call_args_list))
         return message, actions
+
+    @staticmethod
+    def direction(frame, *args, **kwargs):
+        return {'door':('靠近战斗门','w'), 'turn':('对准战斗门','left_small')}.get(frame[0])
+
+    def test_track_follows_turn_but_never_starts_walk_on_disappearing_prompt(self):
+        turn = scene('turn',(1,10),'I')
+        door = scene('door',(1,10),'I')
+        _, actions = self.simulate([turn]*4+[door]*2+[scene('paid')]*2, count=1)
+        self.assertEqual(actions,['left_small','w'])
+        _, actions = self.simulate([turn]*4+[door]+[scene('paid')]*2, count=1)
+        self.assertEqual(actions,['left_small'])
+
+    def test_walking_budget_resets_only_in_new_room(self):
+        msg, actions = self.simulate([scene('door',(1,10),'I')]*3)
+        self.assertIn('停止移动',msg)
+        self.assertEqual(actions,['w','w'])
+        _, actions = self.simulate([scene('door',(1,10),'I'),scene('door',(2,10),'I')],count=7)
+        self.assertEqual(actions,['w']*4)
 
     def test_highest_carries_verified_tier_across_rooms_and_blocks_conflict(self):
         mode = {'旅馆难度':'最高'}
@@ -111,6 +138,13 @@ class HotelFlowTests(unittest.TestCase):
             return None,None,('选择希尔伯特旅馆',(x,y)),None
         self.assertTrue(hotel._same_step(item(141,960),item(146,957)))
         self.assertFalse(hotel._same_step(item(141,960),item(146,862)))
+
+    def test_event_list_scroll_limit_is_in_ticks_and_recognition_stops_it(self):
+        msg, actions = self.simulate([scene('list')]*3)
+        self.assertIn('停止滚动',msg)
+        self.assertEqual(actions, [('scroll',3),('scroll',3),('scroll',2)])
+        _, actions = self.simulate([scene('list'),scene('hotel')])
+        self.assertEqual(actions, [('scroll',3),('scroll',3),'hotel_选择希尔伯特旅馆'])
 
     def test_three_rooms_and_persistent_pages_use_one_run(self):
         initial = [scene(k) for k in ('home','menu','travel','wagon','lobby','tier','register')]

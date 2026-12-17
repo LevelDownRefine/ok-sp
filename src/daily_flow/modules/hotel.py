@@ -15,6 +15,20 @@ class _ChangedBeforeClick(Exception):
     """鼠标移到目标后画面改变，尚未点击。"""
 
 
+def _walk(native, guard, track, action, seconds):
+    """按住 W 时只取有时限的新帧；任何异常都由 hold_keys 的退出栈松键。"""
+    gate = FrameGate()
+
+    def release():
+        live = native.capture.get_frame_for_probe(.045)
+        if live is None:
+            return True
+        frame = gate.accept(live, client_size=native.size)
+        return track.follow(frame) != action
+
+    native.activity_keys(('w',), seconds, guard, release_when=release)
+
+
 def _same_step(old, new):
     if not old or old[:2] != new[:2]:
         return False
@@ -83,6 +97,7 @@ def run_hotel(task, native, lease, journal):
     last_tier_room = None
     previous = last_entry = last_problem = None
     turns = seeks = steps = scrolls = misses = 0
+    remaining_walk = 4.2  # 沿用原先每房 35 × 0.12 秒的前进上限。
     retries = {}
     last_sent = {}
     missing_mode = False
@@ -115,7 +130,8 @@ def run_hotel(task, native, lease, journal):
             return None
         if raw == run.room:
             if not run.provisional and hotel_door.room_prompt(frame, task, progress=raw):
-                return hotel_door.door_action(frame, task, verified_prompt=True) or ('寻找战斗门', 'right_small')
+                return (hotel_door.door_action(frame, task, verified_prompt=True, track=track)
+                        or ('寻找战斗门', 'right_small'))
             if not run.door_walked and hotel_entry.room_start(frame, task):
                 return '开启旅馆战斗', 'f'
         cards = hotel_cards.cards_action(frame, task)
@@ -150,6 +166,7 @@ def run_hotel(task, native, lease, journal):
         last_tier_room = raw if expected and tier == expected else None
         if run.observe(raw):
             turns = seeks = steps = 0
+            remaining_walk = 4.2
             if not run.sent:
                 retries.clear()
                 last_sent.clear()
@@ -157,7 +174,7 @@ def run_hotel(task, native, lease, journal):
             task.info_set('旅馆房间', f'{raw[0]}/{raw[1]}')
         if run.conflict:
             return stop('房号或总数与已确认进度不符，未继续输入。')
-        # 找门会多次识别并短步调整；保持总上限，不因原地转向反复续期。
+        # 找门保持总上限，不因原地转向反复续期。
         loading = (registered and not run.room) or (run.door_walked and raw is None)
         if monotonic()-changed > (55 if turns or steps or loading else 25):
             if missing_mode:
@@ -180,6 +197,7 @@ def run_hotel(task, native, lease, journal):
             continue
         last_problem = None
 
+        track = hotel_door.DoorTrack()
         action = propose(frame, hit, raw, reason)
         if not action:
             previous = None
@@ -223,7 +241,7 @@ def run_hotel(task, native, lease, journal):
             changed = monotonic()
             continue
 
-        # 连续两帧已核对目标。转向和短步按最新帧执行，避免第三轮 OCR 让门的位置过期。
+        # 连续两帧已核对目标。转向和前进用局部跟踪复查，避免第三轮 OCR 让门的位置过期。
         matcher = hit
         if not move and target not in ('scroll', 'combat'):
             current, matcher = sample()
@@ -260,21 +278,48 @@ def run_hotel(task, native, lease, journal):
         elif target == 'scroll':
             if scrolls >= 8:
                 return stop('未找到旅馆入口，已停止滚动。')
-            native.hotel_scroll(guard)
-            scrolls += 1
+            moved = native.hotel_scroll(guard, min(3, 8-scrolls),
+                                        lambda: hotel_entry.same_event_list(frame, sample()[0]))
+            if not moved:
+                task.sleep(.08)
+                continue
+            scrolls += moved
         elif target == 'f':
             native.activity_keys(('f',), .06, guard)
         elif move:
-            if turns >= 22 or steps >= 35 or (label == '寻找战斗门' and seeks >= 8):
+            if turns >= 22 or steps >= 35 or remaining_walk <= 0 or (label == '寻找战斗门' and seeks >= 8):
                 return stop('未确认换房进度，已停止移动。')
-            if target == 'w':
-                native.activity_keys(('w',), .12, guard)
-                run.door_walked = True
-                steps += 1
-            else:
+            if label == '寻找战斗门':
                 native.training_turn(target, guard)
                 turns += 1
-                seeks += int(label == '寻找战斗门')
+                seeks += 1
+            else:
+                # 起步前复查最新帧。微调后同一门标须连续两帧指向同一动作。
+                if track.follow(sample()[0]) != action:
+                    task.sleep(.04)
+                    continue
+                for attempt in range(4):
+                    label, target = action
+                    if target == 'w':
+                        started = monotonic()
+                        _walk(native, guard, track, action, min(2.1, remaining_walk))
+                        elapsed = monotonic()-started
+                        remaining_walk -= max(.12, elapsed)
+                        run.door_walked = True
+                        steps += 1
+                        task.info_set('旅馆连续前进', f'{elapsed:.2f} 秒')
+                        break
+                    native.training_turn(target, guard)
+                    turns += 1
+                    if turns >= 22 or attempt == 3:
+                        break
+                    task.sleep(.11)
+                    action = track.follow(sample()[0], turning=True)
+                    if not action:
+                        break
+                    task.sleep(.035)
+                    if track.follow(sample()[0]) != action:
+                        break
         elif isinstance(target, tuple):
             registering = label.startswith('登记入住难度')
             if label == '确认礼宾卡':
@@ -314,4 +359,4 @@ def run_hotel(task, native, lease, journal):
                 task.info_set('旅馆重试', f'{label} {retries[label]}/3')
             else:
                 changed = last_sent[label]
-        task.sleep(.20 if target != 'w' else .04)
+        task.sleep(.04 if target == 'w' else .12 if move else .20)

@@ -51,6 +51,44 @@ class TrainingScrollTests(unittest.TestCase):
             self.native.training_scroll(self.point, self.guard)
         self.mouse.scroll.assert_called_once()
 
+    def test_hotel_scroll_checks_every_tick_and_aborts_on_page_change(self):
+        self.assertEqual(self.native.hotel_scroll(self.guard, 3, Mock(side_effect=[True, True, False])), 2)
+        self.assertEqual(self.mouse.position, (440, 865))
+        self.assertEqual(self.mouse.scroll.call_count, 2)
+        self.assertIsNone(self.native.point)
+        self.assertFalse(self.native._training_scrolled)
+        self.mouse.scroll.side_effect = lambda *_: setattr(self.focus, 'return_value', 99)
+        with self.assertRaisesRegex(RuntimeError, '不在前台'):
+            self.native.hotel_scroll(self.guard, 3, lambda: True)
+        self.assertEqual(self.mouse.scroll.call_count, 3)
+        self.assertIsNone(self.native.point)
+        with self.assertRaises(RuntimeError):
+            self.native.hotel_scroll(self.guard, 4, lambda: True)
+
+    def test_tracked_walk_releases_on_interruption_and_rejects_unguarded_long_press(self):
+        from src.daily_flow.modules.hotel import _walk
+        import numpy as np
+        keyboard = Mock()
+        self.native._key_controller = lambda key: (keyboard, key)
+        with self.assertRaises(RuntimeError):
+            self.native.activity_keys(('w',), 2.1, self.guard)
+        keyboard.press.assert_not_called()
+        frame = np.zeros((1080,1920,3),np.uint8)
+        track = Mock()
+        action = ('靠近战斗门','w')
+        track.follow.return_value = action
+        for second in (None, frame, RuntimeError('lost focus'), frame[:720]):
+            with self.subTest(second=type(second)):
+                keyboard.reset_mock()
+                self.native.capture.get_frame_for_probe = Mock(side_effect=[frame, second])
+                if second is None:
+                    _walk(self.native, self.guard, track, action, 2.1)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        _walk(self.native, self.guard, track, action, 2.1)
+                keyboard.press.assert_called_once_with('w')
+                keyboard.release.assert_called_once_with('w')
+
     def test_training_turn_is_relative_bounded_and_foreground_only(self):
         self.mouse.position = (1210,665)
         with patch.object(live.win32gui,'ScreenToClient',return_value=(960,540)), \

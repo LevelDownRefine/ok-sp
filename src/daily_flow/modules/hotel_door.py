@@ -1,4 +1,4 @@
-"""旅馆选门只读导航；只靠近明确可见的战斗门，不操作钩索或随机事件。"""
+"""旅馆选门只读导航；只靠近明确可见的战斗门或补给门，不操作钩索或随机事件。"""
 import re
 from math import isfinite
 from unicodedata import normalize
@@ -111,14 +111,14 @@ def _battle_targets(frame, task, left, top, right, supplies):
             continue
         if name == '补给商店':
             if width <= 110 and height <= 38 and _supply_marker(frame, center, label_y):
-                supplies.append(center)
+                supplies.append((center, label_y))
         elif label_y >= 170 and _battle_marker(frame, center, label_y):
-            targets.append(center)
+            targets.append((center, label_y))
     return targets
 
 
-def door_action(frame, task, *, verified_prompt=False):
-    """返回 (说明, 动作)；w 仅供调用方前进一小步，每次动作后必须重新取帧。"""
+def door_action(frame, task, *, verified_prompt=False, track=None):
+    """OCR 核对唯一门标；只在当前选门动作内跟踪该目标。"""
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
     if not verified_prompt and not room_prompt(frame, task):
@@ -129,13 +129,68 @@ def door_action(frame, task, *, verified_prompt=False):
         # 远门字小、近门靠上时，全宽 OCR 会漏掉「战斗」。同帧缩窄裁区复核。
         targets = _battle_targets(frame, task, 350, 120, 1550, supplies)
     if len(targets) == 1:
-        offset, kind = targets[0]-960, '战斗门'
-    elif not targets and supplies and max(supplies)-min(supplies) <= 12:
-        offset, kind = supplies[0]-960, '补给门'
+        (x, y), kind = targets[0], '战斗门'
+    elif not targets and supplies and all(abs(x-supplies[0][0]) <= 12 and abs(y-supplies[0][1]) <= 12
+                                          for x, y in supplies):
+        (x, y), kind = supplies[0], '补给门'
     else:
         return None
+    if track is not None:
+        track.lock(frame, x, y, kind)
+    return _direction(x, kind)
+
+
+def _direction(x, kind):
+    offset = x-960
     # 门已靠近时也只微调，不因一次 OCR 偏差大幅甩过头。
     if abs(offset) <= 90:
         return '靠近'+kind, 'w'
     side = 'left' if offset < 0 else 'right'
     return '对准'+kind, side+'_small' if abs(offset) <= 300 else side
+
+
+class DoorTrack:
+    """沿用刚确认的房号、选门提示和门标。持键时只比对局部画面，不等待 OCR。"""
+    kind = None
+
+    @staticmethod
+    def _hud(frame):
+        import cv2
+        # 取亮字，减少走动时墙面、光照对透明 HUD 的影响。
+        for l,t,r,b in ((49,149,127,183), (52,243,267,270), (76,293,302,321)):
+            yield cv2.threshold(cv2.cvtColor(frame[t:b,l:r,:3], cv2.COLOR_BGR2GRAY),
+                                 135, 255, cv2.THRESH_TOZERO)[1]
+
+    def lock(self, frame, x, y, kind):
+        import cv2
+        self.kind = kind
+        self.hud = tuple(line[4:-4,4:-4] for line in self._hud(frame))
+        self.x, self.y = x, y
+        self.mark = cv2.cvtColor(frame[y-54:y+25,x-34:x+34,:3], cv2.COLOR_BGR2GRAY)
+
+    def follow(self, frame, *, turning=False):
+        import cv2
+        if not self.kind or frame is None or frame.shape[:2] != (1080,1920):
+            return None
+        for original, current in zip(self.hud, self._hud(frame)):
+            if original.std() < 10 or cv2.matchTemplate(current, original, cv2.TM_CCOEFF_NORMED).max() < .82:
+                return None
+        # 转向后目标可横移；步行中只接受连续的小幅位移。匹配原图，不逐帧换模板。
+        reach = 420 if turning else 80
+        left, right = max(320, self.x-reach-34), min(1880, self.x+reach+34)
+        top, bottom = max(65, self.y-134), min(500, self.y+105)
+        area = cv2.cvtColor(frame[top:bottom,left:right,:3], cv2.COLOR_BGR2GRAY)
+        scores = cv2.matchTemplate(area, self.mark, cv2.TM_CCOEFF_NORMED)
+        _, best, _, (u,v) = cv2.minMaxLoc(scores)
+        if best < .72:
+            return None
+        scores[max(0,v-16):v+17,max(0,u-16):u+17] = 0
+        if scores.max() >= .72:
+            return None
+        x, y = left+u+34, top+v+54
+        marker = _battle_marker if self.kind == '战斗门' else _supply_marker
+        minimum_y = 170 if self.kind == '战斗门' else 145
+        if not (400 <= x <= 1780 and minimum_y <= y <= 440 and marker(frame, x, y)):
+            return None
+        self.x, self.y = x, y
+        return _direction(x, self.kind)

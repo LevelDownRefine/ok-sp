@@ -299,11 +299,13 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('历练滚动位置超出已确认区域')
         self._scroll_once(point, guard, training=True)
 
-    def hotel_scroll(self, guard):
-        """城中大事左栏，每次动作前由旅馆任务重新核对目录。"""
-        self._scroll_once((190,740), guard)
+    def hotel_scroll(self, guard, ticks, still_list):
+        """城中大事左栏。每格检查标题和光标，整组后由任务重读目录。"""
+        if type(ticks) is not int or not 1 <= ticks <= 3 or not callable(still_list):
+            raise RuntimeError('旅馆滚动范围或目录复核无效')
+        return self._scroll_once((190,740), guard, ticks=ticks, still_list=still_list)
 
-    def _scroll_once(self, point, guard, *, training=False):
+    def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
 
         def check():
@@ -320,11 +322,15 @@ class LiveInput(PynputInteraction):
         self.move(*point)
         self.point = point
         try:
-            time.sleep(.09)
-            check()
-            if training:
-                self._training_scrolled = True
-            self.scroll(*point, -1)
+            for i in range(ticks):
+                time.sleep(.045 if i else .09)
+                if still_list and not still_list():
+                    return i
+                check()
+                if training:
+                    self._training_scrolled = True
+                self.scroll(*point, -1)
+            return ticks
         finally:
             self.point = None
 
@@ -333,6 +339,8 @@ class LiveInput(PynputInteraction):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
         elif keys == ('f',):
             allowed = seconds == .06 and release_when is None
+        elif keys == ('w',) and release_when is not None:
+            allowed = callable(release_when) and 0 < seconds <= 2.1
         else:
             allowed = keys in (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift')) and 0 < seconds <= .12
         if not allowed:
