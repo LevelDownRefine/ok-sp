@@ -51,3 +51,15 @@ class CoffeeNavTests(unittest.TestCase):
         self.frame[552:568, 1058:1076] = 235
         self.assertEqual(self.step(prompt), ('ready', None))
         self.assertIsNone(self.step(prompt | {'coffee_enter_hint': (1080, 583)}))
+
+    def test_counter_tracks_vertical_camera_shift_but_never_a_different_column(self):
+        for suffix, x, y in [('',841,310), ('_near',822,288), ('',839,420)]:
+            label = 'coffee_nav_counter'+suffix
+            markers = {'hud_h': (335,55), 'coffee_nav_cup'+suffix: (x,y), label: (x-1,y+58)}
+            self.assertEqual(self.step(markers), ('approach', 'w'))
+            self.assertIsNone(self.step(markers | {label:(x-9,y+58)}))
+            self.assertIsNone(self.step(markers | {label:(x-1,y+70)}))
+            self.assertIsNone(self.step(markers | {'coffee_enter_key':(945,565)}))
+            self.frame[552:568,1058:1076]=235
+            self.assertEqual(self.step(markers | {'coffee_enter_key':(945,565),
+                                                  'coffee_enter_hint':(1080,566)}), ('ready', None))
