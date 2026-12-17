@@ -44,13 +44,14 @@ def prepare(task, native, lease, journal, sample, guard):
             task.sleep(.1)
         raise RuntimeError('未确认历练入口或下一页，已停止')
 
-    view = wait({'world','menu','roam','list','travel','gate_walk','open_prompt','enter','battle'})
+    view = wait({'world','menu','roam','prep','list','travel','gate_walk','open_prompt','enter','battle'})
     from src.daily_flow import battle_mode
-    if view.page in ('world', 'menu') and battle_mode.available():
+    if (view.page in ('world', 'menu') and not getattr(task, '_daily_simple_confirmed', False)
+            and battle_mode.available()):
         check()
         battle_mode.ensure_simple(task, native, lease, journal)
         view = wait({'world','menu'})
-    for page, destinations in [('world',{'menu'}),('menu',{'roam','list'}),('roam',{'list'})]:
+    for page, destinations in [('world',{'menu'}),('menu',{'roam','prep','list'}),('roam',{'prep','list'})]:
         if view.page != page:
             continue
         check()

@@ -1,0 +1,78 @@
+"""用当前日常的窗口租约、超时和待核记录执行所选的一场历练。"""
+from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
+from src.daily_flow.estate_runner import FrameGate
+from src.daily_flow.modules import training_nav, training_run
+from src.daily_flow.modules.pc_ui import read_pc
+from src.daily_flow.modules.reward_ui import HOME
+
+
+def _back_in_world(task, native, lease, gateway):
+    # 退出历练后可能留在沙漏旁。只读新帧，绝不补按 Esc 或 F。
+    gate = FrameGate()
+    stable = 0
+    for _ in range(12):
+        lease.assert_valid()
+        check_task_runtime(task)
+        gateway.journal.assert_clear()
+        native.check()
+        frame = gate.accept(task.next_frame(), task.executor)
+        if (gateway.expired() or frame.shape[:2] != (1080, 1920)
+                or native.size != (1920, 1080)
+                or task.executor.method.hwnd_window is not native.hwnd_window
+                or native.hwnd_window.hwnd != native.target):
+            return False
+        view = read_pc(frame, task, task.executor.feature_set, 'roam')
+        stable = stable+1 if view.page == HOME else 0
+        if stable >= 2:
+            native.check()
+            return True
+        task.sleep(.12)
+    return False
+
+
+class DailyTraining:
+    module_id, config_key, order = 'training', training_run.TARGET, 35
+    evidence_level = EvidenceLevel.PC_TEST
+    supports_menu = True  # 接受前一模块的主菜单，完成后仍需确认大世界。
+
+    def __init__(self, target):
+        self.target = target
+        self.title = '历练 · '+str(target)
+        self.receipt = training_run.TrainingReceipt()
+
+    def run(self, task, lease, gateway, *, keep_menu=False):
+        def result(status, note, home=False):
+            return ModuleResult(self.module_id, status, self.title, self.evidence_level,
+                                actions=int(self.receipt.submitted), verified_actions=int(self.receipt.verified),
+                                returned_home=home, note=note)
+
+        lease.assert_valid()
+        gateway.journal.assert_clear()
+        if (self.target not in training_run.TARGETS or task.config.get(self.config_key) != self.target
+                or not training_run.authorized(task) or not getattr(task, '_daily_simple_confirmed', False)):
+            return result(ModuleStatus.NOT_AUTHORIZED, '历练目标、精力授权或简化模式未确认')
+        if self.receipt.submitted or gateway.expired():
+            return result(ModuleStatus.FAILED, '本轮已提交或已超时，停止历练')
+        native = task.executor.interaction.estate_input()
+        task._training_gateway = gateway
+        try:
+            message = training_run.run_training(task, native, lease, gateway.journal,
+                                                prepare=training_nav.prepare, target=self.target,
+                                                receipt=self.receipt, direct_only=True)
+            if gateway.journal.has_pending() or (self.receipt.submitted and not self.receipt.verified):
+                return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，未重试')
+            if not (self.receipt.verified and self.receipt.exited):
+                return result(ModuleStatus.UNCONFIRMED, message)
+            if not _back_in_world(task, native, lease, gateway):
+                return result(ModuleStatus.NOT_RETURNED, '已核对双倍结算，未确认回到大世界')
+            return result(ModuleStatus.COMPLETED, message, True)
+        except RuntimeError as error:
+            if gateway.journal.has_pending():
+                return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，已保留待核记录')
+            return result(ModuleStatus.FAILED, str(error))
+        finally:
+            task._training_gateway = None
+            monitors = native.hwnd_window.visible_monitors
+            if native in monitors:
+                monitors.remove(native)
