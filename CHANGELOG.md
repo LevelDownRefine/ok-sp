@@ -2,9 +2,13 @@
 
 ## v0.0.29
 
+- 红藤秘弈支持连续购买、库存已满跳过、九张手牌以及灰纹牌。启用「使用秘密线索升级牌型」后会连续花费本局线索，优先升级牌型，再买知情者和火漆印章，不刷新商店。
+- 修复挥手动画、不同回合总数和教学弹窗造成的停顿。通关后选择结算并通过统计页，多份奖励需要手动处理。灰纹牌保留原位，至少五张可见牌时继续决策。
+- 支持 1280×720、1600×900、1920×1080、2560×1440、3840×2160 无黑边客户区。修复部分 Windows 10 设备的 WGC 截图方式被错误移除的问题。新增分辨率、灰纹牌及 Windows 10 兼容性已做离线验证，仍需实机反馈。
 - 修复 GitHub 下载包默认普通权限启动的问题。图形启动器、HTTP 安装版和便携版均通过 Windows 标准 UAC 请求管理员权限，双击并确认后启动助手。取消授权则不启动，无需右键选择管理员运行。
 - 保留 v0.0.28 内置的 398 张授权识别模板、七项任务和截图账号名及 UID 遮挡。领取次数和精力授权不会因权限修改而自动开启。
 - 已启动的旧版进程需先退出，再使用新版启动器。Windows 管理员权限不等同于游戏运营方授权。
+- Windows x64 下载可选 [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-setup-0.0.29.exe)、[HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-setup-0.0.29-http-update.exe) 或 [便携 ZIP](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-full-v0.0.29.zip)。便携版完整解压后双击 ok-sp.exe。
 
 ## v0.0.28
 

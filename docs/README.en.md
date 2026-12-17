@@ -10,7 +10,7 @@ For the PyAppify version manager, choose the standard `-setup-0.0.29.exe` instal
 
 ## Running a daily session
 
-1. Use the Simplified Chinese PC client at 1920 × 1080. Leave one game window open in the world or on the Esc menu. The assistant opens the menu only when needed.
+1. Use the Simplified Chinese PC client at 1920 × 1080. Additional 16:9 client sizes tested offline are 1280 × 720, 1600 × 900, 2560 × 1440 and 3840 × 2160. Leave one game window open in the world or on the Esc menu.
 2. Download the Windows x64 `-full-` ZIP from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest), extract it and run the top-level `ok-sp.exe`. All seven tasks are available on a normal launch. A module that needs a missing template cannot claim rewards.
 3. In the manual task list, select **一键日常**, enable only the tasks you intend to run, then click **运行任务** once. Keep the game in the foreground.
 4. Check the result and the local report in `reports/daily/`. If a claim is unresolved, verify it manually before running again. Keep pending records intact.
