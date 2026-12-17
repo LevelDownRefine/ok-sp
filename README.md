@@ -14,7 +14,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.28 正式版" src="https://img.shields.io/badge/stable-v0.0.28-238636">
+  <img alt="v0.0.29 正式版" src="https://img.shields.io/badge/stable-v0.0.29-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -37,15 +37,15 @@
 
 | 版本 | 启动与更新 |
 | --- | --- |
-| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-setup-0.0.28.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
-| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-setup-0.0.28-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
-| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-full-v0.0.28.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
+| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-setup-0.0.29.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
+| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-setup-0.0.29-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
+| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-full-v0.0.29.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
 
 原有 HTTP 安装版和便携版可以继续使用原更新方式。切换到图形启动器时请另选空目录，关闭旧版后再使用新版。不要覆盖个人配置、私有模板和待核验记录。若旧版有领取待核记录，先完成人工核账。当前仅提供 Windows 一套配置，未启用 Mirror酱或 CNB。
 
 在任务页可以单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
 
-**v0.0.28 正式版**　修复全新安装缺少小游戏和战斗任务的问题。请先打开游戏并进入大世界或主菜单，再打开助手的「任务 → 手动」。正常模式共 7 项，三个小游戏各有独立入口。
+**v0.0.29 正式版**　修复全新安装缺少小游戏和战斗任务的问题。请先打开游戏并进入大世界或主菜单，再打开助手的「任务 → 手动」。正常模式共 7 项，三个小游戏各有独立入口。
 
 一键日常可选一场直达历练。三个小游戏从大世界、主菜单或现场单独启动。设置「领取次数」后，每次扣减和奖励都核验成功才计数。默认 0 不领奖。红藤每次消耗 5 点空闲行程，失败结算也可能领取。咖啡每次 20 点，白日大道两圈每次 25 点。连续重赛仍需实机验证。
 
@@ -57,7 +57,7 @@
 
 1. 使用简中 PC 客户端，客户区 1920×1080、无黑边。只打开一个游戏窗口，关闭弹窗。可从大世界或已打开的主菜单启动一键日常。
    右上角快捷栏收起或展开都可以。配有本地设置模板时，助手会先检查游戏的操作模式。确认是经典模式时改为简化模式并复核，其他设置保持原样。连续执行签到、邮件、漫游和行令时，退到主菜单即可进入下一项，最后一项完成后返回大世界。
-2. 打开 `ok-sp.exe`。若游戏以管理员身份运行，确认信任本包后以管理员身份启动助手。启动和连接不会自动领奖。
+2. 双击 `ok-sp.exe`，确认 Windows UAC 后以管理员身份启动。无需右键设置。启动和连接不会自动领奖。
 3. 在「任务 → 手动」选择第一项「一键日常」。默认按城市地产、活动签到、邮件、城中漫游及足迹的顺序运行。「侦探行令」默认关闭，勾选后最后执行。需要单测时只保留目标模块。点一次「运行任务」，不要切换窗口或操作键鼠。
 4. 看结果窗或 `reports/daily/`。领取结果不明时保留 `configs/daily-pending.json` 或 `configs/estate-pending.txt` 并停止。先人工核账，确认结果后再退出助手并归档对应记录。不要换目录重复尝试。
 
@@ -76,7 +76,7 @@
 **自动输入可能导致收益被回收或账号被封禁。** [国际服公平运营声明](https://silverpalace.elementagames.com/en-us/newsDetail?id=161)禁止第三方自动化和模拟输入。仅在运营方明确允许对应操作且符合 [ok-script 许可](https://github.com/ok-oldking/ok-script/blob/master/LICENSE.txt) 时使用。管理员权限不代表游戏授权。不能确认时只做获准的只读检查。
 
 1. 完整解压，打开获授权的客户端，停在简中主界面或主菜单。优先使用 1920×1080、16:9 无黑边窗口。不要多开客户端或助手。
-2. 启动 `ok-sp.exe`。如果 Windows 提示目标权限较高，请先退出助手。仅在信任本包且确有必要时，右键以管理员身份运行并自行确认 UAC。程序不会自动提权。
+2. 双击 `ok-sp.exe` 并确认 Windows UAC。新版启动器默认请求管理员权限。若仍提示权限不一致，请完全退出旧版助手后重新启动。
 3. 程序按实际客户端文件名、窗口类和标题自动绑定。找不到唯一匹配时请打开或还原游戏、关闭多余客户端并点「重试连接」。启动或连接不会触发领取。
 4. 在「任务 → 手动」选中「自动地产收益领取」，点击「运行任务」。该任务固定使用前台模拟键鼠，无需选择输入方式。运行时请勿操作键鼠或遮挡窗口，失焦即停。每次运行只处理一轮，完成后不等待下次刷新。可查看执行结果及 `logs/ok-script.log`。
 5. 若提示结果不明，停止使用自动任务，先人工核对余额与冷却。`configs/estate-pending.txt` 记录本目录未核验的提交。请勿换目录、重装或清除记录来重试。只有人工确认结果后才可在退出助手时归档该文件。

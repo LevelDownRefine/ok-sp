@@ -1,6 +1,6 @@
 name: "ok-sp"
 icon: "assets/ok-sp.ico"
-uac: false
+uac: true
 update:
   sources:
     - type: github
