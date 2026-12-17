@@ -1,4 +1,4 @@
-"""活动单局执行。独立启动，不接管一键日常，不领取消耗行程的结算奖励。"""
+"""独立活动任务。仅在用户明确开启并设置行程上限后才允许咖啡结算。"""
 from contextlib import ExitStack
 from time import monotonic, sleep
 
@@ -8,7 +8,8 @@ from src.daily_flow.modules.reward_ui import Feature, unique_hit
 
 # 仅允许录像中见过的交互区。红藤桌边服务只允许下一回合。
 AREAS = {
-    'coffee': {'list': [(1523,881,1810,980)], 'beans': [(1490,260,1815,524), (1590,953,1742,1023)],
+    'coffee': {'stage': [(105,90,265,155)], 'list': [(1523,881,1810,980)],
+               'beans': [(1490,260,1815,524), (1590,953,1742,1023)],
                'extras': [(1490,260,1815,750), (1590,953,1742,1023)]},
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
              'hand': [(576,672,621,711),(1099,672,1143,711)],
@@ -87,6 +88,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
     budget = task.config.get('本轮空闲行程上限', 0) if mode == 'coffee' else 0
     rounds = task.config.get('本轮最多局数', 1) if mode == 'coffee' else None
     reward_checked = False
+    entered_coffee = False
     result_before = None
     spent = completed = 0
     features = task.executor.feature_set
@@ -254,7 +256,14 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                 task.info_set('剩余重复次数', repeats)
             task.sleep(.30 if mode=='vine' else .14)
         elif 'keys' in state:
-            if (mode,page) not in {('coffee','brew'), ('coffee','foam'), ('riding','race')}:
+            if (mode, page) == ('coffee', 'enter'):
+                if entered_coffee or state['keys'] != ('f',) or state['seconds'] != .06:
+                    return '咖啡机入口未变化，已停止'
+                entered_coffee = True
+            elif (mode, page) in {('coffee', 'brew'), ('coffee', 'foam')}:
+                if state['keys'] != ('space',):
+                    return '咖啡按键与制作阶段不匹配'
+            elif (mode, page) != ('riding', 'race') or state['keys'][:1] != ('w',):
                 return '按键与活动不匹配'
             journal.assert_clear()
             if page == 'brew' and state.get('target_y'):

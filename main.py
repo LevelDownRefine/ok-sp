@@ -59,6 +59,8 @@ def main():
                         config['onetime_tasks'].append(['src.tasks.ActivityTask', name])
                 if not activities and any(Path('assets/templates').glob('sp_auto_combat_clock_*.png')):
                     config['onetime_tasks'].append(['src.tasks.CombatTask', 'CombatTask'])
+                    if any(Path('assets/templates').glob('sp_auto_training_level_*.png')):
+                        config['onetime_tasks'].append(['src.tasks.TrainingTask', 'TrainingTask'])
     if config:
         create_app(config).start()
 
