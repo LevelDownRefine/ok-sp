@@ -52,6 +52,7 @@ class EstateModule:
     @staticmethod
     def _initial_page(task, next_image, lease) -> str | RunningDispatch | None:
         previous = None
+        city_entry = None
         for _ in range(2):
             lease.assert_valid()
             view, boxes, _ = next_image(check_dispatch=True)
@@ -68,10 +69,15 @@ class EstateModule:
                 continue
             if isinstance(previous, RunningDispatch):
                 return None
-            if view.page not in (HOME, MENU, ESTATE) or (previous and previous.page != view.page):
+            if view.page not in (HOME, MENU, CITY, ESTATE) or (previous and previous.page != view.page):
                 return None
             if view.page == MENU and button(CITY, boxes) is None:
                 return None
+            if view.page == CITY:
+                point = button('地产', boxes)
+                if point is None or (city_entry is not None and point != city_entry):
+                    return None
+                city_entry = point
             # Full estate panel with two verified wallet fields, not a bare title
             # or transition. EstateRun still obtains its own stable claim baseline.
             if view.page == ESTATE and (view.stage is None or None in view.balance
@@ -142,7 +148,7 @@ class EstateModule:
                     status=ModuleStatus.FAILED,
                     evidence_level=self.evidence_level,
                     returned_home=False,
-                    note='未确认稳定主界面、城中动向入口或地产面板，未发送输入。',
+                    note='未确认稳定主界面、主菜单、城中动向的地产入口或地产面板，未发送输入。',
                 )
             flow.expected = start
             cycle = run_estate_cycle(

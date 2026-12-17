@@ -340,19 +340,36 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.assertEqual(item.value, 'skipped_no_work')
         self.assertIn('未召回、未重派', str(item))
 
-    def test_city_start_does_not_send_input(self):
+    def test_city_start_reuses_estate_entry_and_returns_home(self):
         task, emit = load_task()
-        driver = FakeDriver()
+        window = FakeLiveWindow()
+        window.view = View(CITY)
+        driver = WindowDriver(window)
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
-        with patch('src.daily_flow.modules.estate.EstateRun', FakeEstateRun), \
-                patch('src.daily_flow.modules.estate._read_estate',
-                      return_value=(View(CITY), income_boxes(), [])):
+        with patch('src.daily_flow.modules.estate._read_estate',
+                   side_effect=lambda *_: window.next_image()):
             task.run()
-        self.assertEqual(driver.sent, [])
-        observation = emit.call_args.args[1]
-        self.assertEqual(observation.items[0].name, '城市地产')
-        self.assertEqual(observation.items[0].state, '未知')
+        self.assertEqual(driver.sent, ['地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.confirmations, [INCOME])
+        self.assertEqual(window.view.page, HOME)
+        self.assertEqual(emit.call_args.args[1].items[0].value, 'completed')
+
+    def test_city_start_rejects_missing_duplicate_or_unstable_entry(self):
+        boxes = income_boxes()
+        moved = SimpleNamespace(name='地产', x=560, y=570, width=60, height=20)
+        city = (View(CITY), boxes, [])
+        for second in ((View(MENU), boxes, []), (View(CITY), [], []),
+                       (View(CITY), boxes*2, []), (View(CITY), [moved], [])):
+            with self.subTest(second=second):
+                task, emit = load_task()
+                driver = FakeDriver()
+                task.executor = FakeExecutor(driver)
+                configure_estate_only(task)
+                with patch('src.daily_flow.modules.estate._read_estate', side_effect=[city, second]):
+                    task.run()
+                self.assertEqual(driver.sent, [])
+                self.assertEqual(emit.call_args.args[1].items[0].value, 'failed')
 
     def test_cancel_during_ocr_prevents_input(self):
         task, _ = load_task()
