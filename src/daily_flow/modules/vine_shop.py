@@ -1,5 +1,5 @@
-"""红藤桌边服务。每次进店最多一件，只使用 3 枚本局秘密线索升级牌型。"""
-from dataclasses import dataclass
+"""红藤桌边服务。只用已核验的本局秘密线索逐笔升级牌型，不刷新。"""
+from dataclasses import dataclass, replace
 import re
 from unicodedata import normalize
 
@@ -25,6 +25,26 @@ class Offer:
     clues: int
     slot: tuple[int, int]
     point: tuple[int, int]
+    price: int = 3
+    category: str = 'upgrade'
+    name: str = ''
+    owned: int | None = None
+    effect: str = ''
+
+
+def _extra_offers(frame, task, hit, clues, *, include_full=False):
+    from src.daily_flow.modules.vine_shop_goods import read_offers
+    return read_offers(frame, task, hit, clues, include_full=include_full)
+
+
+def _owned_count(frame, task, category):
+    from src.daily_flow.modules.vine_shop_goods import owned_count
+    return owned_count(frame, task, category)
+
+
+def _full_notice(frame, task, category):
+    from src.daily_flow.modules.vine_shop_goods import full_notice
+    return full_notice(frame, task, category)
 
 
 def _shop(hit):
@@ -41,10 +61,16 @@ def _clues(frame, task):
         return int(words[0])
 
 
-def _offer(frame, task, hit):
+def _all_offers(frame, task, hit, *, include_full=False):
     if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(hit):
-        return None
+        return ()
+    clues = _clues(frame, task)
+    if clues is None or clues <= 0:
+        return ()
+    offers = []
     for key, name, kind, base, multiplier in UPGRADES:
+        if clues < COST:
+            break
         for x, y in ((0, 0), (540, 0), (0, 222), (540, 222)):
             if not hit('vine_shop_'+key, 582+x, 270+y, 941+x, 370+y):
                 continue
@@ -52,17 +78,25 @@ def _offer(frame, task, hit):
             buy = hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
             if not (price and buy and abs(buy[0]-894-x) <= 5 and abs(buy[1]-475-y) <= 5
                     and abs(price[1]-buy[1]) <= 3 and 66 <= buy[0]-price[0] <= 76):
-                return None
+                continue
             if _read(frame, task, 821+x, 460+y, 937+x, 496+y) != ('3', '购买'):
-                return None
+                continue
             label = _read(frame, task, 589+x, 285+y, 945+x, 376+y)
             if label != (name, f'提升{kind}等级,+{base}传闻+{multiplier}可信度'):
-                return None
-            clues = _clues(frame, task)
-            if clues is not None and clues >= COST:
-                return Offer(kind, (base, multiplier), clues, (x, y), buy)
-            return None
-    return None
+                continue
+            offers.append(Offer(kind, (base, multiplier), clues, (x, y), buy))
+    for offer in _extra_offers(frame, task, hit, clues, include_full=include_full):
+        if (isinstance(offer, Offer) and type(offer.price) is int
+                and 1 <= offer.price <= min(9, clues) and offer.clues == clues
+                and offer.category in ('upgrade', 'white', 'red')
+                and all(offer.slot != old.slot for old in offers)):
+            offers.append(offer)
+    return tuple(offers)
+
+
+def _offer(frame, task, hit, blocked=()):
+    return next((offer for offer in _all_offers(frame, task, hit)
+                 if (offer.kind, offer.slot) not in blocked), None)
 
 
 def _banner(frame, task, offer):
@@ -102,8 +136,9 @@ def _refusal(frame, task, baseline=()):
     return next(iter(sorted(_refusal_texts(frame, task).difference(baseline))), '')
 
 
-def handle_shop(task, native, lease, journal, read, guard):
-    """返回已核验的本局牌型分值。调用方重新识别下一回合按钮，不在同一店二次调用。"""
+def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
+             full_baseline=False):
+    """每笔独立记账，返回是否升级及已核验分值；明确拒购返回 False。"""
     def check():
         lease.assert_valid()
         guard()
@@ -114,22 +149,16 @@ def handle_shop(task, native, lease, journal, read, guard):
         check()
         return frame, hit
 
-    if task.config.get(OPTION) is not True:
-        return {}
-    journal.assert_clear()
-    frame, hit = sample()
-    offer = _offer(frame, task, hit)
-    if not offer:
-        return {}
-    refusal_baseline = _refusal_texts(frame, task)
-    frame, hit = sample()
-    if _offer(frame, task, hit) != offer or task.config.get(OPTION) is not True:
-        return {}
-    refusal_baseline.update(_refusal_texts(frame, task))
+    def refusal(frame):
+        if offer.category == 'upgrade':
+            return _refusal(frame, task, refusal_baseline)
+        return ('库存已满' if not full_baseline and
+                _full_notice(frame, task, offer.category) else '')
+
     check()
-    expected = offer.clues-COST
+    expected = offer.clues-offer.price
     plan = ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade',
-                      f'{offer.kind}升级，秘密线索 {offer.clues} → {expected}', mutating=True)
+                      f'{offer.name or offer.kind}，秘密线索 {offer.clues} → {expected}', mutating=True)
     token = journal.begin(plan)
     if not token:
         raise RuntimeError('红藤升级记录缺失，未提交')
@@ -157,7 +186,7 @@ def handle_shop(task, native, lease, journal, read, guard):
             debit_seen = debit_seen or (clues is not None and clues != offer.clues)
             notice = hit('vine_notice', 870, 355, 1050, 469, threshold=.86)
             if notice:
-                refused = refused or _refusal(frame, task, refusal_baseline)
+                refused = refused or refusal(frame)
                 if not refused:
                     raise RuntimeError('出现额外确认提示')
                 rejected_settled = False
@@ -166,7 +195,7 @@ def handle_shop(task, native, lease, journal, read, guard):
             if not _shop(hit):
                 settled = False
                 rejected_settled = False
-                value = _banner(frame, task, offer)
+                value = _banner(frame, task, offer) if offer.category == 'upgrade' else None
                 if value is None:
                     continue
                 if old is None:
@@ -175,31 +204,97 @@ def handle_shop(task, native, lease, journal, read, guard):
                 if value == (old[0]+1, old[1]+offer.delta[0], old[2]+offer.delta[1]):
                     confirmed = value[1:]
                 continue
-            current_refusal = _refusal(frame, task, refusal_baseline) if old is None else ''
+            current_refusal = refusal(frame) if old is None else ''
             refused = refused or current_refusal
             if refused and old is None and not debit_seen:
                 # 拒购提示后回到同一商品且余额未动，连续两帧核对后才结束记录。
-                rejected = not current_refusal and _offer(frame, task, hit) == offer
+                same_product = any(replace(candidate, owned=offer.owned) == offer
+                                   for candidate in _all_offers(frame, task, hit, include_full=True))
+                rejected = not current_refusal and same_product
                 if rejected and rejected_settled:
                     check()
                     journal.confirm(token, f'购买被拒绝：{refused}；秘密线索仍为 {offer.clues}，商品未变')
                     info = getattr(task, 'info_set', None)
                     if callable(info):
-                        info('本局升级', '已达上限或不可购买，跳过本店升级')
-                    return {}
+                        info('本局升级', f'{offer.kind} 已达上限或不可购买，继续其他商品')
+                    return False, {}
                 rejected_settled = rejected
                 continue
             x, y = offer.slot
             empty = hit('vine_shop_empty', 592+x, 300+y, 808+x, 491+y)
-            if not confirmed or not empty or clues != expected:
+            same_offer = replace(offer, clues=expected)
+            available = empty or same_offer in _all_offers(frame, task, hit)
+            if offer.category in ('white', 'red'):
+                owned = _owned_count(frame, task, offer.category)
+                confirmed = (owned if type(offer.owned) is int and type(owned) is int
+                             and owned == offer.owned + 1 else None)
+                available = empty
+            if not confirmed or not available or clues != expected:
                 settled = False
                 continue
             if settled:
                 check()
-                journal.confirm(token, f'{plan.expected_effect}，牌型分值 {confirmed}')
-                return {offer.kind: confirmed}
+                journal.confirm(token, f'{plan.expected_effect}，核验结果 {confirmed}')
+                if offer.effect == 'hand_limit':
+                    task.vine_hand_count = 9
+                return True, {offer.kind: confirmed} if offer.category == 'upgrade' else {}
             settled = True
         raise RuntimeError('缺少牌型升级、空槽或秘密线索差额回执')
     except Exception as error:
         journal.mark_uncertain(token, '红藤升级待核验：'+type(error).__name__)
         raise RuntimeError('红藤升级结果不明，已停止并保留记录，不重试') from error
+
+
+def handle_shop(task, native, lease, journal, read, guard):
+    """用本次入店线索连续升级，逐笔确认后累积分值，满级商品本店不再提交。"""
+    updated = {}
+    blocked = set()
+    limit = None
+    expected_balance = None
+
+    def sample():
+        lease.assert_valid()
+        guard()
+        frame, hit = read()
+        lease.assert_valid()
+        guard()
+        return frame, hit
+
+    attempts = 0
+    while task.config.get(OPTION) is True:
+        journal.assert_clear()
+        frame, hit = sample()
+        offer = _offer(frame, task, hit, blocked)
+        if not offer or (limit is not None and attempts >= limit):
+            return updated
+        if expected_balance is not None and offer.clues != expected_balance:
+            # 上笔已确认，新的余额不明时不再购买，由活动层继续下一回合。
+            return updated
+        if limit is None:
+            limit = offer.clues + 4
+        refusal_baseline = _refusal_texts(frame, task)
+        full_baseline = (offer.category != 'upgrade'
+                         and _full_notice(frame, task, offer.category))
+        if full_baseline:
+            blocked.add((offer.kind, offer.slot))
+            continue
+        frame, hit = sample()
+        if (_offer(frame, task, hit, blocked) != offer
+                or task.config.get(OPTION) is not True):
+            return updated
+        refusal_baseline.update(_refusal_texts(frame, task))
+        if offer.category != 'upgrade':
+            full_baseline = full_baseline or _full_notice(frame, task, offer.category)
+            if full_baseline:
+                blocked.add((offer.kind, offer.slot))
+                continue
+        bought, values = _buy_one(task, native, lease, journal, read, guard,
+                                  offer, refusal_baseline, full_baseline)
+        attempts += 1
+        if bought:
+            updated.update(values)
+            expected_balance = offer.clues - offer.price
+        else:
+            blocked.add((offer.kind, offer.slot))
+            expected_balance = offer.clues
+    return updated
