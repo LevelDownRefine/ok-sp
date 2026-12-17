@@ -9,7 +9,7 @@ from src.tasks.CombatTask import CombatTask
 class TrainingTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.name = '自动历练（日常筹备·三阶）'
+        self.name = '自动历练（自选副本·三阶）'
         self.description = '从大世界、主菜单或历练页开始。只打所选目标一场，双倍领奖一次需 60 精力。战斗中接手不领奖。'
         self.default_config.pop(combat.SINGLE, None)
         self.default_config[combat.ATTACK] = True

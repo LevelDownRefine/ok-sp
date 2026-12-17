@@ -98,6 +98,21 @@ class DailyTrainingTests(TestCase):
                 self.assertFalse(result.returned_home)
                 self.assertEqual(result.status, ModuleStatus.NOT_RETURNED if confirmed else ModuleStatus.UNCERTAIN)
 
+    def test_only_single_direct_button_accepts_selected_map(self):
+        import numpy as np
+        frame = np.full((1080,1920,3), 228, np.uint8)
+        names = {'training_travel', 'training_travel_cost', 'training_direct_left',
+                 'training_direct_right', 'training_flame_map'}
+        hit = lambda name,*a,**kw: (1624,986) if name in names else None
+        for target in tr.TARGETS:
+            scene = tr.recognize(frame, self.task, hit, target=target)
+            self.assertEqual(scene.page, 'travel' if target == '燃烧实验·三阶' else 'unknown')
+        names.remove('training_direct_left')
+        self.assertIsNone(tr.training_targets.direct(frame, hit))
+        names.update({'training_direct_left','training_track','training_nearby'})
+        with self.assertRaisesRegex(RuntimeError, '没有副本直达按钮'):
+            tr.recognize(frame, self.task, hit, target='燃烧实验·三阶')
+
     def test_wrong_target_never_falls_back_to_exercise_or_nearby_pin(self):
         def hit(name,*args,**kwargs):
             return (30,30) if name in {'training_notice','training_indirect'} else None

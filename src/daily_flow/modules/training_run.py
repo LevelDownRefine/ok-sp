@@ -1,4 +1,4 @@
-"""国服日常筹备三阶。每次仅处理所选关卡一场和一次双倍结算。"""
+"""国服历练。每次仅处理所选关卡一场和一次双倍结算。"""
 from dataclasses import dataclass
 from time import monotonic
 
@@ -126,7 +126,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         elif mark('target',510,276,805,382) and mark('exercise',548,590,780,694):
             point = mark('route',1455,587,1610,722,.83)
         else:
-            return unknown
+            point = mark('prep_entry', 260,378,460,487)
+            return Scene('prep',point,_balance(task,frame,1571)) if point else unknown
         return Scene('list', point, _balance(task,frame,1571)) if point else unknown
     if mark('map',1362,14,1646,114) and mark('travel_cost',1482,851,1779,962,.86):
         point = training_targets.direct(frame, hit)
@@ -198,11 +199,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     baseline = view.energy
     if view.page == 'prep':
         if baseline is None or baseline < COST or not authorized(task):
-            return '精力或授权不足，未切换到日常筹备'
+            return '精力或授权不足，未切换历练分类'
         send(view, True)
         view = wait({'list'})
         if view.energy != baseline:
-            return '切换日常筹备时精力读数变化，未前往'
+            return '切换历练分类时精力读数变化，未前往'
     if view.page == 'list':
         if baseline is None or baseline < COST or not authorized(task):
             return '精力或授权不足，未从历练列表出发'
