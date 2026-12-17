@@ -24,7 +24,7 @@ class TrainingRunTest(unittest.TestCase):
         self.journal = ActionJournal(root/'pending.json',root/'legacy.txt')
         self.task = SimpleNamespace(config={tr.ALLOW: True, tr.BUDGET: 60}, info_set=Mock(), sleep=Mock())
         self.moves = []
-        self.first = tr.Scene('enter', (1675,987),240)
+        self.first = tr.Scene('enter', (1675,987),240,4)
         self.ready = tr.Scene('double',(1132,762),240)
 
     def play(self, start, outcome=None):
@@ -38,6 +38,7 @@ class TrainingRunTest(unittest.TestCase):
                 if outcome == 'interrupt':
                     raise RuntimeError('interrupted')
             state[0] = {'training_list': tr.Scene('travel',(1624,986)),
+                        'training_difficulty': self.first,
                         'training_travel': tr.Scene('gate_walk'),
                         'training_enter': tr.Scene('battle'),
                         'training_single': self.ready,
@@ -75,6 +76,13 @@ class TrainingRunTest(unittest.TestCase):
         self.assertEqual(self.moves, ['training_list','training_travel','w','f','training_enter',
                                      'combat','w','f','training_single','training_confirm','training_result'])
         self.assertFalse(self.journal.has_pending())
+
+    def test_select_highest_and_recheck_before_entry(self):
+        self.play(tr.Scene('difficulty',(210,388),240,4))
+        self.assertEqual(self.moves[:2],['training_difficulty','training_enter'])
+        self.moves.clear()
+        self.play(tr.Scene('difficulty',(210,550),240,6))
+        self.assertEqual(self.moves,['training_difficulty'])
 
     def test_budget_and_entry_balance_required(self):
         for allow, budget in ((False,60),(True,0),(True,59),('true',60)):
