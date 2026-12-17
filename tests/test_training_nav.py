@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.daily_flow.modules.training_nav import prepare
 from src.daily_flow.modules.training_run import ALLOW, RATE, SINGLE, Scene
@@ -19,8 +19,9 @@ class TrainingNavTest(unittest.TestCase):
             current = next(scenes)
         driver = SimpleNamespace(send_reward_esc=lambda check:send('esc',None,check),
                                  send_reward_point=send)
-        prepare(task,driver,SimpleNamespace(assert_valid=Mock()),SimpleNamespace(assert_clear=Mock()),
-                lambda:current,lambda:None)
+        with patch('src.daily_flow.battle_mode.ensure_simple'):
+            prepare(task,driver,SimpleNamespace(assert_valid=Mock()),SimpleNamespace(assert_clear=Mock()),
+                    lambda:current,lambda:None)
 
     def test_stable_world_or_menu_to_training(self):
         menu = Scene('menu', (559,481))

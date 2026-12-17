@@ -1,4 +1,4 @@
-"""仅本地模板包显式指定 PC 测试范围。"""
+"""正式包内置国服 PC 布局。已有本地配置始终优先。"""
 import json
 from pathlib import Path
 
@@ -7,6 +7,7 @@ from src.daily_flow.modules.reward_ui import (
 )
 
 DEFAULT_PROFILE_PATH = Path('configs/daily-test-profile.json')
+BUNDLED_MANIFEST = Path(__file__).resolve().parents[2] / 'assets/templates.sha256'
 SIGNIN_ANCHORS = (
     ('home', Feature('sp_auto_home_anchor', (0, 0, .15, .12))),
     ('menu', Feature('sp_auto_menu_anchor', (.10, .24, .30, .32))),
@@ -45,11 +46,14 @@ def _mail_profile(config):
 def load_local_profiles(path=None):
     target = Path(path or DEFAULT_PROFILE_PATH)
     if not target.exists():
-        return {}
-    try:
-        data = json.loads(target.read_text(encoding='utf8'))
-    except (OSError, ValueError) as error:
-        raise ValueError('本地测试配置无法读取') from error
+        if path is not None or not BUNDLED_MANIFEST.is_file():
+            return {}
+        data = {'layout': PC}
+    else:
+        try:
+            data = json.loads(target.read_text(encoding='utf8'))
+        except (OSError, ValueError) as error:
+            raise ValueError('本地测试配置无法读取') from error
     if data == {'layout': PC}:
         return {key: Profile(execution_scope=PC, close_point=(960, 998))
                 for key in ('signin', 'mail', 'roam', 'detective')}

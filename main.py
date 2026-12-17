@@ -36,6 +36,23 @@ def create_app(config):
     return app
 
 
+def register_tasks(config, *, combat=False, activities=False):
+    tasks = config['onetime_tasks']
+    if not any(item[1] == 'GameEstateTask' for item in tasks):
+        return
+    if combat:
+        config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
+        return
+    if activities:
+        tasks.clear()
+    # 入口不依赖目录扫描。各任务运行时仍由 OK 校验必需的模板。
+    for name in ('CoffeeTask', 'VineTask', 'RidingTask'):
+        tasks.append(['src.tasks.ActivityTask', name])
+    if not activities:
+        tasks.append(['src.tasks.CombatTask', 'CombatTask'])
+        tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
+
+
 def main():
     os.chdir(Path(__file__).resolve().parent)
     import pyappify
@@ -55,19 +72,8 @@ def main():
         if activities:
             sys.argv.remove('--activities')
         config = choose()
-        if config and any(item[1] == 'GameEstateTask' for item in config['onetime_tasks']):
-            if combat:
-                config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
-            else:
-                if activities:
-                    config['onetime_tasks'] = []
-                for prefix, name in [('coffee', 'CoffeeTask'), ('vine', 'VineTask'), ('ride', 'RidingTask')]:
-                    if activities or any(Path('assets/templates').glob(f'sp_auto_{prefix}_*.png')):
-                        config['onetime_tasks'].append(['src.tasks.ActivityTask', name])
-                if not activities and any(Path('assets/templates').glob('sp_auto_combat_clock_*.png')):
-                    config['onetime_tasks'].append(['src.tasks.CombatTask', 'CombatTask'])
-                    if any(Path('assets/templates').glob('sp_auto_training_level_*.png')):
-                        config['onetime_tasks'].append(['src.tasks.TrainingTask', 'TrainingTask'])
+        if config:
+            register_tasks(config, combat=combat, activities=activities)
     if config:
         create_app(config).start()
 
