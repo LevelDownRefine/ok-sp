@@ -1,0 +1,64 @@
+"""发布包须能在全新目录加载授权模板，保存截图不污染输入。"""
+import hashlib
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from src.config import build_config
+from src.daily_flow.local_profile import load_local_profiles, PC
+from tools.verify_release import TEMPLATE_MANIFEST
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class DistributionTests(TestCase):
+    def test_fresh_start_registers_all_tasks_even_if_templates_are_missing(self):
+        from main import register_tasks
+        activities = ['CoffeeTask', 'VineTask', 'RidingTask']
+        for flags, names in [
+                ({}, ['DailyUnifiedTask', 'GameEstateTask', *activities, 'CombatTask', 'TrainingTask']),
+                ({'activities':True}, activities), ({'combat':True}, ['CombatTask'])]:
+            config = build_config('test.exe')
+            with patch.object(Path, 'glob', return_value=iter(())):
+                register_tasks(config, **flags)
+            self.assertEqual([name for _, name in config['onetime_tasks']], names)
+        tools = build_config('test.exe', diagnostics=True)
+        expected = list(tools['onetime_tasks'])
+        register_tasks(tools)
+        self.assertEqual(tools['onetime_tasks'], expected)
+
+    def test_approved_templates_present(self):
+        folder = ROOT/'assets/templates'
+        manifest = (ROOT/'assets/templates.sha256').read_bytes()
+        self.assertEqual(hashlib.sha256(manifest).hexdigest(), TEMPLATE_MANIFEST)
+        keys = set()
+        for row in manifest.decode('ascii').splitlines():
+            digest, filename = row.split('  ')
+            self.assertEqual(hashlib.sha256((folder/filename).read_bytes()).hexdigest(), digest)
+            keys.add(filename.split('_1920x1080_')[0])
+        self.assertEqual(len(keys), 398)
+        for prefix in ('coffee','vine','ride','combat','training'):
+            self.assertTrue(any(k.startswith('sp_auto_'+prefix+'_') for k in keys))
+
+    def test_default_profile_without_personal_config(self):
+        with TemporaryDirectory() as tmp:
+            config = Path(tmp)/'missing.json'
+            with patch('src.daily_flow.local_profile.DEFAULT_PROFILE_PATH', config):
+                profiles = load_local_profiles()
+                self.assertEqual(set(profiles), {'roam','mail','signin','detective'})
+                self.assertTrue(all(p.execution_scope == PC for p in profiles.values()))
+                self.assertEqual(load_local_profiles(config),{})
+                config.write_text('{}',encoding='utf8')
+                self.assertEqual(load_local_profiles(),{})
+
+    def test_screenshot_identity_mask_does_not_change_recognition_frame(self):
+        import numpy as np
+        mask = build_config('test.exe')['screenshot_processor']
+        for w,h,c in ((1920,1080,3),(1280,720,4),(2560,1440,3)):
+            frame = np.full((h,w,c),211,np.uint8)
+            visible = mask(frame)
+            self.assertTrue(np.all(frame==211))
+            for x,y in ((110,1055),(600,220),(1780,55)):
+                self.assertTrue(np.all(visible[y*h//1080,x*w//1920,:3]==0))
+            self.assertTrue(np.all(visible[h//2,w//2]==211))
