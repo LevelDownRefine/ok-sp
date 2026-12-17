@@ -22,7 +22,7 @@ AREAS = {
 
 def point_allowed(mode, page, point):
     x,y = point
-    if mode == 'vine' and page == 'hand' and y in (780, 965):
+    if mode == 'vine' and page == 'hand' and y in (780, 938, 965):
         return x in range(581, 1352, 110)
     return any(l <= x < r and t <= y < b for l,t,r,b in AREAS[mode].get(page, ()))
 
@@ -94,6 +94,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     marked_last = task.config['当前关为末关'] is True
     advance = task.config['通关后进入下一关'] is True
     count = task.config.get('领取次数', 0)
+    advanced = getattr(task, 'vine_retry', {})
+    retry_limit = advanced.get('红藤重试次数', 3)
+    retry_delay = advanced.get('红藤重试间隔（秒）', 2)
+    if type(retry_limit) is not int or not 1 <= retry_limit <= 5:
+        retry_limit = 3
+    if type(retry_delay) is not int or not 1 <= retry_delay <= 5:
+        retry_delay = 2
+    retried = 0
     if type(count) is not int or not 0 <= count <= 10:
         return '领取次数须为 0 到 10 的整数'
     if count:
@@ -250,16 +258,29 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         if point:
             # 按钮在悬停时可能偏移几像素。同一操作须等内容更新，不能靠坐标变化重发。
             identity = signature[:2] + signature[3:]
-            if signature != previous or identity == last_click:
-                if identity == last_click and now-changed > 7:
-                    return '点击后界面未变化，已停止'
+            same = identity == last_click
+            # 仅在原页原目标仍清晰可见时重试。牌序、已选、弃牌和出牌次数均在签名中。
+            card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
+                    and len(state.get('cards', ())) == 8 and state.get('selected') is not None)
+            safe_retry = (card or (mode == 'vine' and page == 'challenge'))
+            retry = (safe_retry and same and signature == previous
+                     and retried < retry_limit and now-changed >= retry_delay)
+            if signature != previous or (same and not retry):
+                if same and now-changed > 7:
+                    return f'「{label}」后界面未变化，已停止'
                 previous = signature
-                if mode == 'vine' and page == 'challenge' and identity != last_click:
+                if mode == 'vine' and page == 'challenge' and not same:
                     # 开场时文字先到位，右侧卡片仍在入场。等动画后再取一帧复核。
                     task.sleep(1.45)
+                elif card and pending_hand and not same:
+                    # 弃牌次数先更新，补牌动画结束后手牌才能被选中。
+                    task.sleep(.75)
                 else:
                     task.sleep(.35 if mode == 'vine' and page == 'stage' else .06)
                 continue
+            if retry and card and point[1] == 965:
+                # 避开卡片底边，仍限定在同一张未选牌的可见区域。
+                point = (point[0], 938)
             if page != 'result' and not point_allowed(mode, page, point):
                 return '操作目标超出已确认区域'
             # 结算仅接受已定位的无消耗控件。复查当前文字，以免动画将按钮换成领奖。
@@ -283,14 +304,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             journal.assert_clear()
             guard()
             native.click_client('activity_'+page, point, guard)
+            retried = retried+1 if retry else 0
+            if retry:
+                task.info_set('本次重试', f'{label} · {retried}/{retry_limit}')
             if mode == 'vine':
                 if page == 'hand' and point[1] == 692:
                     counter = 'plays' if state['action'] == 'play' else 'discards'
                     pending_hand = (counter, state[counter])
-                elif page in ('round', 'round_win', 'shop', 'result'):
+                elif card or page in ('round', 'round_win', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
-            last_click, changed = identity, now
+            last_click, changed = identity, monotonic()
             previous = None
             if page == 'result':
                 if not count:

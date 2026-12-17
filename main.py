@@ -11,11 +11,17 @@ def create_app(config):
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
         os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
     from src.windows import configure
-    from ok import OK
+    from ok import OK, ConfigOption
     from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
     from ok.ui.qt.common.config import cfg, Language
 
     configure(config)
+    config['global_configs'] = [ConfigOption(
+        '高级', default={'红藤重试次数': 3, '红藤重试间隔（秒）': 2},
+        description='红藤秘弈仅重试未生效的挑战入口和选牌。出牌、弃牌和领奖不会重复提交。',
+        config_type={'红藤重试次数': {'min': 1, 'max': 5},
+                     '红藤重试间隔（秒）': {'min': 1, 'max': 5}},
+    )]
     if not Path(cfg.path).exists():
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
