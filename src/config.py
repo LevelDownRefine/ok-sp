@@ -2,7 +2,7 @@
 import os
 import re
 
-VERSION = 'v0.0.25'
+VERSION = 'v0.0.26'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = ''
 
