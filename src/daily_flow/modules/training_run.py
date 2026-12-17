@@ -80,13 +80,24 @@ def _balance(task, frame, x):
     return value[0] if value else None
 
 
+def locked_detail(frame, hit):
+    # 锁定原因会随危情等级和关卡条件变化，只核对详情版式与底部红色提示。
+    if not (hit('training_return_enemy', 1415,306,1614,405,.86)
+            and hit('training_return_preview', 1415,779,1607,860,.86)):
+        return False
+    b, g, r = frame[947:1025,1439:1884,:3].astype('int16').transpose(2,0,1)
+    return ((r > 148) & (r-g > 78) & (r-b > 75)).sum() >= 120
+
+
 def _difficulty(frame, task, hit, target, enter):
     from src.daily_flow.modules.training_level import read_levels, level_point
     levels = read_levels(frame, hit)
     if not levels:
         return Scene()
     selected, highest = levels
-    if not 1 <= selected <= highest <= 6:
+    if not (1 <= selected <= 6 and 1 <= highest <= 6):
+        return Scene()
+    if (selected > highest) != (enter is None):
         return Scene()
     def text(box):
         return ''.join(w.text for w in _read(task, frame, box)).replace(' ', '')
@@ -156,6 +167,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
     if mark('fee',1553,877,1808,964):
         enter = mark('enter',1525,950,1817,1035,.83)
         return _difficulty(frame,task,hit,target,enter) if enter else unknown
+    if locked_detail(frame, hit):
+        return _difficulty(frame,task,hit,target,None)
     return unknown if key else training_targets.recognize(frame, task, hit, target)
 
 

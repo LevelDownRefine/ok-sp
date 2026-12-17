@@ -38,6 +38,8 @@ def recognize(frame, task, features, hit):
             return None
         return ('map', None) if training_targets.direct(frame, hit) else None
 
+    if training_run.locked_detail(frame, hit):
+        return 'detail', None
     if hit('training_fee', 1553, 877, 1808, 964):
         if (hit('training_enter', 1525, 950, 1817, 1035, .83)
                 or (hit('training_return_enemy', 1415, 306, 1614, 405)

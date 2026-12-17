@@ -91,6 +91,23 @@ class TrainingRunTest(unittest.TestCase):
         self.play(tr.Scene('difficulty',(210,550),240,6))
         self.assertEqual(self.moves,['training_difficulty'])
 
+    def test_preview_of_locked_level_selects_previous_unlocked_row(self):
+        import numpy as np
+        from src.daily_flow.modules import training_level
+        image = np.zeros((1080,1920,3), np.uint8)
+        anchors = {'training_return_enemy','training_return_preview'}
+        def hit(name,*a,**kw):
+            return (1,1) if name in anchors else None
+        for width, index, number in [(120,4,'四'),(265,5,'五')]:
+            image[970:978,1480:1480+width,2] = 218
+            with patch.object(training_level,'read_levels',return_value=(index,3)), \
+                    patch.object(tr,'_read',side_effect=[[SimpleNamespace(text=value)] for value in
+                                 ('实战锻炼','实战锻炼·'+number+'阶')]), \
+                    patch.object(tr,'_balance',return_value=135):
+                self.assertEqual(tr.recognize(image,self.task,hit),tr.Scene('difficulty',(210,307),135,3))
+        anchors.clear()
+        self.assertIsNone(tr.recognize(image,self.task,hit).point)
+
     def test_clipped_decay_scrolls_once_and_requires_a_new_visible_target(self):
         scroll = tr.Scene('scroll',(1160,672),240)
         clock=[0.]
