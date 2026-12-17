@@ -14,12 +14,12 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.19 测试版" src="https://img.shields.io/badge/beta-v0.0.19-917334">
+  <img alt="v0.0.20 测试版" src="https://img.shields.io/badge/beta-v0.0.20-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
-  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.19">测试版下载</a> ·
+  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.20">测试版下载</a> ·
   <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">常规版下载</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·

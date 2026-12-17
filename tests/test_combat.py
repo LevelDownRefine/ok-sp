@@ -438,6 +438,15 @@ class DecisionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.c.prompt_regions(features, {self.c.OPTIONAL['parry']: True})
 
+    def test_packed_parry_templates_satisfy_the_preflight(self):
+        present = {'sp_auto_combat_parry_bright', 'sp_auto_combat_parry_dark'}
+        features = SimpleNamespace(feature_exists=present.__contains__)
+        config = {self.c.OPTIONAL['parry']: True}
+        self.assertEqual(self.c.prompt_regions(features, config), {})
+        present.remove('sp_auto_combat_parry_bright')
+        with self.assertRaises(RuntimeError):
+            self.c.prompt_regions(features, config)
+
     def test_control_mapping_and_no_relock_after_an_interruption(self):
         self.assertEqual([self.c.KEYS[k][0] for k in ('lock','attack','parry','dodge')],
                          ['middle','left','right','shift'])
