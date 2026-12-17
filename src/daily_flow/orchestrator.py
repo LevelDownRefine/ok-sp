@@ -183,11 +183,16 @@ class DailyOrchestrator:
                 status = 'failed'
             elif any(result.status is ModuleStatus.UNCONFIRMED for result in report.modules):
                 status = 'unconfirmed'
-            elif any(result.status in (ModuleStatus.PARTIAL, ModuleStatus.NOT_IMPLEMENTED)
-                     for result in report.modules):
-                status = 'partial'
-            else:
+            elif any(result.status is ModuleStatus.NOT_AUTHORIZED for result in report.modules):
+                # 子模块可在开始前失去授权；没执行的后续项不能算整轮完成。
+                progressed = report.verified_count > 0 or any(
+                    result.status is ModuleStatus.COMPLETED for result in report.modules)
+                status = 'partial' if progressed else 'not_authorized'
+            elif all(result.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK,
+                                       ModuleStatus.SKIPPED_COOLDOWN) for result in report.modules):
                 status = 'completed'
+            else:
+                status = 'partial'
 
             homes = [result.returned_home for result in report.modules
                      if result.returned_home is not None]

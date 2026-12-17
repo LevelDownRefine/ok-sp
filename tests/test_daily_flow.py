@@ -93,6 +93,23 @@ class DailyFlowTests(unittest.TestCase):
         self.assertEqual(report.overall_status, 'completed')
         self.assertEqual([m.module_id for m in report.modules], ['mail'])
 
+    def test_training_authorization_failure_never_reports_daily_completion(self):
+        for prior_completed, home_confirmed in ((False, False), (True, False), (False, True)):
+            with self.subTest(prior_completed=prior_completed, home_confirmed=home_confirmed):
+                estate = FakeModule('estate', '城市地产', 10)
+                training = FakeModule('training', '历练', 35, result=ModuleResult(
+                    'training', ModuleStatus.NOT_AUTHORIZED, title='历练',
+                    returned_home=home_confirmed, note='精力授权未确认'))
+                roam = FakeModule('roam', '城中漫游', 40)
+                report = self.orchestrate(([estate] if prior_completed else []) + [training, roam])
+                self.assertEqual(report.overall_status,
+                                 'partial' if prior_completed or home_confirmed else 'not_authorized')
+                self.assertEqual(report.modules[-2].status, ModuleStatus.NOT_AUTHORIZED)
+                self.assertEqual(report.modules[-1].status,
+                                 ModuleStatus.COMPLETED if home_confirmed else ModuleStatus.PENDING)
+                self.assertEqual(roam.calls, int(home_confirmed))
+                self.assertIs(report.returned_home, home_confirmed)
+
     def test_resume_invalid_disabled_or_offline_start_never_falls_back(self):
         estate = FakeModule('estate', '城市地产', 10)
         mail = FakeModule('mail', '邮件', 20, evidence_level=EvidenceLevel.OFFLINE_VERIFIED)
