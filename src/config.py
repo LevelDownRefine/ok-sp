@@ -4,7 +4,7 @@ import re
 
 from src.vision import private_screenshot
 
-VERSION = 'v0.0.29'
+VERSION = 'v0.0.30-beta.9'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = ''
 
