@@ -63,3 +63,46 @@ class RidingLapTests(unittest.TestCase):
         self.assertNotIn('keys', result)
         self.task.config['仅测试首圈'] = False
         self.assertIn('keys', self.step('lap01'))
+
+    def verify_full(self):
+        self.task.config = {'仅测试首圈': False, '两圈核验（实验）': True}
+
+    def test_experimental_full_race_confirms_laps_and_releases_on_finish(self):
+        self.verify_full()
+        self.assertEqual(self.step('lap00')['page'], 'transition')
+        self.assertEqual(self.step('lap00')['lap'], 1)
+        self.assertEqual(self.step('lap01')['page'], 'transition')
+        self.assertEqual(self.step('lap01')['lap'], 2)
+        finish = self.step('lap01', 'finish')
+        self.assertEqual(finish['page'], 'finish')
+        self.assertNotIn('keys', finish)
+        self.assertNotIn('keys', self.step('lap01'))  # residual HUD after finish
+        self.assertEqual(self.step('success', 'best', 'continue', active=False)['page'], 'score')
+        state = self.step('success', 'best', 'items', 'exit', 'again', active=False)
+        self.assertEqual(state['page'], 'result')
+        self.assertIsNotNone(state['again'])
+
+    def test_experimental_early_result_cannot_claim_or_continue(self):
+        self.verify_full()
+        self.step('lap00')
+        self.step('lap00')
+        self.assertNotIn('keys', self.step('finish', active=False))
+        early = self.step('success', 'best', 'continue', active=False)
+        self.assertEqual(early['page'], 'lap_unknown')
+        self.assertNotIn('click', early)
+
+    def test_experimental_recovers_with_consecutive_frames_but_never_rolls_back(self):
+        self.verify_full()
+        for prompt in [('lap01',), ('lap01', 'lap00'), ('lap01',)]:
+            self.assertNotIn('keys', self.step(*prompt))
+        self.assertIn('keys', self.step('lap01'))
+        for _ in range(3):
+            self.assertNotIn('keys', self.step('lap00'))
+        self.assertNotIn('keys', self.step('lap01'))
+        self.assertIn('keys', self.step('lap01'))
+
+    def test_new_player_waits_out_previous_result_after_retry(self):
+        self.verify_full()
+        self.assertEqual(self.step('success', 'best', 'continue', active=False), {'page': 'transition'})
+        self.assertEqual(self.step('lap00')['page'], 'transition')
+        self.assertEqual(self.step('lap00')['lap'], 1)

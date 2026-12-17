@@ -119,6 +119,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     race = None
     accelerating = False
     raced = False
+    riding_lap = None
     result_before = None
     spent = completed = 0
     features = task.executor.feature_set
@@ -393,6 +394,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 shop_checked = False
                 played = False
                 raced = False
+                riding_lap = None
                 entered_coffee = False
                 reward_checked = False
                 result_before = None
@@ -413,6 +415,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 journal.assert_clear()
                 race.update(state['keys'], state['seconds'])
                 raced = True
+                if state.get('lap') is not None and state['lap'] != riding_lap:
+                    riding_lap = state['lap']
+                    task.info_set('骑术圈数（已识别）', f'{riding_lap}/2')
                 boost = 'shift' in state['keys']
                 if boost != accelerating:
                     task.info_set('骑术加速指令', '按住 Shift' if boost else '松开 Shift')

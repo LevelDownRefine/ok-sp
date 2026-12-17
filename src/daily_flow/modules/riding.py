@@ -132,6 +132,34 @@ class Player:
         self.crossing = False
         self.missed_lap = 0
         self.lap_result = None
+        self.full_lap = None
+        self.full_candidate = None
+        self.full_frames = 0
+        self.full_finished = False
+
+    def _track_full_lap(self, find):
+        first = find('lap00', 185, 123, 224, 151, .88)
+        second = find('lap01', 185, 123, 224, 151, .88)
+        total = find('lap_total', 215, 122, 255, 151, .85)
+        lap = (1 if first else 2) if total and bool(first) != bool(second) else None
+        if lap is None or (self.full_lap is not None and lap < self.full_lap):
+            self.full_candidate = None
+            self.full_frames = 0
+            return None
+        if lap != self.full_candidate:
+            self.full_candidate = lap
+            self.full_frames = 1
+        else:
+            self.full_frames = min(2, self.full_frames + 1)
+        if self.full_frames < 2:
+            return None
+        self.full_lap = lap
+        return lap
+
+    def _clear_full_sample(self):
+        self.full_candidate = None
+        self.full_frames = 0
+
 
     def _lap(self, find):
         # 分子、分母各自核对。录像中先到 50%，稍后才计入第二圈。
@@ -166,12 +194,25 @@ class Player:
         if frame is None or frame.shape[:2] != (1080, 1920):
             self.turn = 0
             self.boosting = False
+            self._clear_full_sample()
             return {'page': 'unknown'}
 
         def find(key, x, y, r, b, threshold=.90):
             return hit('ride_' + key, x, y, r, b, threshold=threshold)
 
-        single = getattr(task, 'config', {}).get('仅测试首圈', False)
+        config = getattr(task, 'config', {})
+        single = config.get('仅测试首圈', False)
+        verify = not single and config.get('两圈核验（实验）') is True
+        if verify and self.full_finished:
+            # 冲线后残留 HUD 不能重新触发按键。重赛由任务创建新 Player。
+            if find('success', 866, 153, 1053, 244) and find('best', 1159, 240, 1313, 321):
+                return _result(find, self.last)
+            return {'page': 'finish', 'label': '已冲线，等待成绩'}
+        if verify and self.full_lap == 2 and find('finish', 1157, 456, 1500, 621, .84):
+            self.full_finished = True
+            self.boosting = False
+            return {'page': 'finish', 'label': '第二圈已冲线，等待成绩'}
+
         # 同时核实左上比赛状态与底部速度、右下操作标志。倒计时与冲线不输出任何按键。
         if (find('laps', 128, 111, 201, 167, .73)
                 and find('time', 26, 160, 107, 214, .76)
@@ -184,10 +225,18 @@ class Player:
                     if gate['page'] != 'transition':
                         self.lap_result = gate
                     return gate
-            return self._ride(frame, find)
+            if verify and self._track_full_lap(find) is None:
+                self.boosting = False
+                self.turn = 0
+                return {'page': 'transition'}
+            state = self._ride(frame, find)
+            if verify:
+                state['lap'] = self.full_lap
+            return state
         self.turn = 0
         self.stopped = 0
         self.boosting = False
+        self._clear_full_sample()
         if single and (self.first_frames or self.crossing):
             self.missed_lap += 1
             if self.missed_lap < 3 and not self.crossing:
@@ -205,6 +254,11 @@ class Player:
         if single:
             return {'page': 'unknown'}
         if find('success', 866, 153, 1053, 244) and find('best', 1159, 240, 1313, 321):
+            if verify:
+                # 重赛按钮按下后仍会短暂看到旧结算，等待新一局，且不点击旧成绩。
+                if self.full_lap is None:
+                    return {'page': 'transition'}
+                return {'page': 'lap_unknown', 'label': '未同时核实第二圈与冲线，停止在结算页'}
             return _result(find, self.last)
         if find('finish', 1157, 456, 1500, 621, .84):
             return {'page': 'finish', 'label': '已冲线，等待成绩'}

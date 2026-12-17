@@ -76,11 +76,13 @@ class RidingTask(_ActivityTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.default_config['仅测试首圈'] = False
+        self.default_config['两圈核验（实验）'] = False
+        self.config_description['两圈核验（实验）'] = '用圈数和冲线标志复核，丢失或矛盾时松键。仅白日大道教堂北区，尚未 Windows 实测。'
         self.description = '从大世界、主菜单或白日大道教堂北区启动。默认两圈，满绿条加速。每次领取消耗 25 点空闲行程。'
 
     def run(self):
         from src.daily_flow.modules import riding_reward
         self.templates = ['sp_auto_'+key for key in riding.NEEDS + (
-            riding.LAP_NEEDS if self.config['仅测试首圈'] else ()) + (
+            riding.LAP_NEEDS if (self.config['仅测试首圈'] or self.config.get('两圈核验（实验）')) else ()) + (
             riding_reward.NEEDS if self.config['领取次数'] else ())]
         super().run()
