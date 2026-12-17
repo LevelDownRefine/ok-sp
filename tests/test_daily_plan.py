@@ -68,6 +68,24 @@ class DailyPlanTests(unittest.TestCase):
         cheaper = plan_daily(replace(view, candidates=candidates[:2]), allow_spend=True, **OPTIONS)
         self.assertEqual(cheaper.estimated_order, ('coin',))
 
+    def test_explicit_zero_cost_is_free_without_a_balance_read(self):
+        free = Candidate('free', 20, 'training', (('energy', 0),))
+        view = Snapshot('today', 80, (free,))
+        for allow in (False, True):
+            with self.subTest(allow=allow):
+                self.assertEqual(plan_daily(view, allow_spend=allow, **OPTIONS).next_action, 'free')
+        paid = replace(view, candidates=(replace(free, cost=(('energy', 0), ('coin', 2))),))
+        self.assertIsNone(plan_daily(paid, allow_spend=True, **OPTIONS).next_action)
+        funded = replace(paid, balances=(('coin', 2),))
+        self.assertIsNone(plan_daily(funded, **OPTIONS).next_action)
+        self.assertEqual(plan_daily(funded, allow_spend=True, **OPTIONS).next_action, 'free')
+        for bad in ((('energy', -1),), (('energy', False),), (('', 0),)):
+            invalid = replace(view, candidates=(replace(free, cost=bad),))
+            self.assertEqual(plan_daily(invalid, **OPTIONS).reason, 'inconsistent_snapshot')
+        ready = replace(view, candidates=(replace(free, capabilities='claim', claimable=True),))
+        self.assertEqual(plan_daily(ready, **OPTIONS).reason, 'claim_ready')
+        self.assertTrue(verify_claim(ready, replace(ready, points=100, candidates=()), 'free'))
+
     def test_does_not_advance_on_unknown_focus_return_or_reset(self):
         v = Snapshot('day-1', 100, (Candidate('a', 30, 'claim', claimable=True),))
         after = replace(v, points=130, candidates=())

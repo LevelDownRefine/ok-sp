@@ -37,12 +37,13 @@ class Plan:
     estimated_order: tuple[str, ...] = ()
 
 
-def _totals(cost):
+def _totals(cost, *, positive_only=False):
     sums = {}
     for kind, n in cost:
         if not kind or type(n) is not int or n < 0:
             return None
-        sums[kind] = sums.get(kind, 0) + n
+        if n or not positive_only:
+            sums[kind] = sums.get(kind, 0) + n
     return sums
 
 
@@ -57,9 +58,12 @@ def plan_daily(view: Snapshot, *, registered, authorized, enabled,
             or any(t > view.points for t in view.ready_gifts | view.checked_gifts)
             or len({c.key for c in view.candidates}) != len(view.candidates)):
         return Plan(None, 'inconsistent_snapshot', gap)
+    costs_by_key = {c.key: _totals(c.cost, positive_only=True) for c in view.candidates}
+    if any(cost is None for cost in costs_by_key.values()):
+        return Plan(None, 'inconsistent_snapshot', gap)
     permitted = set(registered) & set(authorized) & set(enabled)
     claims = [c for c in view.candidates if c.claimable and c.points > 0
-              and c.capabilities in permitted and not c.cost]
+              and c.capabilities in permitted and not costs_by_key[c.key]]
     if claims:
         return Plan(claims[0].key, 'claim_ready', gap)
     if view.ready_gifts and 'gift' in permitted:
@@ -68,7 +72,7 @@ def plan_daily(view: Snapshot, *, registered, authorized, enabled,
     if not gap or view.checked_gifts == TIERS:
         return Plan(None, 'no_ready', gap)
     challengers = [c for c in view.candidates if not c.claimable and c.points > 0
-                   and c.capabilities in permitted and (allow_spend or not c.cost)]
+                   and c.capabilities in permitted and (allow_spend or not costs_by_key[c.key])]
     # Refuse combinatorial guesses beyond a bounded current visible set.
     if len(challengers) > 16:
         return Plan(None, 'too_many_candidates', gap)
@@ -81,8 +85,8 @@ def plan_daily(view: Snapshot, *, registered, authorized, enabled,
             points = sum(c.points for c in group)
             if points < gap:
                 continue
-            costs = _totals(pair for c in group for pair in c.cost)
-            if costs is None or any(n > budget.get(kind, -1) for kind, n in costs.items()):
+            costs = _totals(pair for c in group for pair in costs_by_key[c.key].items())
+            if any(n > budget.get(kind, -1) for kind, n in costs.items()):
                 continue
             # Different resources have distinct units. Compare the share of each
             # available budget rather than summing raw energy and coins.
@@ -134,6 +138,7 @@ def verify_claim(before: Snapshot, after: Snapshot, attempted: str) -> bool:
         and all(old[key] == new.get(key) for key in old.keys() - removed)
         and before.checked_gifts == after.checked_gifts
         and before.ready_gifts <= after.ready_gifts
-        and all(old[key].points > 0 and not old[key].cost for key in removed)
+        and all(old[key].points > 0 and _totals(old[key].cost, positive_only=True) == {}
+                for key in removed)
         and after.points == before.points + sum(old[key].points for key in removed)
     )
