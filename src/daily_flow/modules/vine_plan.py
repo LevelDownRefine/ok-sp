@@ -6,7 +6,7 @@ Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
 from collections import Counter
 import re
 
-from src.daily_flow.modules.vine_rules import MASKED, RANKS, choose
+from src.daily_flow.modules.vine_rules import MASKED, RANKS, _draw_keep, _remainder, choose
 from src.daily_flow.vine_engine import advise, market, planner, strategy
 
 SUIT = {'Y': 'M', 'R': 'R', 'B': 'S', 'G': 'F'}
@@ -35,6 +35,37 @@ def check_action(action, idx, size, discards):
         raise ValueError('红藤策略返回了无效动作，未选牌')
 
 
+def _high_target(known, st, need):
+    """无已核实知情者且目标较高时，优先兑现强牌，保留有成型机会的余牌。"""
+    plays, disc = st['plays'], st['disc']
+    cards = list(map(convert, known))
+    choices = advise.solve(cards, st, discards=disc)
+    best = choices[0]
+    if best['分数'] >= need or plays == 1 and not disc:
+        return 'play', best['位置'], best
+    if plays == 2:
+        finish = strategy.two_play_finish(choices, st, need, best)
+        if finish:
+            return 'play', finish['位置'], finish
+    ranks = [advise.RANKS.index(c[0])+2 for c in cards]
+    threshold = max(180, min(240, (need-1)//plays + 1))
+    if best['牌型'] in st['levels']:
+        threshold = max(threshold, min(420, .70*need/plays))
+    if disc and (plays == 1 or best['分数'] < threshold):
+        spent = Counter(c[1] for c in set(st['seen']))
+        seen = {suit: spent[code] for suit, code in SUIT.items()}
+        keep = _draw_keep(known, ranks, [cards.index(c) for c in best['计分牌']], seen=seen)
+        drop = sorted((i for i in range(len(cards)) if i not in keep), key=ranks.__getitem__)[:5]
+        if drop:
+            return 'discard', [i+1 for i in drop], best
+    # 同分时尽量带走不计分的牌，保留下一手的同族和对子。
+    if plays > 1 and len(best['位置']) < 5:
+        tied = [c for c in choices if c['分数'] == best['分数'] and c['牌型'] == best['牌型']]
+        best = max(tied, key=lambda c: (len(c['位置']), _remainder(
+            cards, ranks, [i-1 for i in c['位置']])))
+    return 'play', best['位置'], best
+
+
 class Strategy:
     def __init__(self):
         self.knowers = []
@@ -42,22 +73,27 @@ class Strategy:
         self.played = Counter()
         self.round = None
         self.money = None
+        self.target = None
 
     def decide(self, cards, discards, plays, needed, levels):
-        # 有遮蔽牌时牌池和位置不完整，保留原有可见牌策略。
-        if MASKED in cards or needed is None:
+        if needed is None:
             return choose(cards, discards, plays, needed, levels)
+        # 灰纹牌始终留在原位，不参与计分或补牌。只规划可见的 5～9 张牌。
+        visible = [i for i,c in enumerate(cards) if c != MASKED]
+        known = [cards[i] for i in visible]
         if (not 1 <= plays <= 4 or not 0 <= discards <= 4 or needed <= 0
-                or len(cards) not in (8, 9) or len(set(cards)) != len(cards)
-                or any(len(c) != 2 or c[0] not in RANKS or c[1] not in SUIT for c in cards)):
+                or len(cards) not in (8, 9) or len(known) < 5 or len(set(known)) != len(known)
+                or any(not isinstance(c, str) or len(c) != 2 or c[0] not in RANKS or c[1] not in SUIT for c in known)):
             raise ValueError('手牌、比分或次数异常')
-        hand = list(map(convert, cards))
         st = dict(plays=plays, disc=discards, last_play=plays == 1, levels=levels,
                   knowers=self.knowers, seen=self.seen, money=self.money, cur_round=self.round)
         # 在实机证明平分也能赢之前，沿用本地严格大于目标的规则。
-        action, indices, best = planner.choose(hand, st, needed + 1)
-        check_action(action, indices, len(hand), discards)
-        selected = tuple(sorted(i - 1 for i in indices))
+        if not self.knowers and (self.target or needed) > 1200:
+            action, indices, best = _high_target(known, st, needed + 1)
+        else:
+            action, indices, best = planner.choose(list(map(convert, known)), st, needed + 1)
+        check_action(action, indices, len(known), discards)
+        selected = tuple(sorted(visible[i - 1] for i in indices))
         return action, selected, best['牌型'], best['分数']
 
     def receipt(self, hand, levels):

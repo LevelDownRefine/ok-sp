@@ -131,7 +131,27 @@ class Player:
         self.read_pass = 0
         self.levels = {}
         self.strategy = Strategy()
-        self._submitted = self._receipt = self._selecting = None
+        self._submitted = self._receipt = self._selecting = self._confirmed = None
+        self._numbers = {}
+
+    def _number_text(self, frame, task, box):
+        """同手牌连续点选时，数字区域逐像素未变才复用 OCR。"""
+        x,y,r,b = box
+        if not hasattr(frame, '__array_interface__'):
+            return _text(frame, task, box)
+        pixels = frame[y:b,x:r,:3].tobytes()
+        cached = self._numbers.get(box)
+        if self._selecting and cached and cached[0] == pixels:
+            return cached[1]
+        text = _text(frame, task, box)
+        if text == '9/9' or read_scores(text):
+            self._numbers[box] = pixels, text
+        else:
+            self._numbers.pop(box, None)
+        return text
+
+    def selection_confirmed(self, state):
+        return self._confirmed is state
 
     def confirm_hand(self, state):
         self.strategy.receipt(state, self.levels)
@@ -139,14 +159,15 @@ class Player:
 
     def new_round(self):
         self.strategy.seen.clear()
-        self.strategy.round = self.strategy.money = None
+        self.strategy.round = self.strategy.money = self.strategy.target = None
         self._key = None
 
     def after_click(self, state):
         """只登记输入意图。新牌和次数变化、回合胜利才能确认出牌。"""
         page = state['page']
-        self._selecting = None
+        self._selecting = self._confirmed = None
         if page == 'hand' and state['click'][1] == 692:
+            self._numbers.clear()
             self._submitted = state
             self._receipt = None
         elif page == 'hand':
@@ -180,6 +201,7 @@ class Player:
         return True
 
     def step(self, frame, task, hit):
+        self._confirmed = None
         unknown = {'page': 'unknown'}
         if frame is None or frame.shape[:2] != (1080, 1920):
             return unknown
@@ -248,7 +270,7 @@ class Player:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
         count = 8 if match('size', 897, 979, 1031, 1048, threshold=.83) else None
-        if count is None and _text(frame, task, (897, 979, 1031, 1048)) == '9/9':
+        if count is None and self._number_text(frame, task, (897, 979, 1031, 1048)) == '9/9':
             count = 9
         if (count is None
                 or not match('order', 282, 853, 431, 946, threshold=.82)
@@ -266,9 +288,9 @@ class Player:
         plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .84)
         if discards is None or plays is None:
             return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
-        scores = read_scores(_text(frame, task, (1496, 137, 1896, 181)))
+        scores = read_scores(self._number_text(frame, task, (1496, 137, 1896, 181)))
         if not scores and callable(getattr(task, 'ocr', None)):
-            scores = read_scores(_text(frame, task, (1496, 132, 1896, 181)))
+            scores = read_scores(self._number_text(frame, task, (1496, 132, 1896, 181)))
             if not scores:
                 return {'page': 'unknown', 'reason': '我方或对方分数未确认'}
         if scores and scores[0] >= scores[1]:
@@ -278,6 +300,7 @@ class Player:
         key = cards, discards, plays, scores, tuple(sorted(self.levels.items()))
         if key != self._key:
             needed = scores[1] - scores[0] if scores else None
+            self.strategy.target = scores[1] if scores else None
             if self.strategy.round is None:
                 self.strategy.round = read_round(_text(frame, task, (1627, 63, 1741, 107)))
             if self.strategy.money is None:
@@ -315,7 +338,8 @@ class Player:
                  'kind': kind, 'estimate': points, 'plays': plays, 'discards': discards}
         # 原画面未变化时只允许循环有限重试原牌。其余情况必须逐张确认，
         # 包括最后一张；不能因实际选牌恰好与期望相同就认定画面可靠。
-        if (self._selecting and self._selecting != state
-                and not selection_matches(frame, self._selecting, state)):
-            return {'page': 'unknown', 'reason': '选牌后牌面、位置或次数不一致，未提交'}
+        if self._selecting and self._selecting != state:
+            if not selection_matches(frame, self._selecting, state):
+                return {'page': 'unknown', 'reason': '选牌后牌面、位置或次数不一致，未提交'}
+            self._confirmed = state
         return state

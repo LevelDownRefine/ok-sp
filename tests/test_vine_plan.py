@@ -86,9 +86,39 @@ class VinePlanTest(unittest.TestCase):
                       ('play', []), ('discard', [2]), ('unknown', [1])]:
             with self.assertRaises(ValueError):
                 check_action(a, ii, 8, 0)
-        with patch.object(planner, 'choose', side_effect=AssertionError):
-            result = Strategy().decide('aB kR ?? 9B 8B 7B 4G 2R'.split(), 1, 3, 1000, {})
-            self.assertNotIn(2, result[1])
+        result = Strategy().decide('aB kR ?? 9B 8B 7B 4G 2R'.split(), 1, 3, 1000, {})
+        self.assertEqual(result[:2], ('discard', (1, 6, 7)))
+        with self.assertRaises(ValueError):
+            Strategy().decide('aB kR ?? 9B 8B ?? ?? ??'.split(), 1, 3, 1000, {})
+
+    def test_masked_pair_upgrade_does_not_spend_plays_below_pace(self):
+        cards = '?? kB kG qG 9G 7G 5R 2Y'.split()
+        levels = {'成对': (45, 4)}
+        self.assertEqual(vine.choose(cards, 4, 4, 2200, levels)[0], 'play')
+        self.assertEqual(Strategy().decide(cards, 4, 4, 2200, levels)[:2], ('discard', (1,6,7)))
+        s = Strategy()
+        s.knowers = [dict(id='named', name='二进之冠')]
+        self.assertEqual(s.decide(cards, 4, 4, 1100, levels), ('play', (1,2), '成对', 1235))
+
+    def test_spent_suit_changes_high_target_discard_without_touching_hidden_slot(self):
+        cards = 'aB aR ?? jY jR 8R 5B 2G'.split()
+        s = Strategy()
+        self.assertEqual(s.decide(cards, 4, 4, 1650, {})[:2], ('discard', (0,3,6,7)))
+        s.seen = ['KR','QR','TR','9R','7R','6R']
+        self.assertEqual(s.decide(cards, 4, 4, 1650, {})[:2], ('discard', (5,6,7)))
+
+    def test_ocr_reuse_only_for_identical_digits_during_selection(self):
+        player = vine.Player()
+        box = (1496, 137, 1896, 181)
+        frame = _frame(tuple('aR aG qB jY tR 9B 8G 7Y'.split()))
+        with patch.object(vine, '_text', side_effect=['我方0对方2200','','我方260对方2200']) as ocr:
+            self.assertEqual(player._number_text(frame,None,box), '我方0对方2200')
+            player.after_click(dict(page='hand', click=(581,965)))
+            self.assertEqual(player._number_text(frame.copy(),None,box), '我方0对方2200')
+            ocr.assert_called_once()
+            frame[155,1610,1] ^= 1
+            self.assertEqual(player._number_text(frame,None,box), '')
+            self.assertEqual(player._number_text(frame,None,box), '我方260对方2200')
 
     def test_scores_and_round_never_invent_targets(self):
         self.assertEqual(read_scores('我方：4727对方：6000'), (4727, 6000))
@@ -124,8 +154,10 @@ class VinePlanTest(unittest.TestCase):
                 patch.object(player.strategy, 'decide', return_value=('play', wanted, '成对', 6075)) as plan:
             for n, slot in enumerate(wanted):
                 state = view(wanted[:n])
+                self.assertEqual(player.selection_confirmed(state), n > 0)
                 self.assertEqual(state['click'], (569 + 98*slot, 965))
                 player.after_click(state)
+                self.assertFalse(player.selection_confirmed(state))
             self.assertNotIn('click', view((0, 1, 5, 6, 7)))
             self.assertNotIn('click', view(()))
             self.assertNotIn('click', view(wanted, corrupt=True))
