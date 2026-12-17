@@ -31,6 +31,24 @@ class HotelDoorTest(unittest.TestCase):
             self.words[(28,235,410,280)] = ('辉煌岁月层级', '难度III')
             self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((2,15),'III'))
 
+    def test_close_door_crop_recovers_hard_tier_but_never_grants_easy_alone(self):
+        self.words[(30,108,395,281)] = ('4/12', '进度', '470', '辉煌岁月层级难度')
+        self.words[(28,235,410,280)] = ('辉煌岁月层级难度',)
+        self.words[(30,240,290,275)] = ('辉煌岁月层级难度III',)
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((4,12),'III'))
+        self.words[(30,240,290,275)] = ('辉煌岁月层级难度I',)
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((4,12),None))
+
+    def test_trailing_text_cannot_hide_a_hard_tier(self):
+        self.words[(30,108,395,281)] = ('进度', '3/10', '辉煌岁月层级难度III', '其他')
+        self.words[(28,235,410,280)] = self.words[(50,238,370,276)] = ('辉煌岁月层级难度I',)
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((3,10),'III'))
+        self.words[(30,108,395,281)] = ('进度', '3/10', '辉煌岁月层级难度川')
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((3,10),None))
+        self.words[(30,108,395,281)] = ('进度', '3/10', '辉煌岁月层级难度I')
+        self.words[(30,240,290,275)] = ('辉煌岁月层级难度III',)
+        self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((3,10),'III'))
+
     def test_difficulty_one_needs_two_matching_reads_and_valid_progress(self):
         self.words[(30,108,395,281)] = ('进度1/10', '辉煌岁月层级难度I')
         self.assertEqual(hotel_door.room_evidence(self.frame,self.task), ((1,10),None))
@@ -47,6 +65,43 @@ class HotelDoorTest(unittest.TestCase):
     def test_centered_battle_door_advances_one_step(self):
         self.task.ocr.return_value = [self.marker(958)]
         self.assertEqual(hotel_door.door_action(self.frame,self.task), ('靠近战斗门','w'))
+
+    def test_split_prompt_requires_exact_text_and_a_remaining_room(self):
+        self.words[(20,280,510,335)] = ('选择一扇门', '进入下一房间')
+        for total in (9, 12, 17):
+            self.words[(30,108,395,281)] = ('进度', f'{total-1}/{total}', '辉煌岁月层级难度III')
+            self.assertTrue(hotel_door.room_prompt(self.frame,self.task))
+            self.assertFalse(hotel_door.room_prompt(self.frame,self.task,progress=(total,total)))
+        self.words[(20,280,510,335)] += ('其他',)
+        self.assertFalse(hotel_door.room_prompt(self.frame,self.task))
+
+    def test_enemy_counter_does_not_replace_missing_room_number(self):
+        self.assertIsNone(hotel_door.parse_progress(('进度','击败所有敌人','2/6','辉煌岁月层级难度III')))
+        self.assertIsNone(hotel_door.parse_progress(('本周进度','2/6','辉煌岁月层级难度III')))
+
+    def test_elite_battle_door_beside_shop_does_not_use_interaction(self):
+        self.task.ocr.return_value = [self.marker(675,'补给商店'),self.marker(1058,'精英战斗')]
+        self.assertEqual(hotel_door.door_action(self.frame,self.task), ('对准战斗门','right_small'))
+        self.task.ocr.return_value = [self.marker(850,'补给商店'), self.marker(960,'F钩索')]
+        self.assertIsNone(hotel_door.door_action(self.frame,self.task))
+
+    def test_distant_battle_door_relocated_among_hard_door_and_reward(self):
+        # 全宽读数漏掉远处的右门，第二次 OCR 坐标相对于局部裁区。
+        wide = [self.marker(820,'战斗·困难'), self.marker(998,'住宿激励')]
+        target = self.marker(1093)
+        target.x -= 30
+        target.y += 20
+        self.task.ocr.side_effect = [wide, [target]]
+        self.assertEqual(hotel_door.door_action(self.frame,self.task), ('对准战斗门','right_small'))
+
+    def test_two_battle_markers_are_ambiguous(self):
+        self.task.ocr.return_value = [self.marker(840),self.marker(1080)]
+        self.assertIsNone(hotel_door.door_action(self.frame,self.task))
+
+    def test_warm_wall_is_not_a_red_battle_icon(self):
+        self.task.ocr.return_value = [self.marker(960)]
+        self.frame[200:220,960:980] = (35,90,160)
+        self.assertIsNone(hotel_door.door_action(self.frame,self.task))
 
     def test_near_left_door_uses_small_correction_and_ignores_hook(self):
         self.task.ocr.return_value = [self.marker(729),self.marker(1170,'F钩索')]
