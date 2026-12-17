@@ -76,6 +76,26 @@ class CombatReadTests(unittest.TestCase):
         self.markers.add('objective_done_2')
         self.assertEqual(self.detect()['page'], 'settlement')
 
+    def test_boss_recognition_agrees_between_combat_and_trials_entry(self):
+        from src.daily_flow.modules import training_run
+        markers = dict(clock=(937, 175), boss=(160, 264), e_key=(1768, 897), shift=(1813, 634))
+        for missing, accepted in ((None, True), ('clock', False), ('e_key', False),
+                                  ('shift', False), ('boss', False), ('settlement', False)):
+            with self.subTest(missing=missing):
+                seen = {k: p for k, p in markers.items() if k != missing}
+                if missing == 'settlement':
+                    seen['settlement'] = (960, 310)
+
+                def hit(name, x, y, r, b, threshold=.90):
+                    point = seen.get(name.removeprefix('combat_'))
+                    return point if point and x <= point[0] < r and y <= point[1] < b else None
+
+                task = SimpleNamespace(config={})
+                combat = self.player.step(self.image, task, hit)
+                trials = training_run.recognize(self.image, task, hit)
+                self.assertEqual(combat['page'] == 'combat' and combat.get('timed'), accepted)
+                self.assertEqual(trials.page == 'battle', accepted)
+
     def test_both_layouts_and_alt_icon(self):
         for self.dx in (0, 60):
             self.image.fill(0)

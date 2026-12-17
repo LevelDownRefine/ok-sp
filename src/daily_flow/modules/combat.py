@@ -56,9 +56,16 @@ def _timed_objective(hit):
 
 def training_visible(frame, hit):
     """历练入口和战斗循环共享同一套限时目标条件。"""
-    return bool(hit('combat_clock', 870, 140, 999, 214, threshold=.74)
-                and _timed_objective(hit)
-                and hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
+    if not hit('combat_clock', 870, 140, 999, 214, threshold=.74):
+        return False
+    if _timed_objective(hit):
+        return bool(hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
+    if not hit('combat_boss', 54, 235, 275, 308, threshold=.80):
+        return False
+    # Boss 标题走战斗已有识别，仍需对齐的技能键和右侧操作提示；
+    # 结算、异常页和演出优先，不把残留 HUD 当成新一场战斗。
+    state = Player().step(frame, None, hit)
+    return state['page'] == 'combat' and state.get('timed') is True
 
 
 class Player:
