@@ -61,13 +61,22 @@ def check(folder, version):
         index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding='utf8')
     setup_line = ''
     if os.getenv('RELEASE_CHANNEL', 'stable') == 'stable':
-        installer, = folder.glob('*-http-update.exe')
-        with installer.open('rb') as stream:
-            if stream.read(2) != b'MZ':
-                raise ValueError('安装程序格式错误')
-            stream.seek(0)
-            installer_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
-        setup_line = f'{installer_hash}  {installer.name}\n'
+        hashes = set()
+        for suffix in ('', '-http-update'):
+            installer = folder / f"ok-sp-win32-Windows-setup-{version.removeprefix('v')}{suffix}.exe"
+            with installer.open('rb') as stream:
+                if stream.read(2) != b'MZ':
+                    raise ValueError(f'安装程序格式错误 {installer.name}')
+                stream.seek(0x3c)
+                stream.seek(int.from_bytes(stream.read(4), 'little'))
+                if stream.read(4) != b'PE\0\0':
+                    raise ValueError(f'缺少 PE 文件头 {installer.name}')
+                stream.seek(0)
+                installer_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
+            hashes.add(installer_hash)
+            setup_line += f'{installer_hash}  {installer.name}\n'
+        if len(hashes) != 2:
+            raise ValueError('两个安装包内容相同，无法区分更新方式')
     index_hash = hashlib.sha256(index_path.read_bytes()).hexdigest()
     (folder / 'SHA256SUMS.txt').write_text(
         f'{setup_line}{digest}  {archive.name}\n{index_hash}  {index_path.name}\n',

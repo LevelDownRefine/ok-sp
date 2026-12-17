@@ -26,6 +26,10 @@ def _suit(frame, x, y):
 
 def _one(hit, keys, prefix, region, threshold):
     found = [v for v in keys if hit(prefix+str(v), *region, threshold=threshold)]
+    # 未选牌的最后一次出牌。旧模板有光标重叠，另用同格无遮挡的“1”复核。
+    # 新旧模板命中同一数字只计一次；与 2～4 同时命中仍拒绝该帧。
+    if prefix == 'p' and 1 not in found and hit('p1_clear', 1235, 673, 1265, 710, threshold=.94):
+        found.append(1)
     return found[0] if len(found) == 1 else None
 
 
@@ -96,6 +100,8 @@ def _stage(frame, match):
 class Player:
     def __init__(self):
         self._key = self._choice = None
+        self.read_pass = 0
+        self.levels = {}
 
     def step(self, frame, task, hit):
         unknown = {'page': 'unknown'}
@@ -103,12 +109,28 @@ class Player:
             return unknown
 
         def match(name, *box, threshold=.90):
+            # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽。
+            if self.read_pass and len(name) == 2:
+                if name[0] in 'pad' and name[1].isdigit():
+                    threshold = max(.79, threshold - .02 * self.read_pass)
+                elif name[0] in 'rs' and name[1] in RANKS:
+                    threshold = max(.785, threshold - .015 * self.read_pass)
             return hit('vine_'+name, *box, threshold=threshold)
 
         if match('notice', 870, 355, 1050, 469, threshold=.86):
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
         if match('items', 837, 353, 1082, 465, threshold=.84):
             return _result(frame, task, match)
+        if match('failed', 806, 140, 1114, 251, threshold=.85):
+            # 先显示统计页，待底部提示完全出现后再继续。下一屏有独立的领奖和重试。
+            prompt = match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
+            if (match('summary_score', 610, 467, 860, 586, threshold=.84)
+                    and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
+                    and prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021
+                    and not match('cost', 1200, 891, 1410, 967)):
+                self._key = None
+                return {'page':'loss_summary', 'click':prompt, 'label':'竞秘失败 · 点击空白继续'}
+            return unknown
         if match('stage_title', 62, 13, 284, 131):
             return _stage(frame, match)
         if match('win_banner', 301, 454, 597, 562, threshold=.83):
@@ -137,28 +159,31 @@ class Player:
             if point:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
-        if (not match('size', 897, 979, 1031, 1048, threshold=.86)
-                or not match('order', 282, 853, 431, 946, threshold=.85)
+        if (not match('size', 897, 979, 1031, 1048, threshold=.83)
+                or not match('order', 282, 853, 431, 946, threshold=.82)
                 or not match('discard', 623, 653, 719, 725, threshold=.81)
                 or match('rule', 831, 187, 1095, 326)):
             return unknown
         data = read_hand(frame, match)
         if not data:
-            return unknown
+            return {'page': 'unknown', 'reason': '手牌未读全'}
         cards, raised = data
         active = bool(raised)
-        if not match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.84):
-            return unknown
+        if not match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.81):
+            return {'page':'unknown','reason':'出牌按钮未确认'}
         discards = _one(match, range(5), 'd', (693, 657, 734, 726), .84)
         plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .84)
         if discards is None or plays is None:
-            return unknown
-        key = cards, discards, plays
+            return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
+        key = cards, discards, plays, tuple(sorted(self.levels.items()))
         if key != self._key:
             scores = _text(frame, task, (1496, 137, 1882, 181))
             nums = re.findall(r'\d+', scores)
             needed = int(nums[1])-int(nums[0]) if len(nums) == 2 and '我方' in scores and '对方' in scores else None
-            self._choice = choose(cards, discards, plays, needed)
+            self._choice = choose(cards, discards, plays, needed, levels=self.levels)
+            if callable(getattr(task, 'info_set', None)):
+                task.info_set('牌局决策', f'还差 {needed if needed is not None else "未知"}，'
+                              f'出牌余 {plays}，弃牌余 {discards}，{self._choice[2]} 估分 {self._choice[3]}')
             self._key = key
         action, chosen, kind, points = self._choice
         wanted = set(chosen)

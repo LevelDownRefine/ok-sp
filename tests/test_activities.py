@@ -142,6 +142,35 @@ class ActivityCases(unittest.TestCase):
             self.assertEqual([c.args[0] for c in native.click_client.call_args_list],
                              ['activity_'+k for k in ('stage','round','hand','round_win','shop','round','hand')])
 
+    def test_reading_retries_never_click_a_partial_hand(self):
+        partial = dict(page='unknown',reason='出牌或弃牌剩余次数未读全')
+        for n in (1,3,5):
+            native, result = self.simulate([partial]*(n+1),'vine', options={'红藤重新识别次数':n})
+            self.assertIn(f'已重新识别 {n} 次', result)
+            native.click_client.assert_not_called()
+        pick = dict(page='hand', label='选择第2张', click=(691,965),selected=(),
+                    cards=('aB','qR','qB','8Y','8B','6Y','5Y','2Y'),plays=1,discards=0)
+        native,_ = self.simulate([partial,partial,pick,partial,pick,pick,dict(page='stuck',label='停止')],'vine')
+        native.click_client.assert_called_once()
+
+    def test_failure_stats_advance_once_without_retry_or_claim(self):
+        summary = dict(page='loss_summary', label='竞秘失败 · 点击空白继续', click=(960,1004))
+        end = dict(page='result', won=False)
+        for prefix in ([], [dict(page='hand',click=(1117,692),label='出牌·散证',action='play',plays=1)]*2):
+            native,_ = self.simulate(prefix+[summary]*5+[end], 'vine')
+            keys = [c.args[0] for c in native.click_client.call_args_list]
+            self.assertEqual(keys.count('activity_loss_summary'),1)
+            self.assertNotIn('vine_claim', keys)
+            self.assertNotIn('activity_result', keys)
+
+    def test_failure_prompt_retry_only_while_same_statistics_visible(self):
+        summary = dict(page='loss_summary', label='竞秘失败 · 点击空白继续', click=(960,1004))
+        with patch('src.daily_flow.activities.monotonic',side_effect=(n/10 for n in range(500))):
+            native,_ = self.simulate([summary]*14+[dict(page='result',won=False)],'vine',
+                                     options={'红藤重试次数':1})
+        self.assertEqual([c.args[:2] for c in native.click_client.call_args_list],
+                         [('activity_loss_summary',(960,1004))]*2)
+
     def test_vine_reset_selection_is_not_an_action_receipt(self):
         for action, label, point, count in [('play', '出牌·散证', (1117,692), 'plays'),
                                             ('discard', '弃牌', (601,692), 'discards')]:

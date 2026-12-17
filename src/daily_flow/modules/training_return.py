@@ -38,6 +38,8 @@ def recognize(frame, task, features, hit):
             return None
         return ('map', None) if training_targets.direct(frame, hit) else None
 
+    if training_run.locked_detail(frame, hit):
+        return 'detail', None
     if hit('training_fee', 1553, 877, 1808, 964):
         if (hit('training_enter', 1525, 950, 1817, 1035, .83)
                 or (hit('training_return_enemy', 1415, 306, 1614, 405)
@@ -68,7 +70,7 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
         native.check()  # 包括 F10、窗口身份、前台及 WGC 目标检查
         if monotonic() >= deadline or gateway.expired():
             raise RuntimeError('历练返回超时')
-        if task.config.get(training_run.TARGET) != target or not training_run.authorized(task):
+        if training_run.training_options.selected(task.config,daily=True) != target or not training_run.authorized(task):
             raise RuntimeError('历练目标或授权已变化')
         if (native.size != (1920, 1080) or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):

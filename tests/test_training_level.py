@@ -60,6 +60,54 @@ class TrainingLevelTests(unittest.TestCase):
         self.marks[4, 'lock'] = (330, y+2)
         self.assertIsNone(read_levels(self.frame, self.hit))
 
+    def test_moving_flower_needs_fixed_edge_and_full_row(self):
+        self.layout(3,3)
+        del self.marks[3, 'selected']
+        self.marks[3, 'edge'] = (30, 308)
+        self.assertEqual(read_levels(self.frame, self.hit), (3, 3))
+        self.marks[3, 'lock'] = (330, 309)
+        self.assertIsNone(read_levels(self.frame, self.hit))
+        del self.marks[3, 'lock']
+        self.frame[288:327, 44:98] = 0
+        self.assertIsNone(read_levels(self.frame, self.hit))
+
+    def test_fixed_edge_does_not_promote_ordinary_row(self):
+        self.layout(3,3)
+        self.marks[4, 'edge'] = (30, 389)
+        self.assertEqual(read_levels(self.frame, self.hit), (3, 3))
+        del self.marks[4, 'lock']
+        self.assertIsNone(read_levels(self.frame, self.hit))
+
+    def preview_locked(self, selected):
+        self.layout(3, 3)
+        self.frame[270:345] = self.frame[108:183]
+        del self.marks[3,'selected']
+        self.marks[3,'row'] = (42,307)
+        _, y = level_point(selected)
+        for key in ('row','tier','lock'):
+            del self.marks[selected,key]
+        self.marks[selected,'edge'] = (30,y)
+        self.marks[selected,'tier_inverse'] = (216,y-1)
+        self.marks[selected,'lock_selected'] = (330,y+2)
+        self.frame[y-25:y+25, 35:351] = 186
+        self.frame[y-11:y+9, 60:66] = 100
+        self.frame[y-12:y+11, 111:171:4] = 114
+        self.frame[y-8:y+10, 321:337] = 81
+
+    def test_selected_locked_is_separate_from_first_lock(self):
+        for selected in (4, 5, 6):
+            self.preview_locked(selected)
+            self.assertEqual(read_levels(self.frame, self.hit), (selected, 3))
+
+    def test_incomplete_inverse_lock_never_unlocks(self):
+        for key in ('lock_selected', 'tier_inverse', 'edge'):
+            self.preview_locked(4)
+            del self.marks[4,key]
+            self.assertIsNone(read_levels(self.frame, self.hit))
+        self.preview_locked(5)
+        self.frame[452:490,317:342] = 185
+        self.assertIsNone(read_levels(self.frame, self.hit))
+
     def test_partial_or_inconsistent_rows_stop(self):
         for missing in ((2,'tier'), (1,'row'), (3,'selected')):
             self.layout(3,3)

@@ -4,6 +4,51 @@ from src.daily_flow.modules import vine
 
 
 class VineTests(unittest.TestCase):
+    def test_failed_summary_requires_both_stat_labels_and_blank_prompt(self):
+        player = vine.Player()
+        frame = type('F', (), {'shape': (1080,1920,3)})()
+        seen = {'vine_failed','vine_summary_score','vine_summary_type','vine_summary_blank'}
+        def step():
+            return player.step(frame,None,lambda key,*a,**k: (960,1000) if key in seen else None)
+        self.assertEqual(step()['click'], (960,1000))
+        for key in tuple(seen):
+            seen.remove(key)
+            self.assertNotIn('click', step())
+            seen.add(key)
+        seen.add('vine_cost')
+        self.assertNotIn('click',step())
+
+    def test_last_play_clear_one_never_overrides_other_counts(self):
+        markers = {'size', 'order', 'discard', 'play_off', 'd0', 'p1_clear'}
+        cards = tuple('aB qR qB 8Y 8B 6Y 5Y 2Y'.split())
+        frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
+
+        def hit(name, *region, **kw):
+            if name == 'vine_p1_clear':
+                self.assertEqual(region, (1235, 673, 1265, 710))
+                self.assertGreaterEqual(kw['threshold'], .94)
+            return (1, 1) if name.removeprefix('vine_') in markers else None
+
+        def read(raised=()):
+            with patch.object(vine, 'read_hand', return_value=(cards, raised)):
+                return vine.Player().step(frame, None, hit)
+
+        state = read()
+        self.assertEqual((state['page'],state['discards'],state['plays'],state['action']),
+                         ('hand',0,1,'play'))
+        markers.add('p1')
+        self.assertEqual(read()['plays'], 1)
+        markers.remove('p1')
+        markers.add('p2')
+        self.assertEqual(read(), {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'})
+        markers.remove('p2')
+        markers.remove('d0')
+        self.assertNotIn('click', read())
+        markers.update(('d0','play'))
+        self.assertNotIn('click', read((1,)))
+        markers.remove('p1_clear')
+        self.assertNotIn('click', read())
+
     def test_challenge_rejects_moving_and_pressed_states(self):
         import numpy as np
         frame = np.zeros((1080,1920,3), np.uint8)
@@ -154,4 +199,4 @@ class VineTests(unittest.TestCase):
                 else:
                     self.assertEqual(result['label'], action)
             with patch.object(vine, 'read_hand', return_value=None):
-                self.assertNotIn('click', player.step(frame, None, hit))
+                self.assertEqual(player.step(frame, None, hit), {'page':'unknown', 'reason':'手牌未读全'})

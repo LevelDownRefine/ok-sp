@@ -33,11 +33,13 @@ def step(frame, task, hit):
             return 'ready', None
         return None
 
-    # 仅适用于快速移动后正对咖啡机的视角，远近两种缩放分别匹配图标与店名。
+    # 角色和镜头高度会让整块标记上下移动。保留正对柜台的横向范围，店名跟随杯子找。
     for suffix in ('', '_near'):
-        cup = hit('coffee_nav_cup'+suffix, 731, 289, 915, 429, threshold=.85)
-        if cup and 807 <= cup[0] <= 855 and 340 <= cup[1] <= 388:
-            text = hit('coffee_nav_counter'+suffix, 683, 347, 977, 510, threshold=.82)
-            if text and abs(cup[0]-text[0]) <= 8 and 53 <= text[1]-cup[1] <= 69:
-                return 'approach', 'w'
+        cup = hit('coffee_nav_cup'+suffix, 731, 200, 915, 488, threshold=.85)
+        if not cup or not 807 <= cup[0] <= 855:
+            continue
+        x, y = cup
+        text = hit('coffee_nav_counter'+suffix, x-58, y+30, x+58, y+92, threshold=.82)
+        if text and abs(x-text[0]) <= 8 and 53 <= text[1]-y <= 69:
+            return 'approach', 'w'
     return None

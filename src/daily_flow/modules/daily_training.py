@@ -51,7 +51,8 @@ class DailyTraining:
         lease.assert_valid()
         gateway.journal.assert_clear()
         simple = getattr(task, '_daily_simple_confirmed', False)
-        if (self.target not in training_run.TARGETS or task.config.get(self.config_key) != self.target
+        if (self.target not in training_run.TARGETS
+                or training_run.training_options.selected(task.config, daily=True) != self.target
                 or not training_run.authorized(task) or (not simple and battle_mode.available())):
             return result(ModuleStatus.NOT_AUTHORIZED, '历练目标、精力授权或简化模式未确认')
         if self.receipt.submitted or gateway.expired():
@@ -81,7 +82,7 @@ class DailyTraining:
             if not (self.receipt.verified and self.receipt.exited):
                 return result(ModuleStatus.UNCONFIRMED, message)
             if not _back_in_world(task, native, lease, gateway):
-                return result(ModuleStatus.NOT_RETURNED, '已核对双倍结算，未确认回到大世界')
+                return result(ModuleStatus.NOT_RETURNED, '已核对结算，未确认回到大世界')
             return result(ModuleStatus.COMPLETED, message, True)
         except RuntimeError as error:
             if gateway.journal.has_pending():

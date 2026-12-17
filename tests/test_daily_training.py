@@ -32,24 +32,23 @@ class DailyTrainingTests(TestCase):
 
     def test_dropdown_stays_off_in_new_and_legacy_configs(self):
         self.assertEqual(self.task.default_config[tr.TARGET], tr.OFF)
-        self.assertEqual(self.task.config_type[tr.TARGET],
-                         {'type': 'drop_down', 'options': [tr.OFF, *tr.TARGETS]})
-        self.assertEqual(self.task.config[tr.BUDGET], 0)
+        self.assertEqual(self.task.config_type[tr.TARGET]['options'], [tr.OFF,*tr.training_options.GROUPS])
+        self.assertEqual(self.task.config[tr.RATE], tr.SINGLE)
         self.assertIs(self.task.config[tr.ALLOW], False)
         self.assertIs(self.task.config[tr.combat.OPTIONAL['parry']], False)
-        for name in (tr.TARGET, tr.ALLOW, tr.BUDGET):
+        for name in (tr.TARGET, tr.ALLOW, tr.RATE):
             self.task.config.pop(name, None)
         self.assertNotIn('training', [m.module_id for m in self.task.build_modules()])
-        self.task.config.update({tr.TARGET: tr.EXERCISE})
-        for allow, budget in ((False,60), (True,0), (True,59), (True,61), ('true',60)):
-            self.task.config.update({tr.ALLOW:allow, tr.BUDGET:budget})
+        self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE})
+        for allow, rate in ((False,tr.DOUBLE), (True,0), (True,59), (True,61), ('true',tr.SINGLE)):
+            self.task.config.update({tr.ALLOW:allow, tr.RATE:rate})
             modules = [m.module_id for m in self.task.build_modules()]
             self.assertNotIn('training', modules)
             self.assertIn('roam', modules)
         self.task.executor.interaction.estate_input.assert_not_called()
 
     def test_one_receipt_then_home_before_roam(self):
-        self.task.config.update({tr.TARGET:tr.EXERCISE, tr.ALLOW:True, tr.BUDGET:60})
+        self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE, tr.ALLOW:True, tr.RATE:tr.DOUBLE})
         modules = self.task.build_modules()
         names = [m.module_id for m in modules]
         self.assertEqual(names[names.index('mail'):names.index('roam')+1], ['mail','training','roam'])
@@ -86,7 +85,7 @@ class DailyTrainingTests(TestCase):
             self.assertEqual(trainer.run(self.task,lease,self.gateway).status, ModuleStatus.FAILED)
 
     def test_no_follow_up_after_unknown_or_unconfirmed_home(self):
-        self.task.config.update({tr.TARGET:tr.EXERCISE,tr.ALLOW:True,tr.BUDGET:60})
+        self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE,tr.ALLOW:True,tr.RATE:tr.DOUBLE})
         self.task._daily_simple_confirmed = True
         def simulate(task,native,lease,journal,*,receipt,**kwargs):
             receipt.submitted = True
@@ -101,7 +100,7 @@ class DailyTrainingTests(TestCase):
 
     def test_unreadable_training_level_skips_to_roam_after_safe_return(self):
         from src.daily_flow.modules import training_return
-        self.task.config.update({tr.TARGET:tr.EXERCISE, tr.ALLOW:True, tr.BUDGET:60})
+        self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE, tr.ALLOW:True, tr.RATE:tr.DOUBLE})
         trainer = daily_training.DailyTraining(tr.EXERCISE)
         follower = SimpleNamespace(module_id='roam',title='漫游',order=40, supports_menu=True,
                                    evidence_level=EvidenceLevel.PC_TEST, run=Mock(return_value=ModuleResult(
@@ -145,7 +144,7 @@ class DailyTrainingTests(TestCase):
             lookup.assert_called_once()
 
     def test_target_change_or_expired_lease_stops_before_navigation(self):
-        self.task.config.update({tr.TARGET:tr.TARGETS[1],tr.ALLOW:True,tr.BUDGET:60})
+        self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.TARGETS[1],tr.ALLOW:True,tr.RATE:tr.DOUBLE})
         self.task._daily_simple_confirmed = True
         with acquire_window_lease() as lease:
             old = daily_training.DailyTraining(tr.EXERCISE)
@@ -156,7 +155,7 @@ class DailyTrainingTests(TestCase):
         self.task.executor.interaction.estate_input.assert_not_called()
 
     def test_daily_requires_direct_travel_even_after_opening_preparation(self):
-        self.task.config.update({tr.TARGET:tr.EXERCISE,tr.ALLOW:True,tr.BUDGET:60})
+        self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE,tr.ALLOW:True,tr.RATE:tr.DOUBLE})
         scene = [tr.Scene('prep',(344,420),240)]
         moves=[]
         def send(name,point,guard):

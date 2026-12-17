@@ -1,5 +1,5 @@
-"""国服历练。每次仅处理所选关卡一场和一次双倍结算。"""
-from dataclasses import dataclass
+"""国服历练。每次仅处理所选关卡一场，按明确授权的倍率结算一次。"""
+from dataclasses import dataclass, replace
 from time import monotonic
 
 from src.daily import words_from_boxes
@@ -7,21 +7,24 @@ from src.training import _energy
 from src.daily_flow.activities import check_key_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.estate_runner import FrameGate
-from src.daily_flow.modules import combat, training_targets
+from src.daily_flow.modules import combat, training_targets, training_options
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.reward_ui import Feature, unique_hit
 
 
-ALLOW = '允许双倍领奖（消耗60精力）'
-BUDGET = '本轮精力上限'
-COST = 60
+ALLOW = '允许消耗精力领奖'
+RATE = '领取倍率'
+SINGLE = '单倍（30精力）'
+DOUBLE = '双倍（60精力）'
 NEEDS = tuple('training_'+key for key in (
     'heading', 'prep', 'book', 'go', 'target', 'exercise', 'route', 'map', 'travel',
     'clear1', 'reward_f', 'portal1', 'portal2',
     'travel_cost', 'gate', 'gate_med', 'gate_mid', 'gate_walk', 'gate_near', 'interact',
     'start', 'fee', 'enter', 'mark', 'mark_close', 'take', 'payout',
     'confirm_text', 'confirm', 'x1', 'x2', 'selected', 'clear', 'done', 'got', 'double', 'exit',
+    'reward_side', 'reward_right', 'reward_arrow',
 ))
+TURNS = {'reward_'+direction: direction for direction in ('left', 'right', 'left_small', 'right_small')}
 
 
 class TrainingSkip(RuntimeError):
@@ -34,6 +37,8 @@ class Scene:
     point: tuple | None = None
     energy: int | None = None
     level: int | None = None
+    alternate: tuple | None = None
+    double_badge: bool = False
 
 
 @dataclass
@@ -45,18 +50,20 @@ class TrainingReceipt:
 
 
 def configure(task, *, daily=False):
-    options = [OFF, *TARGETS] if daily else list(TARGETS)
-    task.default_config.update({TARGET: options[0], ALLOW: False, BUDGET: 0})
-    task.config_type[TARGET] = {'type': 'drop_down', 'options': options}
-    task.config_type[BUDGET] = {'min': 0, 'max': COST, 'step': COST}
+    training_options.configure(task, daily=daily)
+    task.default_config.update({ALLOW: False, RATE: SINGLE})
+    task.config_type[RATE] = {'type': 'drop_down', 'options': [SINGLE, DOUBLE]}
     if hasattr(task, 'config_description'):
-        task.config_description[TARGET] = '只去直达副本，自动选择最高已解锁难度。日常无法确认难度时跳过此项。'
-        task.config_description[BUDGET] = '上限 60 精力，只确认一次双倍领奖。0 表示不授权消耗。'
+        task.config_description[ALLOW] = '每次运行只领取一次，消耗上限由所选倍率决定。'
+
+
+def cost(task):
+    rate = task.config.get(RATE)
+    return 30 if rate == SINGLE else 60 if rate == DOUBLE else None
 
 
 def authorized(task):
-    budget = task.config.get(BUDGET, 0)
-    return task.config.get(ALLOW) is True and type(budget) is int and budget == COST
+    return task.config.get(ALLOW) is True and cost(task) is not None
 
 
 def _read(task, frame, region):
@@ -75,13 +82,24 @@ def _balance(task, frame, x):
     return value[0] if value else None
 
 
+def locked_detail(frame, hit):
+    # 锁定原因会随危情等级和关卡条件变化，只核对详情版式与底部红色提示。
+    if not (hit('training_return_enemy', 1415,306,1614,405,.86)
+            and hit('training_return_preview', 1415,779,1607,860,.86)):
+        return False
+    b, g, r = frame[947:1025,1439:1884,:3].astype('int16').transpose(2,0,1)
+    return ((r > 148) & (r-g > 78) & (r-b > 75)).sum() >= 120
+
+
 def _difficulty(frame, task, hit, target, enter):
     from src.daily_flow.modules.training_level import read_levels, level_point
     levels = read_levels(frame, hit)
     if not levels:
         return Scene()
     selected, highest = levels
-    if not 1 <= selected <= highest <= 6:
+    if not (1 <= selected <= 6 and 1 <= highest <= 6):
+        return Scene()
+    if (selected > highest) != (enter is None):
         return Scene()
     def text(box):
         return ''.join(w.text for w in _read(task, frame, box)).replace(' ', '')
@@ -96,6 +114,41 @@ def _difficulty(frame, task, hit, target, enter):
     return Scene('enter',enter,energy,highest)
 
 
+def _reward_marker(frame, hit):
+    # 仅在刚完成本场战斗且已回到可移动的大世界时跟随奖励图标。
+    if not (hit('hud_h',310,25,365,88,.84)
+            and (hit('hud_alt',1780,77,1895,135,.81) or hit('hud_esc',1780,77,1895,135,.81))):
+        return Scene()
+    side = hit('training_reward_side', 1510,305,1700,495,.82)
+    if side:
+        x, y = side
+        box = x+18, y-24, x+48, y+15
+        arrow = (hit('training_reward_right', *box, .70)
+                 or hit('training_reward_arrow', *box, .70))
+        bright = (frame[y-23:y+12,x+20:x+47,:3].min(axis=2) > 220).sum()
+        if arrow and 18 <= bright <= 86:
+            return Scene('reward_right')
+        return Scene()
+    # 图标进视野后跟随其横向位置。只在正前方短按 W，绝不以等待时长推算移动。
+    marker = (hit('training_mark', 360,140,1560,435,.88)
+              or hit('training_mark_close', 360,140,1560,435,.90))
+    if not marker:
+        return Scene()
+    dx = marker[0]-960
+    if abs(dx) <= 180:
+        return Scene('reward_walk')
+    turn = 'right' if dx > 0 else 'left'
+    return Scene('reward_'+turn+('_small' if abs(dx) < 340 else ''))
+
+
+def _same_view(before, after):
+    # 只有无消费的导航按钮可容许少量位移，第三帧使用最新坐标。
+    return before == after or bool(
+        before and before.page in ('prep','list','travel') and before.point and after.point
+        and replace(before, point=after.point) == after
+        and max(abs(a-b) for a,b in zip(before.point,after.point)) <= 4)
+
+
 def recognize(frame, task, hit, in_run=False, target=EXERCISE):
     if training_targets.indirect(hit):
         raise TrainingSkip('没有副本直达按钮，未前往或追踪')
@@ -108,8 +161,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         return unknown
     if mark('done', 838,185,1090,296,.84):
         leave = mark('exit', 601,936,809,1037,.83)
-        if (leave and mark('got', 895,253,1033,333) and mark('double', 575,410,687,492,.84)):
-            return Scene('result', leave)
+        if leave and mark('got', 895,253,1033,333):
+            return Scene('result', leave, double_badge=bool(mark('double', 575,410,687,492,.84)))
         return unknown
     if mark('payout', 438,246,701,351):
         confirm = mark('confirm', 1040,711,1223,813,.83)
@@ -121,51 +174,39 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         if texts != [('x30获取奖励',),('x60获取2倍奖励',)]:
             return unknown
         energy = _balance(task, frame, 1742)
-        if energy is None:
+        if energy is None or frame[746:780, 1028:1070, :3].mean() < 165:
             return unknown
         def radio(key, y):
             return mark(key, 1284,y-26,1345,y+26,.91)
         one, two = radio('selected',477), radio('selected',611)
-        empty1, empty2 = radio('clear1',477), radio('clear',611)
-        if one and not two and empty2 and not empty1:
-            return Scene('single', empty2, energy)
-        if two and not one and empty1 and not empty2:
-            return Scene('double', confirm, energy)
+        # 亮暗空圈取决于悬停位置，不由行号决定。每行仍要求模板与圆心状态一致。
+        empty1 = radio('clear1',477) or radio('clear',477)
+        empty2 = radio('clear',611) or radio('clear1',611)
+        # 模板之外核对圆心亮点。切换动画中两行同时亮或都暗时不给出确认目标。
+        def dots(y):
+            return (frame[y-5:y+6, 1309:1320, :3].min(axis=2) > 93).sum()
+        if one and not two and empty2 and not empty1 and dots(477) >= 45 and dots(611) < 10:
+            return Scene('single', confirm, energy, alternate=empty2)
+        if two and not one and empty1 and not empty2 and dots(611) >= 45 and dots(477) < 10:
+            return Scene('double', confirm, energy, alternate=empty1)
         return unknown
 
+    if hit('combat_clock',870,140,999,214,.74):
+        # 计时器仍在而目标或右侧 HUD 暂时漏检，不接管交互。
+        return Scene('battle') if combat.training_visible(frame, hit) else unknown
     key = mark('interact', 896,504,986,628,.81) or mark('reward_f',896,504,986,628,.85)
     if key and mark('take', 1021,505,1223,630,.84):
         return Scene('reward_prompt')
-    if (hit('combat_clock',870,140,999,214,.74) and hit('combat_objective',54,235,275,308,.67)
-            and hit('combat_e_key',1740,870,1855,928,.71)):
-        return Scene('battle')
     if in_run:
-        if not key and (mark('mark', 670,140,1214,352,.88) or mark('mark_close', 670,140,1214,352,.90)):
-            return Scene('reward_walk')
-        return unknown
+        return unknown if key else _reward_marker(frame, hit)
     if key and mark('start', 1021,505,1223,630,.86):
         return Scene('open_prompt')
     if mark('fee',1553,877,1808,964):
         enter = mark('enter',1525,950,1817,1035,.83)
         return _difficulty(frame,task,hit,target,enter) if enter else unknown
-    if target != EXERCISE:
-        return training_targets.recognize(frame, task, hit, target)
-    if mark('heading', 560,182,784,290):
-        if mark('prep', 255,383,447,490) and mark('book',735,273,940,378):
-            point = mark('go',797,412,929,490,.83)
-        elif mark('target',510,276,805,382) and mark('exercise',548,590,780,694):
-            point = mark('route',1455,587,1610,722,.83)
-        else:
-            point = mark('prep_entry', 260,378,460,487)
-            return Scene('prep',point,_balance(task,frame,1571)) if point else unknown
-        return Scene('list', point, _balance(task,frame,1571)) if point else unknown
-    if mark('map',1362,14,1646,114) and mark('travel_cost',1482,851,1779,962,.86):
-        point = training_targets.direct(frame, hit)
-        return Scene('travel', point) if point else unknown
-    if not key and any(mark(k,641,221,1055,473,.76)
-                       for k in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):
-        return Scene('gate_walk')
-    return unknown
+    if locked_detail(frame, hit):
+        return _difficulty(frame,task,hit,target,None)
+    return unknown if key else training_targets.recognize(frame, task, hit, target)
 
 
 def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, receipt=None, direct_only=False):
@@ -175,6 +216,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         receipt = TrainingReceipt()
     if receipt.submitted:
         raise RuntimeError('本轮已有历练领奖提交，不再重复')
+    limit = cost(task)
+    allowed = authorized(task)
     reward = False
     def wait(accepted, timeout=10, *, reason='未确认历练下一步，停止操作'):
         until = monotonic()+timeout
@@ -182,7 +225,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         while monotonic() < until:
             guard()
             view = sample(reward)
-            if view.page in accepted and last == view:
+            if view.page == 'result' and 'result' in accepted:
+                # 成功过场中角标可能稍晚出现。缺少角标本身不能证明单倍到账。
+                if limit == 30 and view.double_badge:
+                    raise RuntimeError('单倍提交后出现双倍标记，需人工核对')
+                if limit == 60 and not view.double_badge:
+                    view = Scene()
+            if view.page in accepted and _same_view(last, view):
                 return view
             last = view
             task.sleep(.08)
@@ -190,10 +239,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             raise TrainingSkip(reason)
         raise RuntimeError(reason)
 
+    def can_pay():
+        return allowed and authorized(task) and cost(task) == limit
+
     def check_budget():
         guard()
-        if not authorized(task):
-            raise RuntimeError('未授权 60 精力，已停止')
+        if not can_pay():
+            raise RuntimeError('未授权消耗精力或领取倍率变化，已停止')
 
     def skip(reason):
         if direct_only:
@@ -204,40 +256,85 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         check = check_budget if paid else guard
         check()
         journal.assert_clear()
-        if sample(reward) != view:
+        fresh = sample(reward)
+        if not _same_view(view, fresh):
             raise RuntimeError('历练目标已变化，未发送')
-        if view.point:
+        view = fresh
+        if view.page == 'scroll':
+            if target != '腐化实验':
+                raise TrainingSkip('列表与所选目标不符')
+            native.training_scroll(view.point, check)
+            task.sleep(.40)
+        elif view.page in ('single', 'double'):
+            y = 477 if limit == 30 else 611
+            if not view.alternate or not (1284 <= view.alternate[0] <= 1345 and abs(view.alternate[1]-y) <= 12):
+                raise RuntimeError('未确认目标倍率的未选中圆点')
+            native.click_client('training_'+view.page, view.alternate, check)
+        elif view.point:
             native.click_client('training_'+view.page, view.point, check)
         elif view.page in ('open_prompt','reward_prompt'):
             native.activity_keys(('f',), .06, check)
-        elif view.page in ('gate_walk','reward_walk'):
-            native.activity_keys(('w',), .12, check)
         else:
             raise RuntimeError('没有可执行的历练动作')
         task.sleep(.06)
 
     def approach(view, walk, prompt):
-        for _ in range(18):
-            if view.page != walk:
+        routes = {walk,prompt}
+        if reward:
+            routes.update(TURNS)
+        if view.page not in routes:
+            return view
+        moves = turns = 0
+        for _ in range(42):
+            if view.page == prompt:
                 return view
-            send(view)
-            view = wait({walk,prompt}, 2)
+            check = check_budget if reward else guard
+            check()
+            journal.assert_clear()
+            fresh = sample(reward)
+            if fresh != view:
+                # 接近过程中 F 提示可能恰好出现，取消原移动，先确认新状态。
+                if fresh.page not in routes and fresh.page not in ('unknown','world'):
+                    raise RuntimeError('接近目标时页面变化，停止移动')
+                view = wait({prompt} if fresh.page == prompt else routes, 3)
+                continue
+            if view.page == walk and moves < 18:
+                native.activity_keys(('w',), .12, check)
+                if moves == 0:
+                    task.info_set('历练导航', '走向奖励' if reward else '走向历练入口')
+                moves += 1
+            elif reward and view.page in TURNS and turns < 12:
+                native.training_turn(TURNS[view.page], check)
+                turns += 1
+                direction = '右' if 'right' in TURNS[view.page] else '左'
+                task.info_set('历练导航', f'奖励在{direction}侧，调整视角 {turns}/12')
+            else:
+                break
+            task.sleep(.06)
+            view = wait(routes, 3, reason='未确认目标指引或交互提示，停止移动')
         raise RuntimeError('接近目标未完成，未继续移动')
 
     journal.assert_clear()
-    view = wait({'prep','list','travel','gate_walk','open_prompt','difficulty','enter','battle'}, 6)
-    if direct_only and view.page not in ('prep', 'list'):
+    view = wait({'prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'}, 6)
+    if direct_only and view.page not in ('prep', 'scroll', 'list'):
         raise TrainingSkip('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = view.energy
     if view.page == 'prep':
-        if baseline is None or baseline < COST or not authorized(task):
+        if not can_pay() or baseline is None or baseline < limit:
             return skip('精力或授权不足，未切换历练分类')
         send(view, True)
-        view = wait({'list'})
+        view = wait({'list','scroll'})
         if view.energy != baseline:
             return skip('切换历练分类时精力读数变化，未前往')
+    if view.page == 'scroll':
+        if not can_pay() or baseline is None or baseline < limit:
+            return skip('精力或授权不足，未翻动列表')
+        send(view, True)
+        view = wait({'list'}, 4, reason='下翻一次后未确认副本按钮')
+        if view.energy != baseline:
+            return skip('翻页时精力读数变化，未前往')
     if view.page == 'list':
-        if baseline is None or baseline < COST or not authorized(task):
+        if not can_pay() or baseline is None or baseline < limit:
             return skip('精力或授权不足，未从历练列表出发')
         send(view, True)
         if direct_only:
@@ -245,7 +342,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         else:
             view = wait({'travel','open_prompt','difficulty','enter'})
     if view.page == 'travel':
-        if not authorized(task):
+        if not can_pay():
             return '未授权精力，未确认快速移动'
         send(view, True)
         view = wait({'gate_walk','open_prompt','difficulty','enter'}, 32)
@@ -254,7 +351,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         send(view)
         view = wait({'difficulty','enter'}, 5, reason='未确认最高已解锁难度或标价')
     if view.page == 'difficulty':
-        if (view.energy is None or view.energy < COST or not authorized(task)
+        if (not can_pay() or view.energy is None or view.energy < limit
                 or (baseline is not None and view.energy != baseline)):
             return skip('切换难度前精力或授权不足')
         wanted, baseline = view.level, view.energy
@@ -263,7 +360,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if view.level != wanted:
             return skip('选中难度与最高已解锁档不符')
     if view.page == 'enter':
-        if (not authorized(task) or view.energy is None or view.energy < COST
+        if (not can_pay() or view.energy is None or view.energy < limit
                 or (baseline is not None and baseline != view.energy)):
             return skip('入场前未确认精力与授权，未进入')
         baseline = view.energy
@@ -274,24 +371,28 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
     receipt.entered = True
-    task.info_set('历练', combat.run_combat(task, native, lease, journal))
-    if not authorized(task) or baseline is None:
+    task.info_set('历练', combat.run_combat(task, native, lease, journal, training=True))
+    if not can_pay() or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
     reward = True
-    view = wait({'reward_walk','reward_prompt'}, 14)
+    view = wait({'reward_walk','reward_prompt',*TURNS}, 14, reason='未确认战后奖励指引，未移动或领奖')
     view = approach(view, 'reward_walk', 'reward_prompt')
     send(view, True)
     view = wait({'single','double'})
     if view.energy != baseline:
         return '战后精力已变化，不确认领取'
-    if view.page == 'single':
+    desired, label = ('single', '单倍') if limit == 30 else ('double', '双倍')
+    if view.page != desired:
         send(view, True)
-        view = wait({'double'})
+        view = wait({desired})
     check_budget()
-    if view.energy != baseline or sample(reward) != view:
-        raise RuntimeError('领奖前未确认精力和双倍选项')
-    plan = ActionPlan('training','training_reward','double','training_confirm',
-                      f'{target}，入场前精力 {baseline}，双倍标价 {COST}，核对历练成功及双倍奖励',mutating=True)
+    if (view.energy != baseline or not view.point
+            or not (1040 <= view.point[0] < 1223 and 711 <= view.point[1] < 813)
+            or sample(reward) != view):
+        raise RuntimeError(f'领奖前未确认精力、{label}选项和领取按钮')
+    check_budget()
+    plan = ActionPlan('training','training_reward',desired,'training_confirm',
+                      f'{target}，入场前精力 {baseline}，{label}标价 {limit}，核对历练成功及获得页面',mutating=True)
     token = journal.begin(plan)
     if not token:
         raise RuntimeError('未取得领取记录')
@@ -300,15 +401,17 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         receipt.submitted = True
         native.click_client('training_confirm', view.point, check_budget)
         result = wait({'result'}, 14)
-        journal.confirm(token, '连续两帧历练成功、双倍奖励和退出按钮，未核对库存或剩余精力')
+        journal.confirm(token, f'{label}提交后连续两帧历练成功、获得和退出按钮，未核对库存或剩余精力')
         receipt.verified = True
     except Exception:
-        journal.mark_uncertain(token, '双倍领取结果未明，不重试')
+        journal.mark_uncertain(token, f'{label}领取结果未明，不重试')
         raise
     reward = False
     send(result)
     wait({'open_prompt','gate_walk','world'}, 20)
     receipt.exited = True
+    if limit == 30:
+        return '已按单倍提交，确认历练成功、获得和退出。未核实实际倍率、数量或剩余精力'
     return '历练成功，已显示双倍奖励并退出。未核对库存或剩余精力'
 
 
@@ -319,14 +422,18 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     gate = FrameGate()
     deadline = monotonic()+min(900, max(10, int(task.config['总超时（秒）'])))
     features = task.executor.feature_set
+    original_rate = cost(task)
+    original_allow = authorized(task)
     checked = False
 
     def guard():
         lease.assert_valid()
         check_key_runtime(task)
         task.check_exit_policy()
-        if task.config.get(TARGET, EXERCISE) != target:
+        if training_options.selected(task.config, daily=direct_only) != target:
             raise RuntimeError('历练目标已变化，本轮停止')
+        if cost(task) != original_rate or authorized(task) != original_allow:
+            raise RuntimeError('历练倍率或授权变化，本轮停止')
         native.check()
         if monotonic() >= deadline:
             raise RuntimeError('历练任务达到总超时')

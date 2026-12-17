@@ -30,7 +30,7 @@ def prepare(task, native, lease, journal, sample, guard):
         lease.assert_valid()
         journal.assert_clear()
         if not authorized(task):
-            raise RuntimeError('从大世界或主菜单开始需先开启双倍领奖并设置本轮精力上限 60')
+            raise RuntimeError('从大世界或主菜单开始需先选择领取倍率并允许消耗精力领奖')
 
     def wait(allowed):
         deadline = monotonic()+8
@@ -44,14 +44,14 @@ def prepare(task, native, lease, journal, sample, guard):
             task.sleep(.1)
         raise TrainingSkip('未确认历练入口或下一页')
 
-    view = wait({'world','menu','roam','prep','list','travel','gate_walk','open_prompt','difficulty','enter','battle'})
+    view = wait({'world','menu','roam','prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'})
     from src.daily_flow import battle_mode
     if (view.page in ('world', 'menu') and not getattr(task, '_daily_simple_confirmed', False)
             and battle_mode.available()):
         check()
         battle_mode.ensure_simple(task, native, lease, journal)
         view = wait({'world','menu'})
-    for page, destinations in [('world',{'menu'}),('menu',{'roam','prep','list'}),('roam',{'prep','list'})]:
+    for page, destinations in [('world',{'menu'}),('menu',{'roam','prep','scroll','list'}),('roam',{'prep','scroll','list'})]:
         if view.page != page:
             continue
         check()

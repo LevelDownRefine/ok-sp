@@ -4,7 +4,9 @@
 <p align="center">A visual daily assistant for Silver Palace on Windows, built with <a href="https://github.com/ok-oldking/ok-script">ok-script</a>.</p>
 <p align="center"><strong>English</strong> · <a href="../README.md">简体中文</a></p>
 
-This unofficial test project is for study only. Use it at your own risk. Check the game rules and the scope of your authorization before use. Automated input may result in account penalties.
+This unofficial project is for study only. Use it at your own risk. Check the game rules and the scope of your authorization before use. Automated input may result in account penalties.
+
+For the PyAppify version manager, choose the standard `-setup-0.0.27.exe` installer. The separate `-http-update.exe` installer and the portable ZIP use GitHub release packages through the app's About page. Use a separate directory when changing formats. Public downloads omit private game templates.
 
 ## Running a daily session
 

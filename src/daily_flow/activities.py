@@ -14,6 +14,7 @@ AREAS = {
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
              'stage': [(1745,975,1810,1004),(1638,975,1698,1004)],
              'round_win': [(940,953,981,986)],
+             'loss_summary': [(936,986,985,1022)],
              'hand': [(576,672,621,711),(1099,672,1143,711)],
              'shop': [(1175,942,1248,996)]},
     'riding': {'setup': [(1421,905,1605,1001)], 'score': [(935,1001,990,1040)]},
@@ -95,6 +96,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     advance = task.config['通关后进入下一关'] is True
     count = task.config.get('领取次数', 0)
     advanced = getattr(task, 'vine_retry', {})
+    reread_limit = advanced.get('红藤重新识别次数', 3)
+    if type(reread_limit) is not int or not 1 <= reread_limit <= 5:
+        reread_limit = 3
+    rereads = 0
+    read_pass = 0
     retry_limit = advanced.get('红藤重试次数', 3)
     retry_delay = advanced.get('红藤重试间隔（秒）', 2)
     if type(retry_limit) is not int or not 1 <= retry_limit <= 5:
@@ -121,6 +127,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     previous = last_click = None
     starting = True
     pending_hand = None
+    shop_checked = False
     played = False
     checked = False
     changed = last_seen = monotonic()
@@ -165,12 +172,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             checked = True
 
         hit = matcher(frame)
+        if mode == 'vine':
+            player.read_pass = read_pass
         state = player.step(frame, task, hit)
         page = state['page']
         if race is not None and (page != 'race' or not state.get('keys')):
             race.release()
             accelerating = False
-        if starting and page == 'unknown':
+        if starting and page == 'unknown' and not state.get('reason'):
             first = activity_nav.observe(mode, frame, task, hit)
             if first:
                 status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, matcher)
@@ -187,15 +196,41 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         now = monotonic()
         if page in ('unknown', 'transition'):
             previous = None
-            if now - last_seen > 18:
+            partial_hand = mode == 'vine' and bool(state.get('reason'))
+            if partial_hand:
+                # 桌面标志仍在，但一张牌或次数不清。重新读整帧，不沿用残缺状态。
+                starting = False
+                if rereads < reread_limit:
+                    rereads += 1
+                    read_pass = rereads
+                    task.info_set('重新识别', f"{rereads}/{reread_limit} · {state['reason']}")
+                    task.sleep(.65)
+                    continue
+            if partial_hand or now - last_seen > 18:
+                if mode == 'vine':
+                    save = getattr(task, 'screenshot', None)
+                    if callable(save):
+                        guard()
+                        cropped = frame.copy()
+                        cropped[1024:, :440] = 0
+                        save(name='红藤未识别', frame=cropped)
+                    if rereads:
+                        return f"已重新识别 {rereads} 次，{state.get('reason','未确认红藤画面')}，停止操作"
                 return '未确认活动画面，停止操作' if not last_click else f'「{last_click[1]}」后未确认活动画面，已停止'
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):
             return state['label']
+        if rereads and (page != 'hand' or previous is not None):
+            task.info_set('重新识别', f'已恢复 · 复核 {rereads} 次')
+            rereads = 0
+        if page != 'hand':
+            read_pass = 0
         last_seen = now
         point = state.get('click')
         label = state.get('label', page)
+        if mode == 'vine' and page == 'hand':
+            shop_checked = False
         if mode == 'vine' and page == 'hand' and pending_hand:
             # 结算动画中已选牌会先落下。只有对应次数扣减才是本手提交回执。
             counter, before = pending_hand
@@ -207,7 +242,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 continue
         if page == 'result':
             if not played:
-                if last_click is None or now-changed > 10:
+                if last_click is None or last_click[0] == 'loss_summary' or now-changed > 10:
                     return '当前停在结算页，不重复提交'
                 task.sleep(.15)
                 continue
@@ -262,7 +297,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             # 仅在原页原目标仍清晰可见时重试。牌序、已选、弃牌和出牌次数均在签名中。
             card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
                     and len(state.get('cards', ())) == 8 and state.get('selected') is not None)
-            safe_retry = (card or (mode == 'vine' and page == 'challenge'))
+            safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary')))
             retry = (safe_retry and same and signature == previous
                      and retried < retry_limit and now-changed >= retry_delay)
             if signature != previous or (same and not retry):
@@ -272,6 +307,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if mode == 'vine' and page == 'challenge' and not same:
                     # 开场时文字先到位，右侧卡片仍在入场。等动画后再取一帧复核。
                     task.sleep(1.45)
+                elif page == 'loss_summary' and not same:
+                    task.sleep(1.1)
                 elif card and pending_hand and not same:
                     # 弃牌次数先更新，补牌动画结束后手牌才能被选中。
                     task.sleep(.75)
@@ -283,6 +320,22 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 point = (point[0], 938)
             if page != 'result' and not point_allowed(mode, page, point):
                 return '操作目标超出已确认区域'
+            if (mode == 'vine' and page == 'shop' and not shop_checked
+                    and task.config.get('使用秘密线索升级牌型') is True):
+                from src.daily_flow.modules.vine_shop import handle_shop
+
+                def shop_frame():
+                    sample = read_frame()
+                    return sample, matcher(sample)
+
+                shop_checked = True
+                updated = handle_shop(task, native, lease, journal, shop_frame, guard)
+                if updated:
+                    player.levels.update(updated)
+                    task.info_set('本局升级', str(updated))
+                previous = None
+                changed = monotonic()
+                continue
             # 结算仅接受已定位的无消耗控件。复查当前文字，以免动画将按钮换成领奖。
             if page == 'result':
                 x,y = point
@@ -303,7 +356,21 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         return '下一关附近有其他提示，未点击'
             journal.assert_clear()
             guard()
-            native.click_client('activity_'+page, point, guard)
+            if page == 'loss_summary':
+                def still_stats():
+                    guard()
+                    if getattr(native, 'point', None) != point:
+                        return
+                    # 光标已定位。若此时切到道具页，不能按到下方的重试按钮。
+                    live = matcher(read_frame())
+                    if not (live('vine_failed', 806,140,1114,251,.85)
+                            and live('vine_summary_score',610,467,860,586,.84)
+                            and live('vine_summary_type',1082,469,1306,572,.84)):
+                        raise RuntimeError('统计页已切换，停止本次点击')
+                native.click_client('activity_'+page, point, still_stats)
+            else:
+                native.click_client('activity_'+page, point, guard)
+            read_pass = 0
             retried = retried+1 if retry else 0
             if retry:
                 task.info_set('本次重试', f'{label} · {retried}/{retry_limit}')
@@ -311,7 +378,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if page == 'hand' and point[1] == 692:
                     counter = 'plays' if state['action'] == 'play' else 'discards'
                     pending_hand = (counter, state[counter])
-                elif card or page in ('round', 'round_win', 'shop', 'result'):
+                elif card or page in ('round', 'round_win', 'loss_summary', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
             last_click, changed = identity, monotonic()
@@ -323,6 +390,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     else:
                         marked_last = False
                 player = player_cls()
+                shop_checked = False
                 played = False
                 raced = False
                 entered_coffee = False

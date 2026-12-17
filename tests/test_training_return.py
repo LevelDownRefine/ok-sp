@@ -30,7 +30,7 @@ class ReturnTests(TestCase):
             ex._last_frame_time += 1
             return NS(shape=(1080, 1920, 3))
         self.task = NS(executor=ex, check_exit_policy=Mock(), sleep=Mock(), next_frame=frame,
-                       config={tr.TARGET: tr.EXERCISE, tr.ALLOW: True, tr.BUDGET: 60},
+                       config={tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.DOUBLE},
                        _daily_simple_confirmed=True)
         self.gateway = ActionGateway(self.task, NoPendingJournal())
 

@@ -13,7 +13,7 @@ _RADIUS = _X**2 + _Y**2
 _RING = (_RADIUS > 35**2) & (_RADIUS < 44**2)
 RECEIPT_WINDOW = .8
 DONE_MARKS = ('objective_done', 'objective_done_1', 'objective_done_2',
-              'objective_done_3', 'objective_done_4')
+              'objective_done_3', 'objective_done_4', 'objective_done_5')
 
 
 def _ultimate_lit(frame, dx, dy):
@@ -46,6 +46,19 @@ def center_parry(hit):
     # 保留旧包中已确认的、同时包含图标和文字的亮底和暗底模板。
     return any(hit(name, 920, 668, 1001, 770, threshold=threshold)
                for name, threshold in zip(PARRY_MARKS, (.94, .88)))
+
+
+def _timed_objective(hit):
+    # 同一行的字在浅色天空前会加深描边。两种底色均须同时看到计时器。
+    return (hit('combat_objective', 54, 235, 275, 308, threshold=.67)
+            or hit('combat_objective_light', 54, 235, 275, 308, threshold=.78))
+
+
+def training_visible(frame, hit):
+    """历练入口和战斗循环共享同一套限时目标条件。"""
+    return bool(hit('combat_clock', 870, 140, 999, 214, threshold=.74)
+                and _timed_objective(hit)
+                and hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71))
 
 
 class Player:
@@ -83,7 +96,7 @@ class Player:
         # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
         timed = bool(find('clock', 870, 140, 999, 214, .74))
         if timed:
-            if not (find('objective', 54, 235, 275, 308, .67)
+            if not (_timed_objective(hit)
                     or find('boss', 54, 235, 275, 308, .80)):
                 return unknown
         else:
@@ -108,15 +121,16 @@ class Player:
 
         # 同步平移的两种 HUD 布局。右侧说明只能证明所处场景。
         lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
-        if not (right('shift', (1767, 614, 1856, 655), .67)
+        center = (getattr(task, 'config', {}).get(OPTIONAL['parry']) is True and center_parry(hit))
+        if not (center or right('shift', (1767, 614, 1856, 655), .67)
+                or right('shift_key', (1789, 608, 1860, 660), .80)
                 or right('guard_hint', (1780, 568, 1859, 616), .73)
                 or lock_hint):
             return unknown
         parry, dodge = (bool(name in self.prompts and find(name+'_prompt', *self.prompts[name], .94))
                          for name in ('parry', 'dodge'))
         # 简化模式时缓：必须是居中鼠标右键图案和「化解」提示。背景闪光不参与判断。
-        if getattr(task, 'config', {}).get(OPTIONAL['parry']) is True:
-            parry |= center_parry(hit)
+        parry |= center
         if parry and dodge:
             return unknown
         e = right('e_lit', (1775, 834, 1844, 909), .77)
@@ -395,7 +409,7 @@ class AttackHold:
                 raise RuntimeError('普攻释放失败，停止战斗任务') from self.error
 
 
-def run_combat(task, native, lease, journal):
+def run_combat(task, native, lease, journal, *, training=False):
     from time import monotonic
     from src.daily_flow.activities import check_key_runtime
     from src.daily_flow.estate_runner import FrameGate
@@ -409,6 +423,8 @@ def run_combat(task, native, lease, journal):
     first_mode = None
     total = 0
     parries = 0
+    attacks = held_frames = 0
+    lost = False
     prompts = 0
     previous_prompt = False
 
@@ -471,13 +487,24 @@ def run_combat(task, native, lease, journal):
                     return '战斗目标类型发生变化，停止当前场次'
                 entered = True
                 last_seen = now
-            elif now-last_seen > (6 if entered else 45):
+                if lost:
+                    task.info_set('战斗识别', '已恢复')
+                    lost = False
+            elif training and entered and hit('combat_clock', 870, 140, 999, 214, .74):
+                # 此帧没有足够信息操作，但倒计时仍在，不可提前去找奖励。
+                last_seen = now
+                if not lost:
+                    task.info_set('战斗识别', '计时仍在，已松键等候战斗提示恢复')
+                    lost = True
+            elif now-last_seen > ((12 if training else 6) if entered else 45):
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
                 started = False
                 if action == 'attack':
                     started = attack_hold.start(native, guard)
+                    attacks += int(started)
+                    held_frames += 1
                     total += int(started)
                 else:
                     def attempted():
@@ -507,5 +534,6 @@ def run_combat(task, native, lease, journal):
                 raise
         finally:
             evidence.finish()
+            task.info_set('普攻统计', f'左键按下 {attacks} 次，长按请求 {held_frames} 帧，未核验伤害')
             task.info_set('技能回执', evidence.report())
             task.info_set('格挡统计', f'提示 {prompts} 段，右键派发 {parries} 次，格挡结果未核验')
