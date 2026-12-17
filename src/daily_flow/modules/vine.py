@@ -61,6 +61,18 @@ def skip_to_next(task):
             and config.get('当前关为末关') is False)
 
 
+RETRY_OPTION = '失败重挑战次数'
+
+
+def free_retry(state, retries, limit):
+    """失败页只认三按钮布局中间的重新挑战，右侧为行程领奖。"""
+    point = state.get('again')
+    if (state.get('page') == 'result' and state.get('won') is False
+            and type(limit) is int and 0 <= retries < limit <= 4 and point
+            and 900 <= point[0] <= 1020 and 955 <= point[1] <= 1020):
+        return '重新挑战', point
+
+
 def _result(frame, task, hit):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
@@ -81,9 +93,10 @@ def _result(frame, task, hit):
                 and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
             return {'page': 'stuck', 'label': f'竞秘成功，当前选中 {amount[1]} 份奖励，请手动选择领取或跳过'}
     again = None
-    if hit('exit', 536, 946, 714, 1031) and hit('cost', 1200, 891, 1410, 967):
+    cost = hit('cost', 1200, 891, 1410, 967)
+    if hit('exit', 536, 946, 714, 1031) and cost:
         again = hit('again', 848, 948, 1090, 1025, threshold=.84)
-    elif hit('exit_free', 595, 948, 811, 1020):
+    elif not cost and hit('exit_free', 595, 948, 811, 1020):
         again = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
     return {'page': 'result', 'won': not bool(lost), 'again': again, 'next': None, 'last': None}
 
@@ -141,6 +154,7 @@ class Player:
         elif page in ('round_win', 'win_settle', 'shop', 'round'):
             if self._submitted and self._submitted['action'] == 'play':
                 self.confirm_hand(self._submitted)
+                self.strategy.won_round(self._submitted['discards'])
             self._submitted = self._receipt = None
             if page in ('shop', 'round'):
                 self.new_round()

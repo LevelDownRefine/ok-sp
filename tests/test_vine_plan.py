@@ -152,3 +152,18 @@ class VinePlanTest(unittest.TestCase):
         self.assertTrue(player._dealt(new, (), 1, 2, (104, 1000)))
         self.assertTrue(player._dealt(new, (), 1, 2, (104, 1000)))
         self.assertEqual(player.strategy.seen, ['AS', 'AR'])
+
+    def test_round_growth_once_and_knower_ranking_on_low_balance(self):
+        p = vine.Player()
+        p.strategy.knowers = [dict(id='kuxiu', name='苦修')]
+        p.after_click(dict(page='hand', click=(1117,692), action='play', choice=(0,1),
+                           cards=('aB','aR'), plays=2, discards=3))
+        p.after_click(dict(page='round_win'))
+        p.after_click(dict(page='round_win'))
+        p.after_click(dict(page='shop'))
+        self.assertEqual(p.strategy.knowers[0]['mult'], 1.3)
+        low = Offer('散证', (10, 2), 3, (0, 222), (894, 697),
+                    name='孤独拉格', description='提升散证等级,+10传闻+2可信度')
+        self.assertIsNone(p.strategy.prefer([low]))
+        p.strategy.played['散证'] = 2
+        self.assertEqual(p.strategy.prefer([low]), low)

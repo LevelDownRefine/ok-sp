@@ -64,8 +64,11 @@ class VineTask(_ActivityTask):
         super().__init__(*args, **kwargs)
         self.description = '从大世界、主菜单或红蔷薇牌局启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
         self.default_config['使用秘密线索升级牌型'] = False
+        self.default_config[vine.RETRY_OPTION] = 3
+        self.config_type[vine.RETRY_OPTION] = {'min': 0, 'max': 4}
+        self.config_description[vine.RETRY_OPTION] = '领取次数为 0 时，失败后最多免费重开几次。0 关闭；通关后重新计数。'
         self.config_description['通关后进入下一关'] = '领取次数为 0 时，胜利后跳过行程奖励，退出结算并挑战新解锁的难度。标记末关后不自动切关。'
-        self.config_description['使用秘密线索升级牌型'] = '用本局秘密线索连续购买已识别的牌型升级、知情者和火漆印章，优先牌型升级。买满或余额不足时跳过，不刷新、不消耗账号资源。与空闲行程领奖分开。'
+        self.config_description['使用秘密线索升级牌型'] = '仅用本局线索，按常用牌型、知情者组合和余额选择升级或知情者，再考虑火漆印章。逐笔核实，不刷新。与行程领奖分开。'
 
     def run(self):
         from ok import og

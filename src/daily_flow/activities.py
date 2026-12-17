@@ -139,7 +139,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     features = task.executor.feature_set
     gate = FrameGate()
     player = player_cls()
+    losses = 0
     if mode == 'vine':
+        from src.daily_flow.modules.vine import RETRY_OPTION, free_retry
+        loss_limit = task.config.get(RETRY_OPTION, 0)
         task.vine_hand_count = None
     previous = last_click = None
     starting = True
@@ -288,6 +291,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         last_seen = now
         point = state.get('click')
         label = state.get('label', page)
+        loss_retry = False
         if mode == 'vine' and page == 'hand':
             shop_checked = False
             hand_count = state.get('hand_size', len(state.get('cards', ())))
@@ -361,6 +365,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         return f'已核验领取 {completed}/{count}，未确认重新挑战，停止'
                     task.sleep(.12)
                     continue
+            elif mode == 'vine' and state.get('won') is False:
+                route = free_retry(state, losses, loss_limit)
+                if not route:
+                    return f'竞秘失败，已重挑战 {losses} 次，未领奖；已达上限或未确认免费重挑战'
+                loss_retry = True
+                label, point = route
             else:
                 if mode == 'coffee':
                     route = (continuation(state, False, repeats, marked_last)
@@ -374,6 +384,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             played = True
         signature = (page, label, point, state.get('cards'), state.get('selected'),
                      state.get('plays'), state.get('discards'))
+        if mode == 'vine':
+            signature += (state.get('scores'), state.get('choice'), state.get('action'), state.get('won'))
         if point:
             # 按钮在悬停时可能偏移几像素。同一操作须等内容更新，不能靠坐标变化重发。
             identity = signature[:2] + signature[3:]
@@ -413,7 +425,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return sample, matcher(sample)
 
                 shop_checked = True
-                updated = handle_shop(task, native, lease, journal, shop_frame, guard)
+                updated = handle_shop(task, native, lease, journal, shop_frame, guard,
+                                      strategy=player.strategy)
                 if updated:
                     player.levels.update(updated)
                     task.info_set('本局升级', str(updated))
@@ -459,14 +472,26 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
                     guard()
                 native.click_client('activity_'+page, point, coffee_guard)
-            elif advancing or page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle'):
+            elif (advancing or page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle')
+                  or (mode == 'vine' and page in ('hand', 'result'))):
                 def still_on_page():
                     guard()
+                    if loss_retry and task.config.get(RETRY_OPTION, 0) != loss_limit:
+                        raise RuntimeError('失败重挑战次数已变更，未重开')
                     if getattr(native, 'point', None) is None:
                         return
                     # 指针落位后重读，以免切页时点到奖励或重试。
                     fresh = read_frame()
                     current = player.step(fresh, task, matcher(fresh))
+                    guard()
+                    if page == 'hand':
+                        if current != state:
+                            raise RuntimeError('红藤牌面或选中位置变化，未提交')
+                        return
+                    if page == 'result':
+                        if current != state or current.get('again') != point or label != '重新挑战':
+                            raise RuntimeError('红藤结算按钮变化，未重开')
+                        return
                     if current['page'] != page or current.get('click') != point or current.get('label') != label:
                         raise RuntimeError('红藤提示页已切换，停止本次点击')
                     if advancing and page == 'stage' and not next_stage_ready(fresh):
@@ -481,6 +506,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             if retry:
                 task.info_set('本次重试', f'{label} · {retried}/{retry_limit}')
             if mode == 'vine':
+                if hasattr(player, 'after_click'):
+                    player.after_click(state)
+                if page in ('win_settle', 'win_summary', 'skip_reward', 'exit_win'):
+                    losses = 0
                 if page == 'skip_reward':
                     advancing = 'skipped'
                 elif page == 'exit_win':
@@ -503,7 +532,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             last_click, changed = identity, monotonic()
             previous = None
             if page == 'result':
-                if not count:
+                if mode == 'vine':
+                    task.vine_hand_count = None
+                if loss_retry:
+                    losses += 1
+                    task.info_set('失败重挑战', f'{losses}/{loss_limit}')
+                elif not count:
                     if label == '重新挑战':
                         repeats -= 1
                     else:

@@ -38,9 +38,10 @@ def two_play_finish(choices, st, need, preferred):
                 return first
     return None
 
-def plan(cards,st,need):
+def plan(cards,st,need,*,choices=None):
     disc=st['disc'];plays=st['plays'];owned=names(st)
-    choices=advise.solve(cards,st,discards=disc)
+    if choices is None:
+        choices=advise.solve(cards,st,discards=disc)
     best=choices[0];goal=need/max(plays,1)
     if '双射之冠' in owned:
         pair=next((b for b in choices if b['牌型'] in PAIR),None)

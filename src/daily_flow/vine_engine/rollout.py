@@ -213,8 +213,9 @@ def preserves_flush_draw(cards, st, base):
     return any(len(group)>=4 for group in suits.values())
 
 
-def plan(cards, st, need, stats, *, kickers=False):
-    base = strategy.plan(cards,st,need)
+def plan(cards, st, need, stats, *, kickers=False, base=None, choices=None):
+    if base is None:
+        base = strategy.plan(cards,st,need,choices=choices)
     kind, _, b = base
     plays, disc = st['plays'], st['disc']
     if (kind=='play' and b['分数']>=need) or (plays==1 and not disc):
@@ -227,7 +228,8 @@ def plan(cards, st, need, stats, *, kickers=False):
         return base
     if plays>3 or (plays>1 and b['分数']*plays >= need*(.95 if plays==3 else 1.2)):
         return base
-    choices = advise.solve(cards,st,discards=disc)
+    if choices is None:
+        choices = advise.solve(cards,st,discards=disc)
     if plays==2 and strategy.two_play_finish(choices,st,need,b):
         return base
     actions = candidates(cards,st,base,choices)

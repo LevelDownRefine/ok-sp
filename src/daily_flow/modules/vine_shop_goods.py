@@ -85,10 +85,17 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
                 if not include_full and getattr(task, 'vine_hand_count', None) != 8:
                     continue
                 special = 'hand_limit'
+            elif (name in ('节俭', '苦修', '穷途之冠', '最后一战')
+                  and '剩余' in effect and '次数' in effect
+                  and not re.search(r'(?:手牌|出牌次数|弃牌次数)(?:上限)?[+-]', effect)
+                  and any(word in effect for word in ('传闻', '可信度'))):
+                # 条件引用剩余次数，没有增加或减少操作次数。
+                pass
             elif any(word in effect for word in ('手牌', '出牌次数', '弃牌次数')):
                 # 只放行已有读牌/计数能力覆盖的知情者，避免买后改变操作规则。
                 continue
-            elif not any(word in effect for word in ('传闻', '可信度')):
+            elif (not any(word in effect for word in ('传闻', '可信度'))
+                  and not (name == '同盟' and '同一花色' in effect)):
                 continue
         elif not any(word in effect for word in ('传闻', '花色', '印记', '效果')):
             continue

@@ -78,6 +78,12 @@ class Strategy:
                 if k['name'] == '饱和集' and five:
                     k['red'] = k.get('red', 0) + 4
 
+    def won_round(self, discards):
+        if discards >= 3:
+            for k in self.knowers:
+                if k['name'] == '苦修':
+                    k['mult'] = round(k.get('mult', 1) + .3, 2)
+
     def rate(self, offer):
         slots = 5
         if offer.category == 'white':

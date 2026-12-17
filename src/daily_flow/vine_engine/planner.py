@@ -37,11 +37,13 @@ def plan(cards, st, need, stats, tol=TOL):
         r, total = map(int, str(st.get('cur_round')).split('/'))
         left = total - r
     except ValueError:
-        left = 8
-    reference = lambda: mc.plan(cards, st, need, stats)
+        left = 0  # 未读到回合时只优化本回合，避免假定后续商店数量。
+    # 同一决策共用组合和基础行动，避免将抽牌搜索重复运行两次。
+    choices = advise.solve(cards, st, discards=disc)
+    base = strategy.plan(cards, st, need, choices=choices)
+    reference = lambda: mc.plan(cards, st, need, stats, base=base, choices=choices)
     if left <= 0:
         return reference()                       # final round: no shop left, pure survival
-    base = strategy.plan(cards, st, need)
     kind, _, b = base
     if plays == 1 or not disc or (kind == 'play' and b['分数'] >= need):
         return reference()
@@ -51,7 +53,6 @@ def plan(cards, st, need, stats, tol=TOL):
     if len(pool) < 5 * (plays + disc - 1):
         return reference()
     ref = reference()
-    choices = advise.solve(cards, st, discards=disc)
     actions = [ref]
     keys = {(ref[0], tuple(sorted(ref[1])))}
     for a in mc.candidates(cards, st, base, choices):
