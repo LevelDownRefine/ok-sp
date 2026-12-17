@@ -65,6 +65,14 @@ class TrainingScrollTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.native.hotel_scroll(self.guard, 4, lambda: True)
 
+    def test_hand_hover_guard_only_sees_current_click_position(self):
+        seen = []
+        self.native.point = (581,965)
+        with patch.object(self.native, 'click') as click:
+            self.native.click_client('activity_hand', (691,965), lambda: seen.append(self.native.point))
+            self.assertEqual(seen, [None,(691,965)])
+            click.assert_called_once()
+
     def test_tracked_walk_releases_on_interruption_and_rejects_unguarded_long_press(self):
         from src.daily_flow.modules.hotel import _walk
         import numpy as np

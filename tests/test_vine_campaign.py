@@ -78,6 +78,19 @@ class CampaignTests(unittest.TestCase):
         self.assertFalse(self.inputs)
         self.assertIsNone(self.players[0]._submitted)
 
+    def test_confirmed_selection_uses_next_hover_frame_and_checks_for_change(self):
+        hand = dict(page='hand', cards=tuple('aR aB kG qR tY 8Y 5G 3B'.split()),
+                    hand_size=8, selected=(), choice=(0, 1), action='play', plays=3,
+                    discards=1, scores=(123, 6000), label='选择第1张', click=(581,965))
+        second = dict(hand, selected=(0,), label='选择第2张', click=(691,965))
+        with patch.object(vine.Player, 'selection_confirmed', side_effect=lambda s: s == second):
+            self.simulate([hand]*3 + [second]*2)
+            self.assertEqual(self.inputs, [('activity_hand',(581,965)),('activity_hand',(691,965))])
+            self.inputs.clear()
+            with self.assertRaisesRegex(RuntimeError,'牌面或选中位置变化'):
+                self.simulate([hand]*3 + [second, dict(second, scores=(124,6000))])
+            self.assertEqual(self.inputs, [('activity_hand',(581,965))])
+
     def test_strategy_reaches_shop_only_when_enabled(self):
         shop = dict(page='shop', label='下一回合', click=(1209,968))
         with patch('src.daily_flow.modules.vine_shop.handle_shop', return_value={}) as handle:

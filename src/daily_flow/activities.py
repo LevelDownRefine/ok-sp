@@ -259,6 +259,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             hand_timeout = awaiting_vine and pending_hand and not state.get('reason')
             partial_hand = mode == 'vine' and bool(state.get('reason'))
             if partial_hand:
+                # 抬牌动画尚未结束，仅短等新帧，不降低识别阈值、不补点。
+                if last_click and last_click[0] == 'hand' and not pending_hand and now-changed < .45:
+                    task.sleep(.045)
+                    continue
                 # 桌面标志仍在，但一张牌或次数不清。重新读整帧，不沿用残缺状态。
                 starting = False
                 if rereads < reread_limit:
@@ -396,7 +400,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary','win_summary')))
             retry = (safe_retry and same and signature == previous
                      and retried < retry_limit and now-changed >= retry_delay)
-            if signature != previous or (same and not retry):
+            # 单张已按预期抬起/落下，当前帧和下次悬停帧即可构成双帧核验。
+            # 首张、补牌、未生效重试、出牌和弃牌继续走完整稳定检查。
+            following = (card and not same and not pending_hand and not read_pass
+                         and hasattr(player, 'selection_confirmed') and player.selection_confirmed(state))
+            if (signature != previous and not following) or (same and not retry):
                 if same and now-changed > 7:
                     return f'「{label}」后界面未变化，已停止'
                 previous = signature
@@ -406,8 +414,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 elif page in ('loss_summary','win_summary') and not same:
                     task.sleep(1.1)
                 elif card and pending_hand and not same:
-                    # 弃牌次数先更新，补牌动画结束后手牌才能被选中。
-                    task.sleep(.75)
+                    # Player 已核实两帧新手牌及次数；补牌末尾还要等控件稳定。
+                    task.sleep(.25)
                 else:
                     task.sleep(.35 if mode == 'vine' and page == 'stage' else .06)
                 continue
@@ -558,7 +566,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     task.info_set('剩余领取次数', count-completed)
                 else:
                     task.info_set('剩余重复次数', repeats)
-            task.sleep(.30 if mode=='vine' else .14)
+            task.sleep(.12 if card else .30 if mode=='vine' else .14)
         elif 'keys' in state:
             if (mode, page) == ('coffee', 'pause'):
                 if (business != coffee.FAST or not allow_end or state['keys'] != ('esc',)

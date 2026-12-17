@@ -249,8 +249,9 @@ class LiveInput(PynputInteraction):
         x, y = point
         if not (0 <= x < 1920 and 0 <= y < 1080):
             raise RuntimeError('目标超出客户区')
-        guard()
+        # guard 通过 point 判断是否已悬停。不得把上次的光标位置当作本次落位。
         self.point = None
+        guard()
         self.clickable()
         w, h = self.size
         client = round(x*w/1920), round(y*h/1080)
@@ -262,7 +263,7 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('坐标不一致或遮挡')
         self.move(*client)
         self.point = client
-        time.sleep(.09)
+        time.sleep(.045 if action == 'activity_hand' and y in (780, 938, 965) else .09)
         guard()
         self.clickable()
         self.click(name=action, down_time=.06)
