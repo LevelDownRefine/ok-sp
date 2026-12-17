@@ -14,12 +14,12 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.21 测试版" src="https://img.shields.io/badge/beta-v0.0.21-917334">
+  <img alt="v0.0.22 测试版" src="https://img.shields.io/badge/beta-v0.0.22-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
-  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.21">测试版下载</a> ·
+  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.22">测试版下载</a> ·
   <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">常规版下载</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·
@@ -38,9 +38,9 @@
 - **安装版** 下载以 `-http-update.exe` 结尾的安装程序，安装后从快捷方式启动。
 - **便携版** 下载文件名含 `-full-` 的 ZIP，完整解压并双击 `ok-sp.exe`。不要重命名启动器或拆开 data 目录。
 
-具备本地授权模板时，可以在任务页单独测试[单场自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。实验功能尚未通过实机验收，不加入一键日常。按住 **F10** 可停止当前任务输入。
+具备本地授权模板时，可以在任务页单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
 
-**v0.0.21 测试重点**　三个小游戏可以从大世界、主菜单或活动现场启动。红藤秘弈在已有进度时只选「继续游戏」，新局选「开始竞秘」，识别回合胜利后继续。战斗格挡改为同时核对中央右键图标和「化解」文字。新增流程已用实录画面回放，仍需实机验证。
+**v0.0.22 测试重点**　一键日常可选一场直达历练。三个小游戏保留独立入口，可从大世界、主菜单或现场启动。白日大道教堂北区默认跑两圈。消耗精力和空闲行程的领奖默认关闭。新增操作仍需实机验证。
 
 ## 一键日常
 
@@ -53,6 +53,8 @@
 2. 打开 `ok-sp.exe`。若游戏以管理员身份运行，确认信任本包后以管理员身份启动助手。启动和连接不会自动领奖。
 3. 在「任务 → 手动」选择第一项「一键日常」。默认按城市地产、活动签到、邮件、城中漫游及足迹的顺序运行。「侦探行令」默认关闭，勾选后最后执行。需要单测时只保留目标模块。点一次「运行任务」，不要切换窗口或操作键鼠。
 4. 看结果窗或 `reports/daily/`。领取结果不明时保留 `configs/daily-pending.json` 或 `configs/estate-pending.txt` 并停止。先人工核账，确认结果后再退出助手并归档对应记录。不要换目录重复尝试。
+
+**可选历练**　「历练目标」默认为「不刷」。选中目标、允许三阶双倍领奖并设精力上限 60 后，在邮件之后、漫游之前执行一场。仅在地图有单个「快速移动」且副本名称一致时继续。出现双按钮或最近图钉提示会停手。实战锻炼有完整录像回放，其余四项只验证到地图，入口需现场确认相同三阶布局。
 
 没有检测到游戏窗口时，使用 TapTap 国服桌面快捷方式的用户可点「启动游戏（TapTap）」。仅支持已核对的「白银之城.url」，最长等待 120 秒自动连接。登录、验证码和更新由你完成。已有窗口时仍然直接连接。连接成功后需手动运行一次任务。
 

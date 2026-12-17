@@ -53,6 +53,18 @@ class VineTask(_ActivityTask):
     start_page = '「红蔷薇」关卡选择或牌局中'
     templates = ['sp_auto_'+key for key in vine.NEEDS]
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.default_config.update({'自动领取红藤奖励': False, '本轮空闲行程上限': 0})
+        self.config_type['本轮空闲行程上限'] = {'min': 0, 'max': 5, 'step': 5}
+        self.description = '从大世界、主菜单或红蔷薇牌局启动，优先续局。开启领奖并设置 5 点上限后，失败结算也会领取一次。'
+
+    def run(self):
+        from src.daily_flow.modules import vine_reward
+        self.templates = ['sp_auto_'+key for key in vine.NEEDS + (
+            vine_reward.NEEDS if self.config['自动领取红藤奖励'] else ())]
+        super().run()
+
 
 class RidingTask(_ActivityTask):
     title, mode, player = '皇家骑术竞技赛', 'riding', riding.Player
@@ -61,10 +73,13 @@ class RidingTask(_ActivityTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.default_config['仅测试首圈'] = True
-        self.description = '从大世界、主菜单或白日大道教堂北区赛前及首圈启动。默认过首圈后停手，请及时接管。'
+        self.default_config.update({'仅测试首圈': False, '自动领取骑术奖励': False, '本轮空闲行程上限': 0})
+        self.config_type['本轮空闲行程上限'] = {'min': 0, 'max': 25, 'step': 25}
+        self.description = '从大世界、主菜单或白日大道教堂北区启动。默认跑两圈，绿条满时加速。领奖须开启并将行程上限设为 25。'
 
     def run(self):
+        from src.daily_flow.modules import riding_reward
         self.templates = ['sp_auto_'+key for key in riding.NEEDS + (
-            riding.LAP_NEEDS if self.config['仅测试首圈'] else ())]
+            riding.LAP_NEEDS if self.config['仅测试首圈'] else ()) + (
+            riding_reward.NEEDS if self.config['自动领取骑术奖励'] else ())]
         super().run()

@@ -7,6 +7,9 @@ from src.daily_flow.modules.pc_ui import HOME, MENU, read_pc
 ROUTES = {'coffee': coffee_nav, 'vine': vine_nav, 'riding': riding_nav}
 CARDS = {'coffee': (100, 723, 274, 850), 'riding': (380, 723, 598, 850),
          'vine': (695, 723, 887, 850)}
+# 底部文字只确认活动名称，交互目标限定在同列图案内。
+CARD_ART = {'coffee': (98, 441, 308, 646), 'riding': (392, 424, 590, 633),
+            'vine': (689, 428, 882, 641)}
 AREAS = {'city': (370, 544, 534, 646), 'hub': (850, 324, 1066, 491)}
 LABELS = {'menu': '打开主菜单', 'city': '城中动向', 'hub': '万能事务',
           'coffee': '咖啡工坊', 'vine': '红藤秘弈', 'riding': '皇家骑术竞技赛',
@@ -33,9 +36,16 @@ def observe(mode, frame, task, hit, local_only=False):
     if hub and hit('activity_income', 425, 491, 617, 687, .83) and hit(
             'activity_insights', 1256, 491, 1510, 687, .83):
         return 'hub', hub
-    card = hit('activity_'+mode, *CARDS[mode])
-    if card and any(hit('activity_'+name, *box) for name, box in CARDS.items() if name != mode):
-        return mode, card
+    label = hit('activity_'+mode, *CARDS[mode])
+    if not label or not any(hit('activity_'+name, *box) for name, box in CARDS.items() if name != mode):
+        return None
+    art = hit('activity_'+mode+'_art', *CARD_ART[mode], threshold=.85)
+    if not art or abs(art[0]-label[0]) > 38 or not 215 <= label[1]-art[1] <= 280:
+        return None
+    # 点击后图案先变暗，标签和归一化匹配分数仍可能很高。
+    x, y = art
+    if (frame[y-75:y+75, x-75:x+75, :3].min(axis=2) > 126).sum() >= 500:
+        return mode, art
     return None
 
 
@@ -44,7 +54,8 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         return
     route = ROUTES[mode]
     if first[0] in ('menu', 'city', 'hub', mode):
-        needed = (*route.NEEDS, 'activity_'+mode, 'activity_hub', 'activity_city', 'hud_h')
+        needed = (*route.NEEDS, 'activity_'+mode, 'activity_'+mode+'_art',
+                  'activity_hub', 'activity_city', 'hud_h')
         if mode == 'coffee':
             needed += ('coffee_enter_hint', 'coffee_enter_key')
         if not all(task.executor.feature_set.feature_exists('sp_auto_'+k) for k in needed):
@@ -58,7 +69,12 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
     last, previous, moved = None, first, 0
     start = monotonic()
     while True:
-        task.sleep(.07)
+        # 入场动画还未结束时标签和图案也可能命中。先等动画，再用新帧复核。
+        if previous and previous[0] == mode:
+            task.sleep(.70)
+            guard()
+        else:
+            task.sleep(.07)
         frame = read_frame()
         current = observe(mode, frame, task, matcher(frame),
                           local_only=last in (mode, 'course', 'travel', 'approach', 'near',
@@ -88,7 +104,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         elif key in ('interact', 'talk', 'join') and target == 'f':
             native.activity_keys(('f',), .06, lambda: guard(holding=True))
         else:
-            l, t, r, b = {**AREAS, mode: CARDS[mode], **route.AREAS}[key]
+            l, t, r, b = {**AREAS, mode: CARD_ART[mode], **route.AREAS}[key]
             if not (l <= target[0] < r and t <= target[1] < b):
                 return '活动导航按钮位置异常'
             native.click_client('activity_'+key, target, guard)
