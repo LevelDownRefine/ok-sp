@@ -495,15 +495,20 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if page == 'hand':
                         # 悬停动画可能让牌角短暂倾斜。只在点选单张前补读，不重发点击，
                         # 已读出的冲突、出牌、弃牌以及页面变化均立即拦截。
-                        if card and current == {'page':'unknown','reason':'手牌未读全'}:
-                            task.info_set('牌局状态', '悬停时牌角未读全，等待核对原牌位')
-                            for _ in range(2):
-                                task.sleep(.06)
-                                fresh = read_frame()
-                                current = player.step(fresh, task, matcher(fresh))
-                                guard()
-                                if current != {'page':'unknown','reason':'手牌未读全'}:
-                                    break
+                        if card and player.incomplete_hand(current):
+                            task.info_set('牌局状态', f"悬停时{current['reason']}，重新核对原牌位")
+                            try:
+                                for attempt in range(1, min(3, reread_limit)+1):
+                                    task.sleep(.06)
+                                    fresh = read_frame()
+                                    # 仅补读期间沿用普通重识别的两档容差，不能影响下一次操作。
+                                    player.read_pass = max(read_pass, min(attempt,2))
+                                    current = player.step(fresh, task, matcher(fresh))
+                                    guard()
+                                    if not player.incomplete_hand(current):
+                                        break
+                            finally:
+                                player.read_pass = read_pass
                         if current != state:
                             detail = current.get('reason') or current['page']
                             raise RuntimeError(f'红藤牌面或选中位置变化，未提交（{label}：{detail}）')

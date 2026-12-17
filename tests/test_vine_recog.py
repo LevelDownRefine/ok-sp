@@ -81,6 +81,9 @@ class RecognitionTests(unittest.TestCase):
         card = frame[790:980,x-28:x+83]
         card[:] = cv2.warpAffine(card,cv2.getRotationMatrix2D((65,95),-6,1),(111,190))
         self.assertEqual(recog.read_hand(frame,_hit(cards,(0,))),(cards,(0,)))
+        # 反光造成少量白边缺口，实际牌角和花色仍清晰。
+        frame[793:820,x+42:x+46] = 120
+        self.assertEqual(recog.read_hand(frame,_hit(cards,(0,))),(cards,(0,)))
         wrong = cards[:4]+('jY',)+cards[5:]
         self.assertIsNone(recog.read_hand(frame,_hit(wrong,(0,))))
         with patch.object(recog,'_rank_scores',side_effect=[

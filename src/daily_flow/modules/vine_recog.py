@@ -104,17 +104,18 @@ def _rank(frame, x, y, templates):
         return None
     edge = frame[793:820,x:x+72,:3].min(axis=2) > 215
     heights = edge.argmax(axis=0)
-    if heights.min() < 6 or heights.max() > 24:
+    valid = (heights >= 5) & (heights <= 25)
+    if valid.sum() < 66:
         return None
     slope = (np.median(heights[-12:])-np.median(heights[:12])) / 60
     intercepts = heights - slope*np.arange(72)
-    if not .04 <= abs(slope) <= .13 or np.std(intercepts) > 1:
+    if not .03 <= abs(slope) <= .16 or np.std(intercepts[valid]) > 1.4:
         return None
     rotation = cv2.getRotationMatrix2D((33,28), round(np.degrees(np.arctan(slope))), 1)
     upright = cv2.warpAffine(gray, rotation, (65,57), borderMode=cv2.BORDER_REPLICATE)
     corrected = _rank_scores(upright, templates)
-    if (corrected[0][1] == rank and corrected[0][0] >= max(.82, score+.03)
-            and corrected[1][0] < .8 and corrected[0][0] - corrected[1][0] >= .10):
+    if (corrected[0][1] == rank and corrected[0][0] >= .78 and corrected[0][0] > score
+            and corrected[1][0] < .8 and corrected[0][0] - corrected[1][0] >= .08):
         return rank
 
 

@@ -153,6 +153,11 @@ class Player:
     def selection_confirmed(self, state):
         return self._confirmed is state
 
+    @staticmethod
+    def incomplete_hand(state):
+        return state.get('page') == 'unknown' and state.get('reason') in (
+            '手牌未读全', '出牌按钮未确认', '出牌或弃牌剩余次数未读全', '我方或对方分数未确认')
+
     def confirm_hand(self, state):
         self.strategy.receipt(state, self.levels)
         self._key = None

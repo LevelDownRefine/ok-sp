@@ -106,14 +106,27 @@ class CampaignTests(unittest.TestCase):
                     hand_size=8, selected=(0,), choice=(0,4,5,6,7), action='play', plays=3,
                     discards=2, scores=(4225,8000), label='选择第5张', click=(1021,965))
         unread = dict(page='unknown',reason='手牌未读全')
-        self.simulate([hand,hand,unread,unread,hand])
+        self.simulate([hand,hand,unread,dict(page='unknown',reason='出牌或弃牌剩余次数未读全'),
+                       dict(page='unknown',reason='我方或对方分数未确认'),hand])
         self.assertEqual(self.inputs,[('activity_hand',(1021,965))])
+        self.assertEqual(self.players[0].read_pass,0)
         self.inputs.clear()
         for changed in (dict(hand,selected=(0,2)), dict(hand,plays=2), dict(page='result'), unread):
             with self.assertRaisesRegex(RuntimeError,'未提交'):
-                self.simulate([hand,hand,unread,unread,changed,hand])
+                self.simulate([hand,hand,unread,unread,unread,changed,hand])
             self.assertFalse(self.inputs)
         submit = dict(hand,selected=hand['choice'],click=(1117,692),label='出牌·双发')
         with self.assertRaisesRegex(RuntimeError,'未提交'):
             self.simulate([submit,submit,unread,submit])
+        self.assertFalse(self.inputs)
+
+    def test_hover_never_rereads_a_conflicting_selection(self):
+        hand = dict(page='hand', cards=tuple('jG 9G 7G 5R 4Y 4B 2R 2B'.split()),
+                    hand_size=8,selected=(0,),choice=(0,4,5,6,7),action='play',plays=3,
+                    discards=2,scores=(4225,8000),label='选择第5张',click=(1021,965))
+        conflict = dict(page='unknown',reason='选牌后牌面、位置或次数不一致，未提交')
+        with self.assertRaisesRegex(RuntimeError,'未提交'):
+            self.simulate([hand,hand,dict(page='unknown',reason='出牌按钮未确认'),conflict,hand])
+        self.assertEqual(self.players[0].step.call_count,4)
+        self.assertEqual(self.players[0].read_pass,0)
         self.assertFalse(self.inputs)
