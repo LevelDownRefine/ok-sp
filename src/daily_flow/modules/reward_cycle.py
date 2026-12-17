@@ -294,9 +294,10 @@ class RewardModule:
             features = task.executor.feature_set
             if scope == PC:
                 from src.daily_flow.modules.pc_ui import templates
-                frame = task.next_frame()
+                from src.resolution import normalize_frame
+                frame = normalize_frame(task.next_frame())
                 if frame is None or frame.shape[:2] != (1080, 1920):
-                    raise FlowError('新模块需要完整 1920×1080 客户区')
+                    raise FlowError('未取得受支持的16:9客户区截图')
                 if not features or not features.check_size(frame) or any(
                         not features.feature_exists(name) for name in templates(self.mode, required_only=True)):
                     raise FlowError('当前本地模板不完整')

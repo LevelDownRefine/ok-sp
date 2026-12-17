@@ -35,8 +35,9 @@ class EstateModule:
         def next_image():
             driver.check()
             frame = task.next_frame()
-            gate.accept(frame, task.executor)
-            if (frame.shape[:2] != driver.size[::-1]
+            frame = gate.accept(frame, task.executor, client_size=driver.size)
+            from src.resolution import supported_size
+            if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size)
                     or task.executor.method.hwnd_window is not driver.hwnd_window
                     or driver.hwnd_window.hwnd != driver.target):
                 raise RuntimeError('截图或绑定发生变化。')

@@ -15,6 +15,7 @@ from ok.device.interaction_methods.pynput import PynputInteraction
 
 from src.config import GAME_CLASS, GAME_EXE
 from src.estate_run import BONUS, ESC, INCOME, button
+from src.resolution import client_point, supported_size
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,8 @@ class LiveInput(PynputInteraction):
         self.identity = _selected
         self.target = _selected.hwnd
         self.size = _selected.size
+        if not supported_size(self.size):
+            raise RuntimeError(f'暂不支持客户区 {self.size}。请使用 1280×720、1600×900、1920×1080、2560×1440 或 3840×2160，无黑边。')
         self._training_scrolled = False
         self.pending = None
         self.check_window(capture.hwnd_window)
@@ -267,14 +270,15 @@ class LiveInput(PynputInteraction):
     def training_turn(self, direction, guard):
         # 仅在战后看到目标方向时由历练调用。一次短水平移动，不点击、不抓取鼠标。
         step = {'left': -100, 'right': 100, 'left_small': -25, 'right_small': 25}.get(direction)
-        if step is None or self.size != (1920, 1080):
+        if step is None or not supported_size(self.size):
             raise RuntimeError('历练视角方向或尺寸不明')
+        step = round(step*self.size[0]/1920)
         guard()
         self.point = None
         self.clickable()
         pos = win32gui.GetCursorPos()
         x,y = win32gui.ScreenToClient(self.target, pos)
-        if (not (0 <= x < 1920 and 0 <= x+step < 1920 and 0 <= y < 1080)
+        if (not (0 <= x < self.size[0] and 0 <= x+step < self.size[0] and 0 <= y < self.size[1])
                 or win32gui.WindowFromPoint(pos) != self.target
                 or win32gui.WindowFromPoint((pos[0]+step,pos[1])) != self.target):
             raise RuntimeError('鼠标位置或目标被遮挡，未调整视角')
@@ -289,10 +293,11 @@ class LiveInput(PynputInteraction):
         """仅下翻一次潜质探索列表。调用方重新识别卡片，本操作不点选。"""
         if self._training_scrolled:
             raise RuntimeError('本次已下翻历练列表，不重复滚动')
-        if (self.size != (1920, 1080) or not isinstance(point, tuple) or len(point) != 2
+        if (not supported_size(self.size) or not isinstance(point, tuple) or len(point) != 2
                 or not all(type(n) is int for n in point)
                 or not (1120 <= point[0] < 1190 and 650 <= point[1] < 690)):
             raise RuntimeError('历练滚动位置超出已确认区域')
+        point = client_point(point, self.size)
 
         def check():
             guard()

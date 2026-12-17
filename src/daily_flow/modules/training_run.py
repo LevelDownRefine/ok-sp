@@ -1,6 +1,7 @@
 """国服历练。每次仅处理所选关卡一场，按明确授权的倍率结算一次。"""
 from dataclasses import dataclass, replace
 from time import monotonic
+from src.resolution import supported_size
 
 from src.daily import words_from_boxes
 from src.training import _energy
@@ -441,8 +442,8 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     def sample(reward=False):
         nonlocal checked
         guard()
-        frame = gate.accept(task.next_frame(), task.executor)
-        if (frame.shape[:2] != (1080,1920) or native.size != (1920,1080)
+        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('历练窗口或客户区变化')

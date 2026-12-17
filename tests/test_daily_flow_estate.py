@@ -343,6 +343,16 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             no_stamp.accept(fake, SimpleNamespace())
 
+    def test_frame_gate_checks_raw_client_size_before_scaling(self):
+        gate = FrameGate()
+        frame = SimpleNamespace(shape=(720, 1280, 3))
+        self.assertIs(gate.accept(frame, client_size=(1280, 720)), frame)
+        with self.assertRaisesRegex(RuntimeError, '不一致'):
+            FrameGate().accept(frame, client_size=(1920, 1080))
+        with self.assertRaisesRegex(RuntimeError, '不一致'):
+            FrameGate().accept(SimpleNamespace(shape=(800, 1280, 3)),
+                               client_size=(1280, 800))
+
     def test_real_estate_run_through_shared_runner(self):
         driver = FakeDriver()
         flow = EstateRun(monotonic(), stop_uncertain=False)

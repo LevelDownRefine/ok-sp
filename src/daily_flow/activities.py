@@ -5,6 +5,7 @@ from time import monotonic, sleep
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.estate_runner import FrameGate
 from src.daily_flow.modules.reward_ui import Feature, unique_hit
+from src.resolution import normalize_frame, supported_size
 
 # 仅允许录像中见过的交互区。红藤桌边服务只允许下一回合。
 AREAS = {
@@ -146,11 +147,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
 
     def read_frame():
         guard()
-        frame = gate.accept(task.next_frame(), task.executor)
-        if (frame.shape[:2] != (1080,1920) or native.size != (1920,1080)
+        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
-            raise RuntimeError('活动窗口或客户区发生变化')
+            h,w=frame.shape[:2]
+            raise RuntimeError(f'活动截图 {w}×{h}，客户区 {native.size}。需要受支持的16:9尺寸，窗口重连后请重启任务。')
         return frame
 
     def matcher(frame):
@@ -427,7 +429,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             if page == 'brew' and state.get('target_y'):
                 from src.daily_flow.modules.coffee import heat_release
                 def release():
-                    live = native.capture.get_frame_for_probe(.04)
+                    live = normalize_frame(native.capture.get_frame_for_probe(.04))
                     return heat_release(live, state['target_y']) is not False
                 native.activity_keys(('space',), 1.1, lambda: guard(holding=True), release_when=release)
             else:
