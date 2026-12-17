@@ -112,6 +112,17 @@ class CombatReadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Player({'parry': (0,0,1920,1080)})
 
+    def test_center_parry_parts_require_aligned_icon_and_text(self):
+        from src.daily_flow.modules.combat import OPTIONAL, center_parry
+        options = {OPTIONAL['parry']: True}
+        self.markers.add('parry_icon')
+        self.assertFalse(self.detect(options)['parry'])
+        self.markers.add('parry_text')
+        self.assertTrue(self.detect(options)['parry'])
+        self.assertFalse(self.detect()['parry'])
+        shifted = {'combat_parry_icon': (960, 705), 'combat_parry_text': (970, 735)}
+        self.assertFalse(center_parry(lambda name, *a, **kw: shifted.get(name)))
+
     def test_center_parry_requires_enabled_option_combat_and_combined_marker(self):
         from src.daily_flow.modules.combat import OPTIONAL, PARRY_MARKS
         self.markers.update(('guard_hint','lock_hint'))
