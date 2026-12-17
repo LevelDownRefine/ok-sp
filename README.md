@@ -14,7 +14,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.26 本机测试" src="https://img.shields.io/badge/local-v0.0.26-917334">
+  <img alt="v0.0.27 本机测试" src="https://img.shields.io/badge/local-v0.0.27-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -40,7 +40,7 @@
 
 具备本地授权模板时，可以在任务页单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
 
-**v0.0.26 本机测试**　历练按首个锁定档的上一档选择难度，预览锁档也能切回。红藤整局失败后识别统计页并点一次空白继续。手牌和次数读不清时默认重新识别 3 次，出牌、弃牌和领奖不重试。
+**v0.0.27 本机测试**　历练识别浅色背景上的战斗目标，战后按可见奖励指引转向。红藤按分差和剩余手数选择出牌或弃牌，支持使用局内秘密线索升级。失败统计页等提示稳定再继续，出牌、弃牌、升级和领奖不重复提交。
 
 一键日常可选一场直达历练。三个小游戏从大世界、主菜单或现场单独启动。设置「领取次数」后，每次扣减和奖励都核验成功才计数。默认 0 不领奖。红藤每次消耗 5 点空闲行程，失败结算也可能领取。咖啡每次 20 点，白日大道两圈每次 25 点。连续重赛仍需实机验证。
 
