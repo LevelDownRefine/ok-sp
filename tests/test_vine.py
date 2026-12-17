@@ -10,7 +10,7 @@ class VineTests(unittest.TestCase):
         seen = {'vine_failed','vine_summary_score','vine_summary_type','vine_summary_blank'}
         def step():
             return player.step(frame,None,lambda key,*a,**k: (960,1000) if key in seen else None)
-        self.assertEqual(step()['click'], (960,908))
+        self.assertEqual(step()['click'], (960,1000))
         for key in tuple(seen):
             seen.remove(key)
             self.assertNotIn('click', step())

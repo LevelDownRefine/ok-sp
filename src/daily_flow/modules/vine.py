@@ -101,6 +101,7 @@ class Player:
     def __init__(self):
         self._key = self._choice = None
         self.read_pass = 0
+        self.levels = {}
 
     def step(self, frame, task, hit):
         unknown = {'page': 'unknown'}
@@ -121,13 +122,14 @@ class Player:
         if match('items', 837, 353, 1082, 465, threshold=.84):
             return _result(frame, task, match)
         if match('failed', 806, 140, 1114, 251, threshold=.85):
-            # 整局失败先显示统计页，下一屏才有退出、重试、领奖。按空白处避开底部按钮行。
+            # 先显示统计页，待底部提示完全出现后再继续。下一屏有独立的领奖和重试。
+            prompt = match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
             if (match('summary_score', 610, 467, 860, 586, threshold=.84)
                     and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
-                    and match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
+                    and prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021
                     and not match('cost', 1200, 891, 1410, 967)):
                 self._key = None
-                return {'page':'loss_summary', 'click':(960,908), 'label':'竞秘失败 · 点击空白继续'}
+                return {'page':'loss_summary', 'click':prompt, 'label':'竞秘失败 · 点击空白继续'}
             return unknown
         if match('stage_title', 62, 13, 284, 131):
             return _stage(frame, match)
@@ -173,12 +175,15 @@ class Player:
         plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .84)
         if discards is None or plays is None:
             return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
-        key = cards, discards, plays
+        key = cards, discards, plays, tuple(sorted(self.levels.items()))
         if key != self._key:
             scores = _text(frame, task, (1496, 137, 1882, 181))
             nums = re.findall(r'\d+', scores)
             needed = int(nums[1])-int(nums[0]) if len(nums) == 2 and '我方' in scores and '对方' in scores else None
-            self._choice = choose(cards, discards, plays, needed)
+            self._choice = choose(cards, discards, plays, needed, levels=self.levels)
+            if callable(getattr(task, 'info_set', None)):
+                task.info_set('牌局决策', f'还差 {needed if needed is not None else "未知"}，'
+                              f'出牌余 {plays}，弃牌余 {discards}，{self._choice[2]} 估分 {self._choice[3]}')
             self._key = key
         action, chosen, kind, points = self._choice
         wanted = set(chosen)

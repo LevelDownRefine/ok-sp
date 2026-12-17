@@ -55,13 +55,16 @@ class VineTask(_ActivityTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.description = '从大世界、主菜单或红蔷薇牌局启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
+        self.default_config['使用秘密线索升级牌型'] = False
+        self.config_description['使用秘密线索升级牌型'] = '每次桌边服务至多用 3 枚本局线索升级一次，不刷新。与空闲行程领奖分开。'
 
     def run(self):
         from ok import og
-        from src.daily_flow.modules import vine_reward
+        from src.daily_flow.modules import vine_reward, vine_shop
         self.vine_retry = og.global_config.get_config('高级')
         self.templates = ['sp_auto_'+key for key in vine.NEEDS + (
-            vine_reward.NEEDS if self.config['领取次数'] else ())]
+            vine_reward.NEEDS if self.config['领取次数'] else ()) + (
+            vine_shop.NEEDS if self.config.get(vine_shop.OPTION) is True else ())]
         super().run()
 
 

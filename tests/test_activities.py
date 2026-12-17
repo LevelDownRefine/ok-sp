@@ -154,7 +154,7 @@ class ActivityCases(unittest.TestCase):
         native.click_client.assert_called_once()
 
     def test_failure_stats_advance_once_without_retry_or_claim(self):
-        summary = dict(page='loss_summary', label='竞秘失败 · 点击空白继续', click=(960,908))
+        summary = dict(page='loss_summary', label='竞秘失败 · 点击空白继续', click=(960,1004))
         end = dict(page='result', won=False)
         for prefix in ([], [dict(page='hand',click=(1117,692),label='出牌·散证',action='play',plays=1)]*2):
             native,_ = self.simulate(prefix+[summary]*5+[end], 'vine')
@@ -162,6 +162,14 @@ class ActivityCases(unittest.TestCase):
             self.assertEqual(keys.count('activity_loss_summary'),1)
             self.assertNotIn('vine_claim', keys)
             self.assertNotIn('activity_result', keys)
+
+    def test_failure_prompt_retry_only_while_same_statistics_visible(self):
+        summary = dict(page='loss_summary', label='竞秘失败 · 点击空白继续', click=(960,1004))
+        with patch('src.daily_flow.activities.monotonic',side_effect=(n/10 for n in range(500))):
+            native,_ = self.simulate([summary]*14+[dict(page='result',won=False)],'vine',
+                                     options={'红藤重试次数':1})
+        self.assertEqual([c.args[:2] for c in native.click_client.call_args_list],
+                         [('activity_loss_summary',(960,1004))]*2)
 
     def test_vine_reset_selection_is_not_an_action_receipt(self):
         for action, label, point, count in [('play', '出牌·散证', (1117,692), 'plays'),
