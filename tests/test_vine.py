@@ -4,6 +4,18 @@ from src.daily_flow.modules import vine
 
 
 class VineTests(unittest.TestCase):
+    def test_challenge_rejects_moving_and_pressed_states(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3), np.uint8)
+        markers = {'vine_title':(158,65), 'vine_rose':(375,391), 'vine_challenge':(1681,940)}
+        def read():
+            return vine.Player().step(frame,None,lambda key,*a,**kw:markers.get(key))
+        self.assertNotIn('click',read())
+        frame[916:965,1521:1828] = 210
+        self.assertEqual(read()['click'],(1681,940))
+        markers['vine_challenge']=(1681,942)
+        self.assertNotIn('click',read())
+
     def test_stage_actions_require_distinct_layouts(self):
         class Frame:
             shape = (1080, 1920, 3)

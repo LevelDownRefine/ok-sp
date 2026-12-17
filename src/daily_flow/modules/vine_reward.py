@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.modules.coffee_reward import claim_allowed
 from src.daily_flow.modules.riding_reward import _energy
 
 NEEDS = ('vine_reward_claim', 'vine_reward_preview', 'vine_reward_coin')
@@ -55,9 +56,7 @@ def read_reward(frame, task, hit):
 
 def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     def enabled():
-        limit = task.config.get('本轮空闲行程上限')
-        return (task.config.get('自动领取红藤奖励') is True and
-                type(budget) is int and type(limit) is int and budget == limit == COST)
+        return claim_allowed(task.config, budget, COST)
 
     def check():
         lease.assert_valid()

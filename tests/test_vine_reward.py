@@ -16,8 +16,7 @@ class VineRewardTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
         self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
-        self.task = SimpleNamespace(config={'自动领取红藤奖励': True, '本轮空闲行程上限': 5},
-                                    sleep=Mock())
+        self.task = SimpleNamespace(config={'领取次数': 1}, sleep=Mock())
         self.native, self.guard = Mock(), Mock()
         self.lease = SimpleNamespace(assert_valid=Mock())
         self.before = Reward('ready', '竞秘失败', 240, (1306, 988))
@@ -29,11 +28,12 @@ class VineRewardTest(unittest.TestCase):
                           lambda: next(reads, None), self.guard, budget)
 
     def test_exact_permission_limit_and_button(self):
-        for value in (0, 4, 6, True, 5.):
+        with patch.dict(self.task.config, {'自动领取红藤奖励': True, '本轮空闲行程上限': 5}, clear=True):
+            self.assertEqual(self.attempt(), 0)
+        for value in (0, 4, 6, 10, True, 5.):
             self.assertEqual(self.attempt(budget=value), 0)
-        for field, wrong in [('自动领取红藤奖励', 1), ('自动领取红藤奖励', False),
-                             ('本轮空闲行程上限', 0), ('本轮空闲行程上限', 10)]:
-            with patch.dict(self.task.config, {field:wrong}):
+        for wrong in (True, False, 0, 11, '2', -1):
+            with patch.dict(self.task.config, {'领取次数': wrong}):
                 self.assertEqual(self.attempt(), 0)
         self.guard.assert_not_called()
         for value in (None, self.after, replace(self.before, outcome='回合胜利'),
@@ -49,11 +49,13 @@ class VineRewardTest(unittest.TestCase):
             self.assertEqual((name, point), ('vine_claim',(1306,988)))
             guard()
         self.native.click_client.side_effect = click
-        for outcome in ('竞秘失败', '竞秘胜利', '竞秘成功'):
-            before = replace(self.before, outcome=outcome)
-            after = replace(self.after, outcome=outcome)
-            cost = self.attempt(before, before, before, None, after, None, after, after)
+        self.task.config['领取次数'] = 3
+        for i, outcome in enumerate(('竞秘失败', '竞秘胜利', '竞秘成功')):
+            before = replace(self.before, outcome=outcome, energy=240-i*5)
+            after = replace(self.after, outcome=outcome, energy=235-i*5)
+            cost = self.attempt(before, before, before, None, after, None, after, after, budget=15-i*5)
             self.assertEqual(cost, 5)
+            self.assertEqual(self.attempt(after, budget=10-i*5), 0)
             self.native.click_client.assert_called_once()
             self.assertFalse(self.journal.has_pending())
             self.native.click_client.reset_mock()

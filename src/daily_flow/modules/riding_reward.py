@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import re
 
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.modules.coffee_reward import claim_allowed
 
 NEEDS = ('ride_reward_claim', 'ride_reward_coin')
 COST = 25
@@ -66,12 +67,9 @@ def read_reward(frame, task, hit, *, debit_only=False):
 
 
 def claim_once(task, native, lease, journal, read, guard, budget) -> int:
-    """本轮最多扣 25 行程。结果不明保留 journal，不能用支付页的旧坐标重试。"""
+    """本次只核验一笔 25 行程。结果不明保留 journal，不能用支付页的旧坐标重试。"""
     def enabled():
-        limit = task.config.get('本轮空闲行程上限', 0)
-        return (task.config.get('自动领取骑术奖励') is True
-                and task.config.get('仅测试首圈') is False
-                and type(limit) is int and limit == COST and type(budget) is int and budget == COST)
+        return task.config.get('仅测试首圈') is False and claim_allowed(task.config, budget, COST)
 
     def check():
         lease.assert_valid()

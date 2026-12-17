@@ -92,6 +92,15 @@ class ActivityCases(unittest.TestCase):
         native,_ = self.simulate([end])
         native.click_client.assert_not_called()
 
+    def test_vine_challenge_waits_then_rechecks_before_single_click(self):
+        challenge = dict(page='challenge', click=(1681,940), label='挑战红蔷薇')
+        done = dict(page='stuck', label='结束')
+        native, _ = self.simulate([challenge, dict(page='transition'), done], 'vine')
+        native.click_client.assert_not_called()
+        native, _ = self.simulate([challenge]*5+[done], 'vine')
+        native.click_client.assert_called_once()
+        self.assertEqual(native.click_client.call_args.args[:2], ('activity_challenge', (1681,940)))
+
     def test_machine_and_business_tab_cannot_activate_unrelated_keys(self):
         self.assertTrue(point_allowed('coffee','stage',(178,123)))
         self.assertFalse(point_allowed('coffee','stage',(368,124)))

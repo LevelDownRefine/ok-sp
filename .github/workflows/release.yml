@@ -22,6 +22,12 @@ jobs:
         run: |
           if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a release tag' }
           if (-not (Select-String -LiteralPath src/config.py -SimpleMatch "VERSION = '$env:GITHUB_REF_NAME'")) { throw 'Version mismatch' }
+      - name: Use ok-sp artwork for the native launcher
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path icons -Force | Out-Null
+          Copy-Item -LiteralPath assets/ok-sp.ico -Destination icons/icon.ico
+          Copy-Item -LiteralPath assets/ok-sp.png -Destination icons/icon.png
       - name: Build PyAppify ZIP and update index
         uses: ok-oldking/pyappify-action@b5cdc88a19d855e43e60810f1d93e1638f991323
         with:

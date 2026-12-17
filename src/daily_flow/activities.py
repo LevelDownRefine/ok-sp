@@ -93,8 +93,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     repeats = int(task.config['末关额外次数'])
     marked_last = task.config['当前关为末关'] is True
     advance = task.config['通关后进入下一关'] is True
-    budget = task.config.get('本轮空闲行程上限', 0)
-    rounds = task.config.get('本轮最多局数', 1) if mode == 'coffee' else None
+    count = task.config.get('领取次数', 0)
+    if type(count) is not int or not 0 <= count <= 10:
+        return '领取次数须为 0 到 10 的整数'
+    if count:
+        from src.daily_flow.modules import coffee_reward, vine_reward, riding_reward
+        reward = {'coffee': coffee_reward, 'vine': vine_reward, 'riding': riding_reward}[mode]
+        task.info_set('本轮行程上限', count * reward.COST)
     reward_checked = False
     entered_coffee = False
     race = None
@@ -114,6 +119,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
 
     def guard(holding=False):
         lease.assert_valid()
+        if type(task.config.get('领取次数', 0)) is not int or task.config.get('领取次数', 0) != count:
+            raise RuntimeError('领取次数已变更，停止本轮')
         if holding or race is not None:
             check_key_runtime(task)
         else:
@@ -140,14 +147,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     if mode == 'riding':
         from src.daily_flow.modules.riding_input import RaceKeys
         race = controls.enter_context(RaceKeys(native, lambda: guard(holding=True)))
-        if task.config.get('自动领取骑术奖励') is True:
-            if task.config.get('仅测试首圈') is not False:
-                return '自动领奖需要关闭「仅测试首圈」'
-            if type(budget) is not int or budget != 25:
-                return '自动领取骑术奖励需将本轮空闲行程上限设为 25'
-    if mode == 'vine' and task.config.get('自动领取红藤奖励') is True:
-        if type(budget) is not int or budget != 5:
-            return '自动领取红藤奖励需将本轮空闲行程上限设为 5'
+        if count and task.config.get('仅测试首圈') is not False:
+            return '自动领奖需要关闭「仅测试首圈」'
     while True:
         frame = read_frame()
         if not checked:
@@ -202,67 +203,46 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return '当前停在结算页，不重复提交'
                 task.sleep(.15)
                 continue
-            claim_ride = (mode == 'riding' and raced and state.get('skip')
-                          and task.config.get('自动领取骑术奖励') is True and budget == 25)
-            claim_vine = (mode == 'vine' and task.config.get('自动领取红藤奖励') is True
-                          and budget == 5)
-            if claim_ride or claim_vine:
+            if count and not reward_checked:
+                if mode == 'riding' and not (raced and state.get('skip')):
+                    return '未确认本轮骑术完赛可领奖，已停止'
                 if result_before != state:
                     result_before = state
-                    task.sleep(.12 if claim_ride else .45)
+                    task.sleep(.45 if mode == 'vine' else .18)
                     continue
-                if claim_ride:
-                    from src.daily_flow.modules import riding_reward as reward
-                    name = '骑术'
-                else:
-                    from src.daily_flow.modules import vine_reward as reward
-                    name = '红藤'
 
                 def reward_frame(**kwargs):
                     sample = read_frame()
                     return reward.read_reward(sample, task, matcher(sample), **kwargs)
 
+                budget = (count-completed) * reward.COST
                 cost = reward.claim_once(task, native, lease, journal, reward_frame, guard, budget)
-                if not cost:
-                    return f'{name}费用或奖励未确认，未领取'
-                budget -= cost
-                spent += cost
-                task.info_set('本轮已核验行程消耗', spent)
-                return f'{name}结算，已核验 {cost} 点行程扣减和 {reward.AMOUNT} 道具回执'
-            if mode == 'coffee' and not reward_checked:
-                if type(rounds) is not int or not 1 <= rounds <= 31:
-                    return '咖啡局数设置无效'
-                if task.config.get('自动领取咖啡奖励') is True and type(budget) is int and 20 <= budget <= 300:
-                    if state != result_before:
-                        result_before = state
-                        task.sleep(.18)
-                        continue
-                    from src.daily_flow.modules.coffee_reward import claim_once, read_reward
-
-                    def reward_frame():
-                        sample = read_frame()
-                        return read_reward(sample, task, matcher(sample))
-
-                    cost = claim_once(task, native, lease, journal, reward_frame, guard, budget)
-                    if not cost:
-                        return '结算未确认或行程不足，未提交领取'
-                    budget -= cost
-                    spent += cost
-                    task.info_set('本轮已核验行程消耗', spent)
+                if cost != reward.COST:
+                    return f'奖励或行程未确认，已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程'
                 completed += 1
+                spent += cost
                 reward_checked = True
-                task.info_set('营业已结算', completed)
-                if completed >= rounds:
-                    return f'营业结算 {completed} 局，核验消耗 {spent} 点空闲行程'
-                if spent:
-                    # 领取后按钮位置变化，重新取帧。绝不复用领奖前的重试坐标。
-                    previous = None
+                task.info_set('已核验领取', f'{completed}/{count}')
+                task.info_set('本轮已核验行程消耗', spent)
+                if completed == count:
+                    return f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程，末笔道具 {reward.AMOUNT}'
+                # 领取按钮原位可能已变成重新挑战。只使用到账后新识别的页面。
+                previous = None
+                changed = monotonic()
+                continue
+            if count:
+                point = state.get('again')
+                if not point or not (1150 <= point[0] <= 1260 and 955 <= point[1] <= 1020):
+                    if now-changed > 5:
+                        return f'已核验领取 {completed}/{count}，未确认重新挑战，停止'
+                    task.sleep(.12)
                     continue
-            # 下一关和末关须来自当前玩法的专用本地模板，不从页码或列表位置推断。
-            route = result_route(state, mode, hit, advance, repeats, marked_last)
-            if not route:
-                return f'到达结算页，已停止。本轮核验消耗 {spent} 点空闲行程'
-            label, point = route
+                label = '重新挑战'
+            else:
+                route = result_route(state, mode, hit, advance, repeats, marked_last)
+                if not route:
+                    return '到达结算页，未领取。本轮核验消耗 0 点空闲行程'
+                label, point = route
         if page in ('race','hand','beans','extras','brew','foam','round','round_win','shop','finish','score'):
             played = True
         signature = (page, label, point, state.get('cards'), state.get('selected'),
@@ -274,7 +254,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if identity == last_click and now-changed > 7:
                     return '点击后界面未变化，已停止'
                 previous = signature
-                task.sleep(.25 if mode == 'vine' and page == 'stage' else .06)
+                if mode == 'vine' and page == 'challenge' and identity != last_click:
+                    # 开场时文字先到位，右侧卡片仍在入场。等动画后再取一帧复核。
+                    task.sleep(1.45)
+                else:
+                    task.sleep(.35 if mode == 'vine' and page == 'stage' else .06)
                 continue
             if page != 'result' and not point_allowed(mode, page, point):
                 return '操作目标超出已确认区域'
@@ -309,15 +293,21 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             last_click, changed = identity, now
             previous = None
             if page == 'result':
-                if label == '重新挑战':
-                    repeats -= 1
-                else:
-                    marked_last = False
+                if not count:
+                    if label == '重新挑战':
+                        repeats -= 1
+                    else:
+                        marked_last = False
                 player = player_cls()
                 played = False
+                raced = False
+                entered_coffee = False
                 reward_checked = False
                 result_before = None
-                task.info_set('剩余重复次数', repeats)
+                if count:
+                    task.info_set('剩余领取次数', count-completed)
+                else:
+                    task.info_set('剩余重复次数', repeats)
             task.sleep(.30 if mode=='vine' else .14)
         elif 'keys' in state:
             if (mode, page) == ('coffee', 'enter'):
