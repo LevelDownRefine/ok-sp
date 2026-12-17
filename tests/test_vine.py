@@ -4,6 +4,25 @@ from src.daily_flow.modules import vine
 
 
 class VineTests(unittest.TestCase):
+    def test_gray_card_keeps_its_slot_but_ordinary_unreadable_card_blocks_play(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3), np.uint8)
+        slot = frame[814:968,1086:1169]
+        y,x = np.indices(slot.shape[:2])
+        pattern = (102 + 40*np.sin(x*.35 + 1.5*np.sin(y*.14)))[:, :, None]
+        def read():
+            with patch.object(vine, '_one', side_effect=['a','t','9','8','6',None,'4','4']), \
+                    patch.object(vine, '_suit', side_effect=['B','B','Y','B','B',None,'R','G']):
+                return vine.read_hand(frame, None)
+        slot[:] = pattern
+        self.assertEqual(read(), (('aB','tB','9Y','8B','6B',vine.MASKED,'4R','4G'), ()))
+        for fill in (0, 105, 235, (150,95,45)):
+            slot[:] = fill
+            self.assertIsNone(read())
+        slot[:] = pattern
+        slot[:60] = 255
+        self.assertIsNone(read())
+
     def test_tutorial_ignores_illustration_but_requires_frame_title_and_confirm(self):
         import numpy as np
         frame = np.zeros((1080, 1920, 3), np.uint8)

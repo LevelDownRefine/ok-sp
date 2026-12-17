@@ -1,7 +1,7 @@
 """红藤秘弈 · 红蔷薇。每次仅根据当前客户区给出一个动作，不发送输入。"""
 import re
 
-from src.daily_flow.modules.vine_rules import RANKS, VALUES, choose, score
+from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score
 
 KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
@@ -33,6 +33,24 @@ def _one(hit, keys, prefix, region, threshold):
     return found[0] if len(found) == 1 else None
 
 
+def _gray_card(frame, x, y):
+    """灰纹会流动，检查整张牌的灰度和纹理，不猜测被遮住的牌面。"""
+    import numpy as np
+    area = frame[y-13:y+141, x-10:x+73, :3].astype('int16')
+    if area.shape != (154, 83, 3):
+        return False
+    # 各段都应为中灰色，排除补牌时露出的桌布、空白卡面、黑色遮挡。
+    neutral = np.ptp(area, axis=2) <= 12
+    gray = area.mean(axis=2)
+    if neutral.mean() < .95 or not 65 <= gray.mean() <= 150 or not 15 <= gray.std() <= 55:
+        return False
+    for part in np.array_split(gray, 3):
+        if ((part > 45) & (part < 192)).mean() < .78 or part.std() < 10:
+            return False
+    # 连续纹路在横纵方向都存在，纯色蒙层或高频噪点不能作为牌位证据。
+    return all(1.5 < np.abs(np.diff(gray, axis=axis)).mean() < 24 for axis in (0, 1))
+
+
 def read_hand(frame, hit, count=8):
     if count not in (8, 9):
         return None
@@ -45,10 +63,13 @@ def read_hand(frame, hit, count=8):
             raised.append(i)
         rank = _one(hit, RANKS, 's' if up else 'r', (x-33, y-28, x+32, y+29), .825)
         suit = _suit(frame, x, y)
+        if not up and not rank and not suit and _gray_card(frame, x, y):
+            cards.append(MASKED)
+            continue
         if not rank or not suit or rank+suit in cards:
             return None
         cards.append(rank+suit)
-    if len(raised) > 5:
+    if len(raised) > 5 or count - cards.count(MASKED) < 5:
         return None
     return tuple(cards), tuple(raised)
 
@@ -225,7 +246,9 @@ class Player:
             needed = int(nums[1])-int(nums[0]) if len(nums) == 2 and '我方' in scores and '对方' in scores else None
             self._choice = choose(cards, discards, plays, needed, levels=self.levels)
             if callable(getattr(task, 'info_set', None)):
-                task.info_set('牌局决策', f'还差 {needed if needed is not None else "未知"}，'
+                hidden = '、'.join(str(i+1) for i, card in enumerate(cards) if card == MASKED)
+                skipped = f'跳过灰纹牌第{hidden}张，' if hidden else ''
+                task.info_set('牌局决策', skipped + f'还差 {needed if needed is not None else "未知"}，'
                               f'出牌余 {plays}，弃牌余 {discards}，{self._choice[2]} 估分 {self._choice[3]}')
             self._key = key
         action, chosen, kind, points = self._choice
