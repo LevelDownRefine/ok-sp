@@ -1,5 +1,6 @@
 """仅合成输入决策测试，无游戏素材，无系统按键。"""
 import unittest
+from types import SimpleNamespace
 try:
     import cv2
     import numpy as np
@@ -54,6 +55,48 @@ class CoffeeTest(unittest.TestCase):
         self.assertNotIn('click', self.step(*daily))
         self.frame[919:931, 1647:1665] = 230
         self.assertEqual(self.step(*daily)['page'], 'list')
+
+    def test_experimental_peak_requires_two_matching_menu_frames_and_does_not_start(self):
+        from src.daily_flow.modules.coffee import PEAK_OPTION
+
+        self.frame[105:138, 368:468] = 215
+        take_over = SimpleNamespace(config={PEAK_OPTION: True})
+
+        def see(*keys):
+            return self.player.step(self.frame, take_over, lambda name, x, y, r, b, threshold:
+                                    ((x+r)//2, (y+b)//2) if name.removeprefix('coffee_') in keys else None)
+
+        peak = ('daily', 'peak_tab', 'peak_title', 'start')
+        beans = ('beans', 'cups', 'fruit', 'medium')
+        self.assertEqual(see(*beans)['page'], 'unknown')
+        self.assertEqual(see(*peak)['page'], 'transition')
+        self.assertEqual(see(*beans)['page'], 'unknown')
+        self.assertEqual(see(*peak)['page'], 'transition')
+        waiting = see(*peak)
+        self.assertEqual(waiting['page'], 'peak_setup')
+        self.assertNotIn('click', waiting)
+        self.assertNotIn('keys', waiting)
+        self.assertEqual(see(*beans)['label'], '果香型')
+        self.assertEqual(see('daily','active','stage')['page'], 'unknown')
+        self.assertEqual(see(*beans)['page'], 'unknown')
+
+    def test_other_daily_stage_selects_only_unique_exact_training_card(self):
+        self.frame[101:142, 113:234] = 220
+        number = SimpleNamespace(name='理论与实践', x=8, y=10, width=90, height=18)
+        words = [number]
+        def ocr(frame, **kwargs):
+            self.assertEqual(frame.shape[:2], (59, 360))
+            self.assertEqual(kwargs, dict(threshold=.85, log=False, screenshot=False))
+            return words
+        task = SimpleNamespace(ocr=ocr)
+        hit = lambda name, x, y, r, b, threshold: ((x+r)//2, (y+b)//2) if name in (
+            'coffee_daily', 'coffee_active', 'coffee_start') else None
+        action = self.player.step(self.frame, task, hit)
+        self.assertEqual((action['page'], action['click']), ('daily_stage', (108,867)))
+        words.append(number)
+        self.assertNotIn('click', self.player.step(self.frame, task, hit))
+        words[:] = [SimpleNamespace(name='理论交流与实践', x=8, y=10, width=90, height=18)]
+        self.assertNotIn('click', self.player.step(self.frame, task, hit))
 
     def test_optional_entry_templates_do_not_block_existing_installations(self):
         from src.daily_flow.modules.coffee import templates

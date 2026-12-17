@@ -35,7 +35,11 @@ class CoffeeExtraTest(unittest.TestCase):
         self.frame[437:465, 1680:1708]=255
         self.frame[974:1003, 1644:1721]=220
         self.keys={'beans','cups','fruit','medium','vanilla','cream','next'}
-        self.assertEqual(player.step(self.frame,None,self.hit)['label'],'下一步')
+        offered = player.step(self.frame, None, self.hit)
+        self.assertEqual(offered['label'], '下一步')
+        self.assertIsNone(player.order)
+        player.did_click(offered)
+        self.assertEqual(player.step(self.frame, None, self.hit)['page'], 'transition')
         self.keys={'extras','syrup','wood','large','water'}
         self.frame[211:239, 1535:1563]=0
         self.frame[437:465, 1680:1708]=0
@@ -47,6 +51,27 @@ class CoffeeExtraTest(unittest.TestCase):
         self.assertIsNone(player.order)
         self.keys={'extras','syrup','wood','large','water'}
         self.assertEqual(player.step(self.frame,None,self.hit)['label'],'热水')
+
+    def test_next_order_does_not_inherit_previous_recipe_or_selection(self):
+        player = self.module.Player()
+        self.frame[337:352, 1446:1471] = 220
+        self.frame[974:1003, 1644:1721] = 220
+        self.frame[211:239, 1535:1563] = 255
+        self.frame[437:465, 1535:1563] = 255
+        self.keys = {'beans','cups','fruit','small','vanilla','next'}
+        player.did_click(player.step(self.frame, None, self.hit))
+        self.keys = {'extras','syrup','wood','large','water','next'}
+        self.frame[211:239, 1535:1563] = 0
+        self.frame[437:465, 1535:1563] = 255
+        decision = player.step(self.frame, None, self.hit)
+        self.assertEqual((decision['label'], decision['cards']), ('下一步', ('fruit','small','vanilla')))
+        player.did_click(decision)
+        self.assertNotIn('click', player.step(self.frame, None, self.hit))
+        self.frame[437:465, 1535:1563] = 0
+        self.keys = {'beans','cups','wood','large','water','next'}
+        fresh = player.step(self.frame, None, self.hit)
+        self.assertEqual((fresh['label'], fresh['cards'], fresh['selected']),
+                         ('木香型', ('wood','large','water'), ()))
 
     def test_gauge_reading_fallback(self):
         self.assertIsNone(self.module.heat_release(self.frame))
@@ -72,6 +97,11 @@ class CoffeeExtraTest(unittest.TestCase):
         self.assertIsNone(read(('260/300',),('消耗：','20'),('重新挑战',)))
         before=read(('260/300',),('消耗：','20'),('领取奖励',),('1/1','耗费空闲行程'),('20000',))
         self.assertEqual(before.state,'ready')
+        merged = read(('260/300',), ('消耗：20',), ('领取奖励',),
+                      ('1/1耗费空闲行程',), ('20000',))
+        self.assertEqual(merged, before)
+        self.assertIsNone(read(('260/300',), ('消耗：20', '额外'), ('领取奖励',),
+                               ('1/1耗费空闲行程',), ('20000',)))
         self.keys.add('paid')
         self.assertIsNone(read())
         self.keys={'complete','stars','paid','exit','again'}

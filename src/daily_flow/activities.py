@@ -8,7 +8,8 @@ from src.daily_flow.modules.reward_ui import Feature, unique_hit
 
 # 仅允许录像中见过的交互区。红藤桌边服务只允许下一回合。
 AREAS = {
-    'coffee': {'stage': [(105,90,265,155)], 'list': [(1523,881,1810,980)],
+    'coffee': {'stage': [(105,90,265,155)], 'daily_stage': [(55,848,415,907)],
+               'list': [(1523,881,1810,980)],
                'beans': [(1490,260,1815,524), (1590,953,1742,1023)],
                'extras': [(1490,260,1815,750), (1590,953,1742,1023)]},
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
@@ -114,6 +115,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         from src.daily_flow.modules import coffee_reward, vine_reward, riding_reward
         reward = {'coffee': coffee_reward, 'vine': vine_reward, 'riding': riding_reward}[mode]
         task.info_set('本轮行程上限', count * reward.COST)
+    peak_takeover = False
+    if mode == 'coffee':
+        from src.daily_flow.modules.coffee import PEAK_OPTION
+        peak_takeover = task.config.get(PEAK_OPTION) is True
+        if peak_takeover and count:
+            return '峰值接手不自动领奖，请将领取次数设为 0'
     reward_checked = False
     entered_coffee = False
     race = None
@@ -126,7 +133,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     gate = FrameGate()
     player = player_cls()
     previous = last_click = None
-    starting = True
+    starting = not peak_takeover
+    peak_prompted = False
     pending_hand = None
     shop_checked = False
     played = False
@@ -137,6 +145,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         lease.assert_valid()
         if type(task.config.get('领取次数', 0)) is not int or task.config.get('领取次数', 0) != count:
             raise RuntimeError('领取次数已变更，停止本轮')
+        if mode == 'coffee' and (task.config.get(PEAK_OPTION) is True) != peak_takeover:
+            raise RuntimeError('咖啡接手模式已变更，停止本轮')
         if holding or race is not None:
             check_key_runtime(task)
         else:
@@ -224,6 +234,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         save(name='红藤未识别', frame=cropped)
                     if rereads:
                         return f"已重新识别 {rereads} 次，{state.get('reason','未确认红藤画面')}，停止操作"
+                if mode == 'coffee' and state.get('reason'):
+                    return state['reason'] + '，已停止'
                 return '未确认活动画面，停止操作' if not last_click else f'「{last_click[1]}」后未确认活动画面，已停止'
             task.sleep(.08)
             continue
@@ -248,7 +260,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return '未确认出牌或弃牌次数减少，停止操作'
                 task.sleep(.08)
                 continue
+        if mode == 'coffee' and page == 'peak_setup':
+            if not peak_prompted:
+                task.info_set('当前操作', label)
+                peak_prompted = True
+            if now - changed > 30:
+                return '未见手动开始峰值营业，已停止'
+            task.sleep(.12)
+            continue
         if page == 'result':
+            if peak_takeover:
+                return '峰值营业已到结算，未点击领奖、退出或重新挑战'
             if not played:
                 if last_click is None or last_click[0] == 'loss_summary' or now-changed > 10:
                     return '当前停在结算页，不重复提交'
@@ -396,6 +418,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     continue
             else:
                 native.click_client('activity_'+page, point, guard)
+            if mode == 'coffee' and hasattr(player, 'did_click'):
+                player.did_click(state)
             read_pass = 0
             retried = retried+1 if retry else 0
             if retry:

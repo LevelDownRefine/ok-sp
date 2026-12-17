@@ -64,7 +64,7 @@ class ActivityCases(unittest.TestCase):
         self.assertIsNone(result_route(dict(end, last=False), 'vine', hit, True, 2, True))
         self.assertIsNone(result_route(dict(end, next=(410,90)), 'vine', hit, True, 2, False))
 
-    def simulate(self, views, mode='coffee', *, options=None, probe_click=None):
+    def simulate(self, views, mode='coffee', *, options=None, probe_click=None, settings=None, player=None):
         window = SimpleNamespace(hwnd=5)
         native = SimpleNamespace(hwnd_window=window, target=5, size=(1920,1080), check=Mock(),
                                  click_client=Mock(), activity_keys=Mock())
@@ -76,9 +76,10 @@ class ActivityCases(unittest.TestCase):
             executor._last_frame_time += 1
             return SimpleNamespace(shape=(1080,1920,3))
         config = {'总超时（秒）': 120, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False}
+        config.update(settings or {})
         task = SimpleNamespace(executor=executor, next_frame=next_frame, config=config,
                                info_set=Mock(), sleep=Mock(), vine_retry=options or {})
-        player = SimpleNamespace(step=Mock(side_effect=views))
+        player = player or SimpleNamespace(step=Mock(side_effect=views))
         with acquire_window_lease() as lease:
             result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
                                   mode, lambda: player, ())
@@ -92,6 +93,29 @@ class ActivityCases(unittest.TestCase):
         self.assertEqual(native.click_client.call_count,1)
         native.activity_keys.assert_not_called()
         native,_ = self.simulate([end])
+        native.click_client.assert_not_called()
+
+    def test_coffee_dispatch_callback_runs_only_after_confirmed_click(self):
+        first = dict(page='beans', label='下一步', click=(1648,989), cards=('fruit',))
+        changed = dict(first, cards=('wood',))
+        done = dict(page='stuck', label='完成')
+        player = SimpleNamespace(step=Mock(side_effect=[first,changed,changed,done]), did_click=Mock())
+        native, _ = self.simulate(None, player=player)
+        native.click_client.assert_called_once()
+        player.did_click.assert_called_once_with(changed)
+
+    def test_coffee_peak_never_dispatches_entry_retry_or_reward(self):
+        from src.daily_flow.modules.coffee import PEAK_OPTION
+        menu = dict(page='peak_setup', label='请手动开始')
+        slot = dict(page='beans', label='果香型', click=(1506,277))
+        result = dict(page='result', won=True, again=(960,989))
+        native, label = self.simulate([menu, menu, slot, slot, result],
+                                      settings={PEAK_OPTION: True, '末关额外次数': 5, '当前关为末关': True})
+        self.assertIn('未点击领奖', label)
+        self.assertEqual([call.args[:2] for call in native.click_client.call_args_list],
+                         [('activity_beans',(1506,277))])
+        native, label = self.simulate([], settings={PEAK_OPTION: True, '领取次数': 1})
+        self.assertIn('领取次数设为 0', label)
         native.click_client.assert_not_called()
 
     def test_vine_challenge_waits_then_rechecks_before_single_click(self):

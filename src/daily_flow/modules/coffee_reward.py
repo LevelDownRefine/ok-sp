@@ -56,10 +56,10 @@ def read_reward(frame, task, hit):
                 hit('coffee_again', 853, 946, 1067, 1039, .84)):
             return None
         # 分行取字，避开右侧指针与 1/1 上方的宝箱花纹。
-        if (_read(frame, task, 1190, 900, 1384, 953) != ('消耗:', '20')
+        if (''.join(_read(frame, task, 1190, 900, 1384, 953)) != '消耗:20'
                 or _read(frame, task, 1228, 958, 1346, 1012) != ('领取奖励',)):
             return None
-        if _read(frame, task, 895, 574, 1026, 657) != ('1/1', '耗费空闲行程'):
+        if ''.join(_read(frame, task, 895, 574, 1026, 657)) != '1/1耗费空闲行程':
             return None
         if _read(frame, task, 895, 705, 1034, 768) != (str(AMOUNT),):
             return None

@@ -44,7 +44,15 @@ class CoffeeTask(_ActivityTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = '从大世界、主菜单、咖啡机或营业中启动。每次领取消耗 20 点空闲行程。'
+        self.description = '从大世界、主菜单、咖啡机或日常营业中启动。日常每次领取消耗 20 点空闲行程。'
+        self.default_config[coffee.PEAK_OPTION] = False
+        self.config_description[coffee.PEAK_OPTION] = '打开游戏中的峰值营业页，启动本任务后在游戏中手动点开始制作。仅接手已识别的配方/制作步骤，不自动进场或领奖。'
+
+    def run(self):
+        self.templates = coffee.templates(required_only=True)
+        if self.config.get(coffee.PEAK_OPTION) is True:
+            self.templates += ['sp_auto_coffee_peak_tab', 'sp_auto_coffee_peak_title']
+        super().run()
 
 
 class VineTask(_ActivityTask):

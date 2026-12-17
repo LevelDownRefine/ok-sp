@@ -1,7 +1,9 @@
-"""咖啡工坊日常营业，国服 PC 1920×1080。只返回当前帧建议，不直接发键或领奖。"""
+"""咖啡工坊日常营业与峰值接手试验，国服 PC 1920×1080。只返回当前帧建议，不直接发键或领奖。"""
 import cv2
 import numpy as np
 from time import monotonic
+
+from src.daily import words_from_boxes
 
 _BEANS = ('fruit', 'wine', 'wood')
 _CUPS = ('small', 'medium', 'large')
@@ -15,6 +17,7 @@ _NAMES = dict(zip(_MARKS, ('果香型', '酒香型', '木香型', '小杯', '中
 _PAGES = ('beans', 'cups', 'extras', 'syrup', 'next', 'heat', 'powder', 'foam',
           'daily', 'active', 'stage', 'start', 'complete', 'stars', 'paid', 'skip', 'again', 'exit', 'claim')
 _ENTRY = ('daily_tab', 'peak_tab', 'peak_title', 'enter_hint', 'enter_key')
+PEAK_OPTION = '接手峰值营业（实验）'
 
 
 def templates(*, required_only=False):
@@ -22,22 +25,49 @@ def templates(*, required_only=False):
     return ['sp_auto_coffee_' + key for key in keys]
 
 
-def _business(frame, find):
+def _is_peak(frame, peak, theory, peak_title):
+    # 相同的日常文字在另一个标签仍存在，轮廓匹配不代表标签已选中。
+    return (bool(peak and peak_title) and not theory
+            and frame[105:138, 368:468, :3].mean() > 165
+            and frame[101:142, 113:234, :3].mean() < 70)
+
+
+def _known_daily_stage(frame, task):
+    # 录像中的「理论与实践」是第七张卡。仅文字唯一匹配时选卡，不借用关卡标题或坐标猜测。
+    ocr = getattr(task, 'ocr', None)
+    if not callable(ocr):
+        return None
+    x, y, r, b = 55, 848, 415, 907
+    boxes = ocr(frame=frame[y:b, x:r, :3], threshold=.85, log=False, screenshot=False)
+    matches = [word for word in words_from_boxes(boxes, r-x, b-y) if word.text == '理论与实践']
+    if len(matches) != 1 or not (0 <= matches[0].x < 1 and 0 <= matches[0].y < 1):
+        return None
+    return x+int(matches[0].x*(r-x)), y+int(matches[0].y*(b-y))
+
+
+def _business(frame, find, task=None, *, peak_takeover=False):
     # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页，不交付其启动按钮。
     daily = find('active', 64, 74, 296, 169)
     peak = find('peak_tab', 311, 79, 518, 164, .87)
     theory = find('stage', 526, 192, 841, 314)
     peak_title = find('peak_title', 1232, 185, 1532, 305)
-    if daily and not (peak or peak_title) and theory:
+    if peak_takeover:
+        if _is_peak(frame, peak, theory, peak_title):
+            return {'page': 'peak_setup', 'label': '已确认峰值营业，请在游戏中手动点开始制作'}
+        return {'page': 'unknown', 'reason': '请打开咖啡工坊的峰值营业页，再让助手接手'}
+    if daily and not peak_title and frame[101:142, 113:234, :3].mean() > 165:
+        if not theory:
+            stage = _known_daily_stage(frame, task)
+            if stage:
+                return {'page': 'daily_stage', 'click': stage, 'label': '选中理论与实践'}
+            return {'page': 'unknown', 'reason': '未确认理论与实践关卡，请先手动选中'}
         start = find('start', 1523, 881, 1810, 980, .85)
         # 按下后文字变暗，但归一化匹配分数不变。等待亮字，避免暗场误点。
-        if (start and frame[101:142, 113:234, :3].mean() > 165
-                and (frame[912:952, 1613:1725, :3].min(axis=2) > 175).sum() >= 125):
+        if start and (frame[912:952, 1613:1725, :3].min(axis=2) > 175).sum() >= 125:
             return {'page': 'list', 'click': start, 'label': '理论与实践 · 开始制作'}
-    if peak and peak_title and not (daily or theory):
+    if _is_peak(frame, peak, theory, peak_title):
         tab = find('daily_tab', 95, 84, 274, 159)
-        if (tab and frame[105:138, 368:468, :3].mean() > 165
-                and frame[101:142, 113:234, :3].mean() < 70):
+        if tab:
             return {'page': 'stage', 'click': tab, 'label': '切换至日常营业'}
     return {'page': 'unknown'}
 
@@ -133,11 +163,27 @@ class Player:
         self.foam_armed = True
         self.order = None
         self.order_until = 0.
+        self.extras_submitted = False
         self.machine = None
         self.entered = False
+        self.peak_frames = 0
+        self.peak_seen = False
+
+    def did_click(self, decision):
+        """Record the recipe only after the executor actually dispatched Next."""
+        if decision.get('label') != '下一步':
+            return
+        if decision['page'] == 'beans':
+            self.order = decision['cards']
+            self.order_until = monotonic() + 10
+            self.extras_submitted = False
+        elif decision['page'] == 'extras':
+            self.extras_submitted = True
 
     def step(self, frame, task, hit):
         previous_machine, self.machine = self.machine, None
+        peak_takeover = getattr(task, 'config', {}).get(PEAK_OPTION) is True
+        previous_peak_frames, self.peak_frames = self.peak_frames, 0
         if frame is None or frame.shape[:2] != (1080, 1920):
             return {'page': 'unknown'}
 
@@ -148,8 +194,12 @@ class Player:
         if (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79:
             return {'page': 'unknown'}
 
+        if peak_takeover and not self.peak_seen and not find('daily', 41, 24, 284, 102):
+            return {'page': 'unknown', 'reason': '未确认峰值入口，不会自动接手其它模式'}
+
         if find('complete', 839, 151, 1080, 244):
             self.order = None
+            self.extras_submitted = False
             won = bool(find('stars', 960, 216, 1138, 300, .83))
             paid = find('paid', 853, 520, 1067, 652, .85)
             if paid and find('exit', 616, 945, 795, 1040, .85):
@@ -165,7 +215,17 @@ class Player:
         if find('daily', 41, 24, 284, 102):
             self.entered = True
             self.order = None
-            return _business(frame, find)
+            self.extras_submitted = False
+            decision = _business(frame, find, task, peak_takeover=peak_takeover)
+            if peak_takeover:
+                if decision['page'] == 'peak_setup':
+                    self.peak_frames = previous_peak_frames + 1
+                    self.peak_seen = self.peak_frames >= 2
+                    if not self.peak_seen:
+                        return {'page': 'transition'}
+                else:
+                    self.peak_seen = False
+            return decision
 
         beans = find('beans', 1426, 135, 1613, 200, .86)
         extras = find('extras', 1426, 135, 1613, 200, .86)
@@ -179,12 +239,23 @@ class Player:
             # 只缓存第一步已勾选完、可以按“下一步”的那杯，确保第二步不跟随队列上移。
             # 直接从配料页启动则每帧复读首单，由执行层以 cards 连续核对，不复用未确认配方。
             if beans:
-                self.order = None
+                if self.order and not self.extras_submitted:
+                    if monotonic() > self.order_until:
+                        return {'page': 'stuck', 'label': '咖啡选料提交后仍未确认进入下一步'}
+                    # Still displaying the just-submitted panel; never seed a new
+                    # recipe from the next guest while the transition is pending.
+                    return {'page': 'transition'}
+                if self.extras_submitted:
+                    # 录像有完成动画跨帧；新版选料面板本身也能结束上一配方。
+                    self.order = None
+                    self.extras_submitted = False
+            elif self.extras_submitted:
+                return {'page': 'transition'}
             if extras and self.order and monotonic() > self.order_until:
                 return {'page': 'stuck', 'label': '当前订单已超时，停止配料'}
             order = self.order or _order(frame, find)
             if not order:
-                return {'page': 'unknown'}
+                return {'page': 'unknown', 'reason': '首单配方未识别，未选料'}
             self.heated = False
             self.foam_armed = True
             panel = 'beans' if beans else 'extras'
@@ -193,23 +264,25 @@ class Player:
             if extras:
                 slots.append((0, 2))
             selected = _selections(frame, slots)
-            if selected is None or selected - {_MARKS[k] for k in wanted}:
-                return {'page': 'unknown'}
+            if selected is None:
+                return {'page': 'unknown', 'reason': '选料状态尚未稳定'}
+            if selected - {_MARKS[k] for k in wanted}:
+                return {'page': 'unknown', 'reason': '现有选料与首单冲突，未改动'}
+            present = tuple(sorted(selected))
             for key in wanted:
                 c, r = _MARKS[key]
                 if (c, r) not in selected:
                     return {'page': panel, 'click': (1506+145*c, 277+226*r), 'label': _NAMES[key],
-                            'cards': order}
+                            'cards': order, 'selected': present}
             if (find('next', 1590, 953, 1742, 1023, .80) and
                     (frame[974:1003, 1644:1721, :3].min(axis=2) > 155).sum() >= 90):
-                if beans:
-                    self.order, self.order_until = order, monotonic()+10
-                return {'page': panel, 'click': (1648, 989), 'label': '下一步', 'cards': order}
+                return {'page': panel, 'click': (1648, 989), 'label': '下一步', 'cards': order, 'selected': present}
             return {'page': 'transition'}
 
         heat = find('heat', 1305, 396, 1464, 497, .85)
         if heat and find('powder', 1640, 800, 1810, 955, .81):
             self.order = None
+            self.extras_submitted = False
             # 刚出现的按钮是暗的。空槽、亮按钮和精确火候同时成立才允许单次按住。
             empty = (frame[516:777, 1271:1287, 2] < 70).mean() > .97
             bright = frame[899:909, 1661:1671, 1].mean() > 210
@@ -221,6 +294,7 @@ class Player:
 
         if find('foam', 1640, 800, 1810, 955, .81):
             self.order = None
+            self.extras_submitted = False
             offset = _foam_offset(frame)
             if offset is not None:
                 if abs(offset) > 40:
