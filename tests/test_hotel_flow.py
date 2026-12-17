@@ -12,13 +12,13 @@ def scene(kind, progress=None, tier=None):
 
 
 class HotelFlowTests(unittest.TestCase):
-    def simulate(self, scenes, *, count=5, lose_on_move=False):
+    def simulate(self, scenes, *, count=5, lose_on_move=False, config=None):
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
         actions = []
         window = SimpleNamespace(hwnd=17)
         task = SimpleNamespace(
-            config={}, executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            config=config or {}, executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
             next_frame=lambda: next(frames, scene('unknown')),
             sleep=lambda n: now.__setitem__(0, now[0]+n),
             check_exit_policy=lambda: None, info_set=Mock(),
@@ -41,10 +41,11 @@ class HotelFlowTests(unittest.TestCase):
         lease = SimpleNamespace(assert_valid=lambda: None)
         entries = {'home':('打开主菜单','esc'), 'menu':('打开城中大事',(449,482)),
                    'travel':('前往希尔伯特旅馆',(1650,989)), 'wagon':('进入希尔伯特旅馆','f'),
-                   'lobby':('选择辉煌岁月层级',(1235,981)), 'tier':('选择简单难度I',(182,982)),
-                   'register':('登记入住难度I',(1638,989))}
+                   'lobby':('选择辉煌岁月层级',(1235,981)), 'tier':('选择难度I',(116,959)),
+                   'hard':('登记入住难度III',(1518,988)), 'register':('登记入住难度I',(1518,988))}
         cards = {'c':('选择催化剂',(960,512)), 'cc':('确认催化剂',(1638,989)),
-                 'l':('选择礼宾卡',(960,512)), 'lc':('确认礼宾卡',(1638,989))}
+                  'l':('选择礼宾卡',(960,512)), 'lc':('确认礼宾卡',(1638,989))}
+        cards.update(l2=cards['l'],lc2=cards['lc'])
         battle = Mock(side_effect=lambda *a, **kw: actions.append('combat') or '返回观察')
         patches = [
             patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
@@ -56,6 +57,9 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f,*a: entries.get(f[0])),
             patch.object(hotel.hotel_entry, 'room_start', side_effect=lambda f,*a: f[0]=='start'),
             patch.object(hotel.hotel_cards, 'cards_action', side_effect=lambda f,*a: cards.get(f[0])),
+            patch.object(hotel.hotel_cards, 'courtesy_names', side_effect=lambda f,*a:
+                         ('弹奏竖琴','开幕鸣铳','鸢盾与骑枪') if f[0].endswith('2') else
+                         ('火海流淌','火中锻剑','盾上家徽')),
             patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f,*a:f[1:]),
             patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f,*a,**kw: f[0] in ('door','hook')),
             patch.object(hotel.hotel_door, 'door_action', side_effect=lambda f,*a,**kw:
@@ -78,7 +82,35 @@ class HotelFlowTests(unittest.TestCase):
                 item.stop()
         if battle.called:
             self.assertTrue(all(not c.kwargs['allow_manual_skills'] for c in battle.call_args_list))
+            self.assertTrue(all(c.kwargs['hotel'] for c in battle.call_args_list))
         return message, actions
+
+    def test_highest_carries_verified_tier_across_rooms_and_blocks_conflict(self):
+        mode = {'旅馆难度':'最高'}
+        msg, actions = self.simulate([scene('hard')]*4 + [scene('start',(1,9),'III'),scene('battle'),
+                    scene('door',(1,9),'III'),scene('battle'),scene('start',(2,9),'II')],config=mode)
+        self.assertEqual(actions.count('hotel_登记入住难度III'),1)
+        self.assertEqual(actions.count('combat'),2)
+        self.assertIn('目标难度 III',msg)
+        msg, actions = self.simulate([scene('start',(1,9),'III')],config=mode)
+        self.assertIn('最高已解锁',msg)
+        self.assertEqual(actions,[])
+
+    def test_retry_only_reversible_operations(self):
+        msg, actions = self.simulate([scene('tier')]*22+[scene('register')]*8+[scene('lobby')]*3)
+        self.assertEqual(actions,['hotel_选择难度I']*4+['hotel_登记入住难度I'])
+        self.assertIn('未重复提交',msg)
+
+    def test_two_distinct_courtesy_sets_in_one_room(self):
+        _, act = self.simulate([scene('start',(5,9),'I')] + [
+            scene(k) for k in ('l','lc','lc','unknown','l','lc','l2','lc2','l2','lc2','paid')])
+        self.assertEqual(act, ['f']+['hotel_选择礼宾卡','hotel_确认礼宾卡']*2)
+
+    def test_list_coordinates_allow_jitter_but_not_another_row(self):
+        def item(x,y):
+            return None,None,('选择希尔伯特旅馆',(x,y)),None
+        self.assertTrue(hotel._same_step(item(141,960),item(146,957)))
+        self.assertFalse(hotel._same_step(item(141,960),item(146,862)))
 
     def test_three_rooms_and_persistent_pages_use_one_run(self):
         initial = [scene(k) for k in ('home','menu','travel','wagon','lobby','tier','register')]

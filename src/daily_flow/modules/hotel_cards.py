@@ -1,6 +1,19 @@
 """希尔伯特旅馆战后三选一。每帧只给出一个候选操作，不发送输入。"""
+import re
+
 from src.daily_flow.modules.coffee_reward import _read
 from src.daily_flow.modules.hotel_special import CHOICE_CONFIRM, choice_button
+
+
+def courtesy_names(frame, task):
+    """同房可能连续发两组礼宾卡。只在需要区分组次时读三张卡名。"""
+    if not callable(getattr(task, 'ocr', None)):
+        return None
+    names = tuple(''.join(_read(frame, task, x-126, 393, x+126, 456))
+                  for x in (506, 962, 1416))
+    if len(set(names)) == 3 and all(re.fullmatch(r'[\u4e00-\u9fff]{2,12}', n) for n in names):
+        return names
+    return None
 
 
 def cards_action(frame, task) -> tuple[str, tuple[int, int]] | None:

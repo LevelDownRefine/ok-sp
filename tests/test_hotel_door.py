@@ -98,6 +98,17 @@ class HotelDoorTest(unittest.TestCase):
         self.task.ocr.return_value = [self.marker(840),self.marker(1080)]
         self.assertIsNone(hotel_door.door_action(self.frame,self.task))
 
+    def test_supply_door_requires_separate_marker_and_yields_to_battle(self):
+        shop = SimpleNamespace(name='补给商店', x=590, y=110, width=80, height=26)
+        self.frame[209:224,942:960] = (200,120,80)
+        self.frame[225:238,942:960] = 210
+        self.task.ocr.return_value = [shop]
+        self.assertIsNone(hotel_door.door_action(self.frame,self.task))
+        self.frame[211:220,991:1002] = (155,55,120)
+        self.assertEqual(hotel_door.door_action(self.frame,self.task),('靠近补给门','w'))
+        self.task.ocr.return_value = [shop, self.marker(740)]
+        self.assertEqual(hotel_door.door_action(self.frame,self.task),('对准战斗门','left_small'))
+
     def test_warm_wall_is_not_a_red_battle_icon(self):
         self.task.ocr.return_value = [self.marker(960)]
         self.frame[200:220,960:980] = (35,90,160)

@@ -3,6 +3,7 @@ import re
 from unicodedata import normalize
 
 from src.daily_flow.modules.coffee_reward import _read
+from src.daily_flow.modules import hotel_difficulty as difficulty
 
 HOTEL = '希尔伯特旅馆'
 LAYER = '辉煌岁月层级'
@@ -18,11 +19,31 @@ def _bright(frame, box):
     return int((frame[t:b,l:r,:3].min(axis=2) > 175).sum()) >= 3000
 
 
-def _first_selected(frame):
-    # 三个已见过难度卡槽上方的白色选中箭头。文字 I 还须由右侧标题复核。
-    arrows = [int((frame[922:944,x:x+42,:3].min(axis=2) > 190).sum())
-              for x in (140,420,705)]
-    return arrows[0] >= 20 and arrows[1] < 20 and arrows[2] < 20
+def _registration(frame, task):
+    slots = difficulty.read_slots(frame)
+    if not slots:
+        return None
+    selected, highest = slots
+    wanted = difficulty.target(getattr(task, 'config', {}), highest)
+    if not wanted or _text(frame,task,(1430,97,1650,138)) != LAYER:
+        return None
+    if _text(frame,task,(1539,953,1742,1026)) != '登记入住':
+        return None
+    if wanted != selected:
+        # 点击徽章内侧，避开难度文字与选中光带。
+        x = difficulty.CENTERS[difficulty.TIERS.index(wanted)]
+        return '选择难度' + wanted, (x+17, 959)
+    title = _text(frame,task,(1430,132,1565,174))
+    if title in ('', '难度'):
+        title = _text(frame,task,(1428,134,1530,176))
+    if not difficulty.title_matches(frame, title, selected):
+        return None
+    # 金色按钮有明暗动画，分别核实文字两侧亮底。点击左翼以便悬停后再读文字。
+    for x in (1510, 1700):
+        wing = frame[970:1006,x:x+65,:3]
+        if (wing.min(axis=2) > 116).mean() < .70 or wing[:,:,1].mean() < 160:
+            return None
+    return '登记入住难度' + wanted, (1518, 988)
 
 
 def _hotel_in_list(frame, task):
@@ -58,18 +79,7 @@ def entry_action(frame, task, hit):
     header = _text(frame,task,(100,29,297,98))
     if HOTEL in header:
         if LAYER in header:
-            # 右侧标题和明确 I 文本共同核实选中项，不把 III 的子串当成 I。
-            if (_text(frame,task,(1430,97,1650,138)) != LAYER
-                    or _text(frame,task,(1539,953,1742,1026)) != '登记入住'):
-                return None
-            first = _text(frame,task,(119,955,279,1008)) == '难度I'
-            difficulty = _text(frame,task,(1430,139,1580,177))
-            if (difficulty == '难度I' and first and _first_selected(frame)
-                    and _bright(frame,(1515,969,1770,1007))):
-                return '登记入住难度I', (1638,989)
-            if first and re.fullmatch(r'难度(?:I|II|III|IV|V)',difficulty):
-                return '选择简单难度I', (182,982)
-            return None
+            return _registration(frame, task)
         if (_text(frame,task,(1115,947,1350,1011)) == LAYER
                 and '每周报酬' in _text(frame,task,(72,285,235,356))):
             return '选择辉煌岁月层级', (1235,981)

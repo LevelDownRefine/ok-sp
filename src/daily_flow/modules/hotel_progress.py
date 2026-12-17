@@ -9,6 +9,16 @@ class HotelProgress:
         self.door_walked = False
         self.provisional = False
         self.sent = set()
+        self.courtesy = []
+
+    def new_courtesy(self, names):
+        # 确认按钮重现不能证明换卡。须回到未选择状态且至少两张是新卡。
+        return bool(names and self.courtesy and all(
+            old and len(set(names) - set(old)) >= 2 for old in self.courtesy))
+
+    def _reset_actions(self):
+        self.sent.clear()
+        self.courtesy.clear()
 
     def observe(self, raw):
         """Latch a number only on two consecutive fresh reads. Never infer +1."""
@@ -26,11 +36,11 @@ class HotelProgress:
         # A battle/cards started provisionally after seeing the transition
         # belong to the newly verified room, not a second copy of that room.
         if not self.provisional:
-            self.sent.clear()
+            self._reset_actions()
         self.provisional = False
         return True
 
     def begin_provisional(self):
         if not self.provisional:
             self.provisional = True
-            self.sent.clear()
+            self._reset_actions()

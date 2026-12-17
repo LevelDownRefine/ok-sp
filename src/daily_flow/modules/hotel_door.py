@@ -79,12 +79,26 @@ def _battle_marker(frame, x, y):
     return pale.sum() >= 50 and red.sum() >= 25
 
 
-def _battle_targets(frame, task, left, top, right):
+def _supply_marker(frame, x, y):
+    # 第三房出口的蓝色天平旁有紫色菱形。房内商人也叫补给商店，但无此门标。
+    patch = frame[y-52:y-3,x-22:x+22,:3].astype('int16')
+    b,g,r = (patch[:,:,i] for i in range(3))
+    icon = (b > 110) & (b > r+28) & (b > g+10)
+    side = frame[y-54:y+6,x+32:x+85,:3].astype('int16')
+    b,g,r = (side[:,:,i] for i in range(3))
+    purple = (b > 85) & (b > g+24) & (r > g+8)
+    return icon.sum() >= 60 and (patch.min(axis=2)>155).sum() >= 65 and purple.sum() >= 35
+
+
+def _battle_targets(frame, task, left, top, right, supplies):
     targets = []
     for word in task.ocr(frame=frame[top:500,left:right,:3], threshold=.80,
                          log=False, screenshot=False) or ():
         name = getattr(word, 'name', None)
-        if not isinstance(name, str) or ''.join(normalize('NFKC', name).split()) not in ('战斗', '精英战斗'):
+        if not isinstance(name, str):
+            continue
+        name = ''.join(normalize('NFKC', name).split())
+        if name not in ('战斗', '精英战斗', '补给商店'):
             continue
         values = tuple(getattr(word, key, None) for key in ('x','y','width','height'))
         if any(not isinstance(value, (int,float)) or not isfinite(value) for value in values):
@@ -92,11 +106,14 @@ def _battle_targets(frame, task, left, top, right):
         x, y, width, height = values
         center = round(x+width/2)+left
         label_y = round(y)+top
-        if (not (20 <= width <= 130 and 10 <= height <= 60
-                 and left+80 <= center <= min(1780, right-80) and 170 <= label_y <= 440)
-                or not _battle_marker(frame, center, label_y)):
+        if not (20 <= width <= 130 and 10 <= height <= 60
+                and left+80 <= center <= min(1780, right-80) and 145 <= label_y <= 440):
             continue
-        targets.append(center)
+        if name == '补给商店':
+            if width <= 110 and height <= 38 and _supply_marker(frame, center, label_y):
+                supplies.append(center)
+        elif label_y >= 170 and _battle_marker(frame, center, label_y):
+            targets.append(center)
     return targets
 
 
@@ -106,15 +123,19 @@ def door_action(frame, task, *, verified_prompt=False):
         return None
     if not verified_prompt and not room_prompt(frame, task):
         return None
-    targets = _battle_targets(frame, task, 320, 140, 1880)
+    supplies = []
+    targets = _battle_targets(frame, task, 320, 140, 1880, supplies)
     if not targets:
         # 远门字小、近门靠上时，全宽 OCR 会漏掉「战斗」。同帧缩窄裁区复核。
-        targets = _battle_targets(frame, task, 350, 120, 1550)
-    if len(targets) != 1:
+        targets = _battle_targets(frame, task, 350, 120, 1550, supplies)
+    if len(targets) == 1:
+        offset, kind = targets[0]-960, '战斗门'
+    elif not targets and supplies and max(supplies)-min(supplies) <= 12:
+        offset, kind = supplies[0]-960, '补给门'
+    else:
         return None
-    offset = targets[0]-960
     # 门已靠近时也只微调，不因一次 OCR 偏差大幅甩过头。
     if abs(offset) <= 90:
-        return '靠近战斗门', 'w'
+        return '靠近'+kind, 'w'
     side = 'left' if offset < 0 else 'right'
-    return '对准战斗门', side+'_small' if abs(offset) <= 300 else side
+    return '对准'+kind, side+'_small' if abs(offset) <= 300 else side

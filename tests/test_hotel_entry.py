@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from src.daily_flow.modules import hotel_entry as entry
+from src.daily_flow.modules import hotel_difficulty as difficulty
 
 
 class HotelEntryTests(unittest.TestCase):
@@ -23,22 +24,61 @@ class HotelEntryTests(unittest.TestCase):
         self.words[(72,285,235,356)] = '每周报酬1700/3000'
         self.assertEqual(self.read(),('选择辉煌岁月层级',(1235,981)))
 
-    def test_register_requires_exact_selected_I_not_III(self):
+    def registration(self, selected=0, highest=2):
+        self.frame.fill(0)
         self.words.update({(100,29,297,98):entry.HOTEL+entry.LAYER,
                           (1430,97,1650,138):entry.LAYER,
                           (1539,953,1742,1026):'登记入住',
-                          (119,955,279,1008):'难度I',
-                          (1430,139,1580,177):'难度III'})
-        self.frame[969:1007,1515:1770] = 230
-        self.assertEqual(self.read(),('选择简单难度I',(182,982)))
-        self.words[(1430,139,1580,177)] = '难度I'
-        self.assertEqual(self.read(),('选择简单难度I',(182,982)))
-        self.frame[926:934,150:158] = 235
-        self.assertEqual(self.read(),('登记入住难度I',(1638,989)))
-        self.frame[:] = 0
-        self.assertNotEqual(self.read(),('登记入住难度I',(1638,989)))
-        self.frame[969:1007,1515:1770] = 230
-        self.words[(119,955,279,1008)] = '难度IV'
+                          (119,955,279,1008):'难度Xgx',  # 指针挡住末尾
+                          (1430,132,1565,174):'难度'+difficulty.TIERS[selected]})
+        self.frame[969:1007,1510:1770] = (145,195,210)
+        for i,x in enumerate(difficulty.CENTERS):
+            if i <= highest:
+                self.frame[945:990,x-4:x+4] = 230
+                self.frame[973:992,x+34:x+58] = 210
+            else:
+                self.frame[961:969,x+66:x+76] = 95
+                self.frame[970:986,x+60:x+62] = self.frame[970:986,x+81:x+83] = 95
+            if i == selected:
+                self.frame[1003:1006,x:x+120] = 220
+                self.frame[1009:1017,x-25:x+125,0] = 74
+                for j in range(i+1):
+                    self.frame[146:162,1490+9*j:1493+9*j] = 170
+
+    def test_register_uses_highlight_and_title_not_cursor_or_particles(self):
+        self.registration(2)
+        self.assertEqual(self.read(),('选择难度I',(116,959)))
+        self.registration()
+        self.assertEqual(self.read(),('登记入住难度I',(1518,988)))
+        self.frame[146:162,1499:1502] = 180  # 截断的 II
+        self.assertIsNone(self.read())
+        self.registration()
+        self.frame[1000:1018] = 0
+        self.assertIsNone(self.read())
+        self.registration()
+        self.frame[969:1007,1510:1770] = 80
+        self.assertIsNone(self.read())
+
+    def test_three_modes_lock_boundary_and_offset(self):
+        self.task.config = {difficulty.MODE:'最高'}
+        self.registration(2)
+        self.assertEqual(self.read()[0],'登记入住难度III')
+        self.words[(1430,132,1565,174)] = '难度II'
+        self.assertIsNone(self.read())
+        self.registration()
+        self.assertEqual(self.read(),('选择难度III',(683,959)))
+        self.task.config[difficulty.MODE] = '最高-X'
+        self.assertEqual(self.read(),('选择难度II',(400,959)))
+        self.registration(1)
+        self.assertEqual(self.read()[0],'登记入住难度II')
+        self.task.config[difficulty.OFFSET] = 4
+        self.assertEqual(self.read()[0],'选择难度I')
+        self.task.config[difficulty.OFFSET] = -1
+        self.assertIsNone(self.read())
+        self.task.config = {difficulty.MODE:'最高'}
+        self.registration(4,4)
+        self.assertEqual(self.read()[0],'登记入住难度V')
+        self.frame[940:998,900:1080] = 0  # 黑块不等于锁
         self.assertIsNone(self.read())
 
     def test_first_room_f_requires_progress_target_and_matching_hotel_layer(self):
