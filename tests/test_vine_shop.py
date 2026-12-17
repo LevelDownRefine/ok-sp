@@ -110,9 +110,10 @@ class VineShopTest(unittest.TestCase):
         self.assertTrue(self.journal.has_pending())
         self.native.click_client.assert_called_once()
 
-    def test_old_level_two_alone_cannot_confirm_new_upgrade(self):
+    def test_old_level_two_with_product_still_present_cannot_confirm_new_upgrade(self):
         with self.assertRaisesRegex(RuntimeError, '不重试'):
-            self.run_shop(('offer',30),('offer',30),('banner',('同族2级','65','9')))
+            self.run_shop(('offer',30),('offer',30),('banner',('同族2级','65','9')),
+                          *([('offer',27)]*60))
         self.assertTrue(self.journal.has_pending())
         self.native.click_client.assert_called_once()
 
@@ -123,7 +124,7 @@ class VineShopTest(unittest.TestCase):
                                        ('offer',30),('offer',30)), {})
         self.native.click_client.assert_called_once()
         self.assertFalse(self.journal.has_pending())
-        self.task.info_set.assert_called_once()
+        self.task.info_set.assert_any_call('本局升级', '同族 已达上限或不可购买，继续其他商品')
 
     def test_refusal_with_debit_or_missing_return_keeps_pending(self):
         self.refusal = '无法购买'
@@ -182,6 +183,59 @@ class VineShopTest(unittest.TestCase):
             ('offer',3),('offer',3),('banner',('同族2级','65','9')),
             ('banner',('同族3级','80','12')),('empty',0),('empty',0)), {'同族':(80,12)})
         self.assertEqual(self.native.click_client.call_count, 2)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_missed_banner_and_temporary_empty_scan_continue_to_next_purchase(self):
+        # 第一格从 24 扣到 21，升级动画漏读。随后几帧按钮抖动、商品暂时漏识别。
+        def extra(frame, task, hit, clues, **kwargs):
+            if self.phase not in ('second', 'hover'):
+                return ()
+            x = 1432 if self.phase == 'second' else 1434
+            return (self.shop.Offer('三方',(20,2),clues,(540,222),(x,697)),)
+        self.extra_offers.side_effect = extra
+        original_hit = self.hit
+        def hit(name, *args, **kwargs):
+            if self.phase in ('second','hover') and name == 'vine_shop_flush':
+                return None
+            return original_hit(name, *args, **kwargs)
+        self.hit = hit
+        levels = self.run_shop(('offer',24),('offer',24),('empty',21),('empty',21),
+                               ('empty',21),('second',21),('empty',21),('second',21),('hover',21),
+                               ('banner',('三方1级','40','3')),('banner',('三方2级','60','5')),
+                               ('empty',18),('empty',18))
+        self.assertEqual(levels, {'三方':(60,5)})
+        self.assertFalse(self.journal.has_pending())
+        self.assertEqual([c.args[1] for c in self.native.click_client.call_args_list],
+                         [(894,697), (1434,697)])
+
+    def test_missing_animation_does_not_allow_wrong_debit_or_one_empty_frame(self):
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',24),('offer',24),('empty',21),*([('empty',20)]*59))
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_shop_continues_through_remaining_white_and_red_stock(self):
+        # 截图：双料拉格买完后还有奸细、衰变、生息。三个库存商品分别核对入库。
+        stock = [('奸细', 8, 'white', (0,0), 0), ('衰变', 3, 'red', (540,0), 0),
+                 ('生息', 2, 'red', (540,222), 1)]
+        points = [(894,475), (1432,475), (1432,697)]
+        def offers(frame, task, hit, clues, **kw):
+            first = {21:0, 13:1, 10:2}.get(clues, 3)
+            return tuple(self.shop.Offer(name, (0,0), clues, slot, points[i], price, color, name, n)
+                         for i,(name,price,color,slot,n) in enumerate(stock) if i >= first)
+        self.extra_offers.side_effect = offers
+        self.owned_count.side_effect = lambda f,t,color: {13:1, 10:1, 8:2}.get(self.balance)
+        original_hit = self.hit
+        def hit(name, x, y, *args, **kwargs):
+            if name == 'vine_shop_empty' and self.phase == 'empty':
+                slot = {21:(0,222),13:(0,0),10:(540,0),8:(540,222)}.get(self.balance)
+                return (x+100,y+100) if slot == (x-592,y-300) else None
+            return original_hit(name, x, y, *args, **kwargs)
+        self.hit = hit
+        self.run_shop(*([('offer',24)]*2 + [('empty',21)]*4 + [('empty',13)]*4
+                        + [('empty',10)]*4 + [('empty',8)]*7))
+        self.assertEqual([c.args[1] for c in self.native.click_client.call_args_list],
+                         [(894,697), *points])
         self.assertFalse(self.journal.has_pending())
 
     def test_second_purchase_with_unverified_debit_keeps_pending(self):

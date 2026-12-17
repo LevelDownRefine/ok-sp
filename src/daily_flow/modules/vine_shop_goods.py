@@ -48,12 +48,13 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
     inventory = {}
     for x, y in SLOTS:
         buy = hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
-        if not buy or abs(buy[0]-894-x) > 5 or abs(buy[1]-475-y) > 5:
+        if not buy or abs(buy[0]-894-x) > 12 or abs(buy[1]-475-y) > 9:
             continue
         words = _read(frame, task, 821+x, 460+y, 937+x, 496+y)
-        if len(words) != 2 or words[1] != '购买' or not re.fullmatch(r'[1-9]', words[0]):
+        price_text = re.fullmatch(r'([1-9])购买', ''.join(words))
+        if not price_text:
             continue
-        price = int(words[0])
+        price = int(price_text[1])
         if price > clues:
             continue
         category = _category(frame, x, y)
