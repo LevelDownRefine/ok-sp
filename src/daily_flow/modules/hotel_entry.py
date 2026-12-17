@@ -79,7 +79,7 @@ def entry_action(frame, task, hit):
     if interaction in (HOTEL,'开启战斗') and _text(frame,task,(913,533,983,599)) == 'F':
         if interaction == HOTEL:
             return '进入希尔伯特旅馆', 'f'
-        if (_text(frame,task,(49,111,160,187)).replace('进度','') == '1/12'
+        if (re.fullmatch(r'1/[1-9][0-9]*', _text(frame,task,(49,111,160,187)).replace('进度',''))
                 and LAYER in _text(frame,task,(50,238,370,276))
                 and _text(frame,task,(72,287,365,328)) == '与目标交互后开启战斗'):
             return '第一房开启战斗', 'f'
@@ -96,6 +96,14 @@ def entry_action(frame, task, hit):
             and _text(frame,task,(402,589,497,618)) == '城中动向'
             and _text(frame,task,(402,469,497,497)) == '城中大事'):
         return '打开城中大事', (449,482)
-    if hit('hud_h',310,25,365,88,threshold=.84):
+    if (hit('hud_h',310,25,365,88,threshold=.84)
+            and (hit('hud_tab',1780,1008,1895,1069,threshold=.84)
+                 or hit('hud_j',38,134,108,220,threshold=.81))):
         return '打开主菜单', 'esc'
     return None
+
+def room_start(frame, task):
+    """This is not a generic F action; the runtime also binds it to the room counter."""
+    return (_text(frame, task, (1050,537,1300,590)) == '开启战斗'
+            and _text(frame, task, (913,533,983,599)) == 'F'
+            and _text(frame, task, (72,287,365,328)) == '与目标交互后开启战斗')

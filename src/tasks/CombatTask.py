@@ -33,12 +33,15 @@ class CombatTask(BaseTask):
             journal.assert_clear()
             native = self.executor.interaction.estate_input()
             try:
-                if battle_mode.available():
-                    battle_mode.ensure_simple(self, native, lease, journal, combat=True)
-                result = run_combat(self, native, lease, journal)
+                result = self.run_flow(native, lease, journal)
                 self.check_exit_policy()
                 self.info_set('结果', result)
             finally:
                 monitors = native.hwnd_window.visible_monitors
                 if native in monitors:
                     monitors.remove(native)
+
+    def run_flow(self, native, lease, journal):
+        if battle_mode.available():
+            battle_mode.ensure_simple(self, native, lease, journal, combat=True)
+        return run_combat(self, native, lease, journal)

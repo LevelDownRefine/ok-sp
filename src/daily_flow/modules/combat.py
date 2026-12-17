@@ -63,7 +63,8 @@ def training_visible(frame, hit):
 
 
 class Player:
-    def __init__(self, prompts=None):
+    def __init__(self, prompts=None, *, extra_objective=None):
+        self.extra_objective = extra_objective
         # 只接受另行确认过的短时预警模板及其局部搜索区，不把常驻操作说明当成时机。
         self.prompts = {}
         for name, box in (prompts or {}).items():
@@ -98,7 +99,8 @@ class Player:
         timed = bool(find('clock', 870, 140, 999, 214, .74))
         if timed:
             if not (_timed_objective(hit)
-                    or find('boss', 54, 235, 275, 308, .80)):
+                    or find('boss', 54, 235, 275, 308, .80)
+                    or (self.extra_objective and self.extra_objective(frame))):
                 return unknown
         else:
             if getattr(task, 'config', {}).get(SINGLE) is not True:
@@ -410,7 +412,7 @@ class AttackHold:
                 raise RuntimeError('普攻释放失败，停止战斗任务') from self.error
 
 
-def run_combat(task, native, lease, journal, *, training=False):
+def run_combat(task, native, lease, journal, *, training=False, extra_objective=None, allow_manual_skills=True):
     from time import monotonic
     from src.daily_flow.activities import check_key_runtime
     from src.daily_flow.estate_runner import FrameGate
@@ -460,7 +462,8 @@ def run_combat(task, native, lease, journal, *, training=False):
                 if task.config.get(SINGLE) is True and not all(
                         features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
                     raise RuntimeError('单目标战斗模板不完整')
-                player = Player(prompt_regions(features, task.config))
+                prompts_config = prompt_regions(features, task.config)
+                player = Player(prompts_config, extra_objective=extra_objective)
 
             def hit(name, x, y, r, b, threshold=.90):
                 feature = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
@@ -477,7 +480,10 @@ def run_combat(task, native, lease, journal, *, training=False):
                     prompts += 1
                     task.info_set('化解提示段数', prompts)
                 previous_prompt = state['parry']
-            action = decision.next_action(state, task.config, now)
+            options = task.config
+            if not allow_manual_skills:
+                options = dict(options, **{'大招 Q': False, '技能 E': False})
+            action = decision.next_action(state, options, now)
             if action != 'attack':
                 attack_hold.stop()
             if state['page'] == 'combat':

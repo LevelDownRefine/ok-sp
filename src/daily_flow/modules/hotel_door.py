@@ -5,16 +5,56 @@ from unicodedata import normalize
 from src.daily_flow.modules.coffee_reward import _read
 
 
-def room_prompt(frame, task):
-    """旅馆明确要求选择下一房间，允许调用方在此状态有界转向寻找门。"""
+def parse_progress(words):
+    """Read exactly one consistent hotel counter; enemy objectives are not counters."""
+    line = ''.join(words)
+    if '进度' not in line or '辉煌岁月层级' not in line:
+        return None
+    # The progress number is a separate OCR box or follows its 进度 label.
+    values = {tuple(map(int, m.groups())) for word in words
+              if (m := re.fullmatch(r'(?:进度)?([1-9][0-9]*)/([1-9][0-9]*)', word))}
+    if len(values) != 1:
+        return None
+    current, total = values.pop()
+    return (current, total) if current <= total else None
+
+
+def room_evidence(frame, task):
+    if frame is None or frame.shape[:2] != (1080, 1920):
+        return None, None
+    words = _read(frame, task, 30, 108, 395, 281)
+    progress = parse_progress(words)
+    if progress is None:
+        return None, None
+
+    # 大块 OCR 有时会截掉结尾的罗马数字。I 可能是 III 的残缺读数，
+    # 只有两次分别裁区识别都明确为 I 才允许按简单难度接手。
+    tier = re.search(r'辉煌岁月层级难度(III|II|IV|V|I)$', ''.join(words))
+    if tier and tier[1] != 'I':
+        return progress, tier[1]
+    line = ''.join(_read(frame, task, 28, 235, 410, 280))
+    local = re.fullmatch(r'辉煌岁月层级难度(III|II|IV|V|I)', line)
+    if not local:
+        return progress, None
+    if local[1] == 'I' and not tier:
+        other = ''.join(_read(frame, task, 50, 238, 370, 276))
+        if other != line:
+            return progress, None
+    return progress, local[1]
+
+
+def read_progress(frame, task):
+    return room_evidence(frame, task)[0]
+
+
+def room_prompt(frame, task, *, progress=None):
+    """Require the current frame's hotel counter and explicit next-room prompt."""
     if frame is None or frame.shape[:2] != (1080, 1920):
         return False
     if _read(frame, task, 20, 280, 510, 335) != ('选择一扇门进入下一房间',):
         return False
-    words = _read(frame, task, 36, 113, 300, 281)
-    progress = [re.fullmatch(r'([1-9][0-9]?)/([1-9][0-9]?)', word) for word in words]
-    return ('进度' in words and any('层级难度' in word for word in words)
-            and any(value and int(value[1]) < int(value[2]) for value in progress))
+    progress = progress or read_progress(frame, task)
+    return bool(progress and progress[0] < progress[1])
 
 
 def _battle_marker(frame, x, y):
@@ -26,9 +66,9 @@ def _battle_marker(frame, x, y):
     return pale.sum() >= 50 and red.sum() >= 25
 
 
-def door_action(frame, task):
+def door_action(frame, task, *, verified_prompt=False):
     """返回 (说明, 动作)；w 仅供调用方前进一小步，每次动作后必须重新取帧。"""
-    if not room_prompt(frame, task):
+    if not verified_prompt and not room_prompt(frame, task):
         return None
     targets = []
     for word in task.ocr(frame=frame[140:500,320:1880,:3], threshold=.80,

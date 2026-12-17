@@ -1,0 +1,153 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from src.daily_flow.modules import hotel
+from src.daily_flow.modules.hotel_door import parse_progress
+from src.daily_flow.modules.hotel_progress import HotelProgress
+
+
+def scene(kind, progress=None, tier=None):
+    return (kind, progress, tier)
+
+
+class HotelFlowTests(unittest.TestCase):
+    def simulate(self, scenes, *, count=5, lose_on_move=False):
+        frames = iter(frame for stage in scenes for frame in [stage] * count)
+        now = [0]
+        actions = []
+        window = SimpleNamespace(hwnd=17)
+        task = SimpleNamespace(
+            config={}, executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
+            next_frame=lambda: next(frames, scene('unknown')),
+            sleep=lambda n: now.__setitem__(0, now[0]+n),
+            check_exit_policy=lambda: None, info_set=Mock(),
+        )
+        def check():
+            if lose_on_move and now[0] > .8:
+                raise RuntimeError('lost focus')
+
+        def record(target, guard):
+            guard()
+            actions.append(target)
+
+        native = SimpleNamespace(size=(1920,1080), hwnd_window=window, target=17, check=check,
+                                 send_reward_esc=lambda check: record('esc',check),
+                                 hotel_scroll=lambda check:record('scroll',check),
+                                 click_client=lambda label,point,check:record(label,check),
+                                 activity_keys=lambda keys,seconds,check:record(keys[0],check),
+                                 training_turn=lambda direction,check:record(direction,check))
+        journal = SimpleNamespace(assert_clear=lambda: None)
+        lease = SimpleNamespace(assert_valid=lambda: None)
+        entries = {'home':('打开主菜单','esc'), 'menu':('打开城中大事',(449,482)),
+                   'travel':('前往希尔伯特旅馆',(1650,989)), 'wagon':('进入希尔伯特旅馆','f'),
+                   'lobby':('选择辉煌岁月层级',(1235,981)), 'tier':('选择简单难度I',(182,982)),
+                   'register':('登记入住难度I',(1638,989))}
+        cards = {'c':('选择催化剂',(960,512)), 'cc':('确认催化剂',(1638,989)),
+                 'l':('选择礼宾卡',(960,512)), 'lc':('确认礼宾卡',(1638,989))}
+        battle = Mock(side_effect=lambda *a, **kw: actions.append('combat') or '返回观察')
+        patches = [
+            patch.object(hotel, 'FrameGate', return_value=SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
+            patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
+            patch.object(hotel, 'check_key_runtime'),
+            patch.object(hotel.battle_mode, 'available', return_value=True),
+            patch.object(hotel.battle_mode, 'ensure_simple'),
+            patch.object(hotel.battle_mode, 'classify', return_value=('in_combat',None)),
+            patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f,*a: entries.get(f[0])),
+            patch.object(hotel.hotel_entry, 'room_start', side_effect=lambda f,*a: f[0]=='start'),
+            patch.object(hotel.hotel_cards, 'cards_action', side_effect=lambda f,*a: cards.get(f[0])),
+            patch.object(hotel.hotel_door, 'room_evidence', side_effect=lambda f,*a:f[1:]),
+            patch.object(hotel.hotel_door, 'room_prompt', side_effect=lambda f,*a,**kw: f[0] in ('door','hook')),
+            patch.object(hotel.hotel_door, 'door_action', side_effect=lambda f,*a,**kw:
+                         ('靠近战斗门','w') if f[0]=='door' else None),
+            patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f,*a:
+                         '非免费，停止' if f[0]=='paid' else
+                         hotel.hotel_special.SOUVENIR_STOP if f[0].startswith('souvenir') else None),
+            patch.object(hotel.hotel_special, 'free_souvenir', side_effect=lambda f,*a:
+                         {'souvenir':('选择纪念品',(516,580)), 'souvenir_ok':('确认纪念品',(1638,989))}.get(f[0])),
+            patch.object(hotel.combat, 'Player', return_value=SimpleNamespace(step=lambda f,*a:
+                         {'page':'combat' if f[0]=='battle' else 'unknown'})),
+            patch.object(hotel.combat, 'run_combat', battle),
+        ]
+        for item in patches:
+            item.start()
+        try:
+            message = hotel.run_hotel(task,native,lease,journal)
+        finally:
+            for item in reversed(patches):
+                item.stop()
+        if battle.called:
+            self.assertTrue(all(not c.kwargs['allow_manual_skills'] for c in battle.call_args_list))
+        return message, actions
+
+    def test_three_rooms_and_persistent_pages_use_one_run(self):
+        initial = [scene(k) for k in ('home','menu','travel','wagon','lobby','tier','register')]
+        for total in (10,12,15):
+            with self.subTest(total=total):
+                seen = initial+[scene('start',(1,total),'I'),scene('battle'),scene('battle'),
+                                *[scene(k) for k in ('c','cc','cc','l','lc','lc')],
+                                scene('door',(1,total),'I'),
+                                # Incoming HUD was hidden in the supplied capture.
+                                scene('battle'),scene('battle'),scene('c'),scene('cc'),
+                                scene('door',(2,total),'I'),scene('battle'),scene('door',(3,total),'I'),
+                                scene('paid')]
+                message, actions = self.simulate(seen)
+                self.assertEqual(actions.count('combat'),3)
+                self.assertEqual(actions.count('hotel_确认催化剂'),2)
+                self.assertEqual(actions.count('hotel_确认礼宾卡'),1)
+                self.assertEqual(actions.count('hotel_登记入住难度I'),1)
+                self.assertIn('非免费',message)
+
+    def test_middle_entry_and_last_room_are_not_success(self):
+        for total in (10,12,15):
+            with self.subTest(total=total):
+                result, actions = self.simulate([scene('start',(total,total),'I'),scene('battle'),scene('battle')])
+                self.assertEqual(actions,['f','combat'])
+                self.assertIn('未核实成功结算',result)
+
+    def test_souvenir_animation_does_not_repeat_or_confirm_paid_dialog(self):
+        msg, actions = self.simulate([scene('start',(3,10),'I'), scene('battle'),
+                                      scene('souvenir'), scene('souvenir_ok'), scene('souvenir_flying'),
+                                      scene('paid')])
+        self.assertEqual(actions, ['f','combat','hotel_选择纪念品','hotel_确认纪念品'])
+        self.assertIn('非免费',msg)
+
+    def test_one_easy_read_then_missing_difficulty_does_not_authorize_entry(self):
+        _,actions = self.simulate([scene('start',(2,10),'I')]+[scene('start',(2,10))]*5
+                                  +[scene('battle')]*5, count=1)
+        self.assertEqual(actions, [])
+
+    def test_room_mismatch_or_wrong_tier_no_input(self):
+        result, actions = self.simulate([scene('start',(1,15),'III')])
+        self.assertEqual(actions,[])
+        self.assertIn('难度 I',result)
+        for bad in ((4,12),(2,15),(1,15)):
+            msg, act = self.simulate([scene('door',(2,12),'I'),scene('battle',bad,'I')])
+            self.assertNotIn('combat',act)
+            self.assertIn('房号',msg)
+
+    def test_hook_is_only_a_bounded_search_and_never_f(self):
+        _, actions = self.simulate([scene('hook',(1,12),'I')]*50)
+        self.assertEqual(actions,['right_small']*8)
+
+    def test_lost_focus_releases_flow_without_dispatch(self):
+        with self.assertRaisesRegex(RuntimeError,'lost focus'):
+            self.simulate([scene('unknown')]*3+[scene('door',(1,12),'I')],lose_on_move=True)
+
+    def test_progress_is_not_an_enemy_counter_and_requires_two_observations(self):
+        self.assertEqual(parse_progress(('进度','10/15','辉煌岁月层级难度I')),(10,15))
+        self.assertIsNone(parse_progress(('击败所有敌人','0/6')))
+        self.assertIsNone(parse_progress(('进度','16/15','辉煌岁月层级难度I')))
+        self.assertIsNone(parse_progress(('进度','2/15','3/15','辉煌岁月层级难度I')))
+        r = HotelProgress()
+        self.assertFalse(r.observe((1,12)))
+        self.assertFalse(r.observe(None))
+        self.assertFalse(r.observe((1,12)))
+        self.assertTrue(r.observe((1,12)))
+        r.door_walked = True
+        r.begin_provisional()
+        r.sent.add('combat')
+        self.assertFalse(r.observe((2,12)))
+        self.assertTrue(r.observe((2,12)))
+        self.assertIn('combat',r.sent)
+        self.assertIsNone(HotelProgress().room)  # New task starts a fresh session.

@@ -297,6 +297,13 @@ class LiveInput(PynputInteraction):
                 or not all(type(n) is int for n in point)
                 or not (1120 <= point[0] < 1190 and 650 <= point[1] < 690)):
             raise RuntimeError('历练滚动位置超出已确认区域')
+        self._scroll_once(point, guard, training=True)
+
+    def hotel_scroll(self, guard):
+        """城中大事左栏，每次动作前由旅馆任务重新核对目录。"""
+        self._scroll_once((190,740), guard)
+
+    def _scroll_once(self, point, guard, *, training=False):
         point = client_point(point, self.size)
 
         def check():
@@ -306,7 +313,7 @@ class LiveInput(PynputInteraction):
             if (self.capture.hwnd_window is not self.hwnd_window
                     or tuple(self.capture.get_abs_cords(*point)) != pos
                     or win32gui.WindowFromPoint(pos) != self.target):
-                raise RuntimeError('历练滚动窗口、坐标或遮挡状态变化')
+                raise RuntimeError('滚动窗口、坐标或遮挡状态变化')
 
         self.point = None
         check()
@@ -315,8 +322,8 @@ class LiveInput(PynputInteraction):
         try:
             time.sleep(.09)
             check()
-            # 即使后端在发出滚轮事件后报错，也不能向同一列表补发。
-            self._training_scrolled = True
+            if training:
+                self._training_scrolled = True
             self.scroll(*point, -1)
         finally:
             self.point = None
