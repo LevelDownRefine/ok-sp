@@ -64,7 +64,7 @@ class ActivityCases(unittest.TestCase):
         self.assertIsNone(result_route(dict(end, last=False), 'vine', hit, True, 2, True))
         self.assertIsNone(result_route(dict(end, next=(410,90)), 'vine', hit, True, 2, False))
 
-    def simulate(self, views, mode='coffee', *, options=None):
+    def simulate(self, views, mode='coffee', *, options=None, clock=None):
         window = SimpleNamespace(hwnd=5)
         native = SimpleNamespace(hwnd_window=window, target=5, size=(1920,1080), check=Mock(),
                                  click_client=Mock(), activity_keys=Mock())
@@ -76,6 +76,8 @@ class ActivityCases(unittest.TestCase):
         config = {'总超时（秒）': 120, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False}
         task = SimpleNamespace(executor=executor, next_frame=next_frame, config=config,
                                info_set=Mock(), sleep=Mock(), vine_retry=options or {})
+        if clock is not None:
+            task.sleep.side_effect = lambda seconds: setattr(clock, 'now', clock.now+seconds)
         player = SimpleNamespace(step=Mock(side_effect=views))
         with acquire_window_lease() as lease:
             result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
@@ -184,3 +186,48 @@ class ActivityCases(unittest.TestCase):
             next_hand = dict(reset, **{count: 1})
             native,_ = self.simulate(sequence+[next_hand,next_hand,end], 'vine')
             self.assertEqual([c.args[1] for c in native.click_client.call_args_list], [point, (581,965)])
+
+    def test_vine_wave_animation_waits_without_spending_hand_rereads(self):
+        # 真实反馈：出牌后人物挥手，手牌消失超过三次重识别的时间。
+        cards = ('aR','kG','qY','9B','8G','6Y','4R','2B')
+        partial = dict(page='unknown', reason='手牌未读全')
+        done = dict(page='stuck', label='已继续')
+        for action, point, counter in (
+                ('play', (1117,692), 'plays'), ('discard', (601,692), 'discards')):
+            with self.subTest(action=action):
+                before = dict(page='hand', action=action, cards=cards, selected=(0,),
+                              label=action, click=point, plays=4, discards=3)
+                after = dict(before, selected=(), label='选择第1张', click=(581,965),
+                             **{counter: before[counter]-1})
+                clock = SimpleNamespace(now=0.)
+                with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now):
+                    native, result = self.simulate(
+                        [before]*2+[partial]*60+[after]*2+[done], 'vine', clock=clock)
+                self.assertEqual(result, '已继续')
+                self.assertGreater(clock.now, 12)
+                self.assertEqual([call.args[1] for call in native.click_client.call_args_list],
+                                 [point, (581,965)])
+
+    def test_vine_animation_can_end_at_round_win_instead_of_new_hand(self):
+        before = dict(page='hand', action='play', label='出牌', click=(1117,692), plays=1)
+        win = dict(page='round_win', label='回合胜利继续', click=(960,969))
+        clock = SimpleNamespace(now=0.)
+        with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now):
+            native, result = self.simulate(
+                [before]*2+[dict(page='unknown', reason='手牌未读全')]*45+
+                [win]*2+[dict(page='stuck', label='已继续')], 'vine', clock=clock)
+        self.assertEqual(result, '已继续')
+        self.assertEqual([call.args[0] for call in native.click_client.call_args_list],
+                         ['activity_hand', 'activity_round_win'])
+
+    def test_vine_animation_timeout_stops_without_resubmitting(self):
+        before = dict(page='hand', action='play', label='出牌', click=(1117,692), plays=3)
+        for unread in (dict(page='unknown', reason='手牌未读全'), before):
+            with self.subTest(page=unread['page']):
+                clock = SimpleNamespace(now=0.)
+                with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now):
+                    native, result = self.simulate([before]*2+[unread]*250, 'vine', clock=clock)
+                self.assertGreaterEqual(clock.now, 18)
+                self.assertLess(clock.now, 22)
+                self.assertIn('停止', result)
+                native.click_client.assert_called_once()

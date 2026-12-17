@@ -128,6 +128,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     previous = last_click = None
     starting = True
     pending_hand = None
+    waiting_animation = False
     shop_checked = False
     played = False
     checked = False
@@ -198,6 +199,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         now = monotonic()
         if page in ('unknown', 'transition'):
             previous = None
+            # 出牌后人物演出会收起手牌，但牌桌的部分标志仍可能匹配。
+            # 此时不消耗手牌重识别次数，也不补点出牌或弃牌。
+            awaiting_vine = (mode == 'vine' and last_click is not None
+                             and (pending_hand is not None or last_click[0] in
+                                  ('round', 'round_win', 'shop', 'stage', 'challenge', 'result')))
+            if awaiting_vine and now-changed < 18:
+                if not waiting_animation:
+                    task.info_set('牌局状态', '等待牌局动画结束，期间不点击')
+                    waiting_animation = True
+                task.sleep(.20)
+                continue
             partial_hand = mode == 'vine' and bool(state.get('reason'))
             if partial_hand:
                 # 桌面标志仍在，但一张牌或次数不清。重新读整帧，不沿用残缺状态。
@@ -238,10 +250,16 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             counter, before = pending_hand
             if state.get(counter) != before - 1:
                 previous = None
-                if now-changed > 7:
+                if now-changed > 18:
                     return '未确认出牌或弃牌次数减少，停止操作'
+                if not waiting_animation:
+                    task.info_set('牌局状态', '等待出牌或弃牌结算，期间不点击')
+                    waiting_animation = True
                 task.sleep(.08)
                 continue
+        if waiting_animation:
+            task.info_set('牌局状态', '牌局画面已恢复，继续核对操作')
+            waiting_animation = False
         if page == 'result':
             if not played:
                 if last_click is None or last_click[0] == 'loss_summary' or now-changed > 10:
