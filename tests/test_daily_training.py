@@ -99,6 +99,24 @@ class DailyTrainingTests(TestCase):
                 self.assertFalse(result.returned_home)
                 self.assertEqual(result.status, ModuleStatus.NOT_RETURNED if confirmed else ModuleStatus.UNCERTAIN)
 
+    def test_unreadable_training_level_skips_to_roam_after_safe_return(self):
+        from src.daily_flow.modules import training_return
+        self.task.config.update({tr.TARGET:tr.EXERCISE, tr.ALLOW:True, tr.BUDGET:60})
+        trainer = daily_training.DailyTraining(tr.EXERCISE)
+        follower = SimpleNamespace(module_id='roam',title='漫游',order=40, supports_menu=True,
+                                   evidence_level=EvidenceLevel.PC_TEST, run=Mock(return_value=ModuleResult(
+                                       'roam', ModuleStatus.COMPLETED, returned_home=True)))
+        mode = self.task.prepare_daily.__globals__['battle_mode']
+        with patch.object(mode,'available',return_value=True), patch.object(mode,'ensure_simple'), \
+                patch.object(tr,'run_training',side_effect=tr.TrainingSkip('未确认最高难度')), \
+                patch.object(training_return,'back',return_value='menu') as back:
+            report = DailyOrchestrator(self.task,[trainer,follower],self.gateway).run()
+        self.assertTrue(back.call_args.kwargs['keep_menu'])
+        self.assertEqual(report.modules[0].status,ModuleStatus.SKIPPED_NO_WORK)
+        self.assertTrue(report.modules[0].returned_menu)
+        self.assertEqual(report.verified_count,0)
+        follower.run.assert_called_once()
+
     def test_only_single_direct_button_accepts_selected_map(self):
         import numpy as np
         frame = np.full((1080,1920,3), 228, np.uint8)
