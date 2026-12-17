@@ -59,15 +59,18 @@ def check(folder, version):
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         index['full'].update(size=archive.stat().st_size, sha256=digest)
         index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding='utf8')
-    installer, = folder.glob('*-http-update.exe')
-    with installer.open('rb') as stream:
-        if stream.read(2) != b'MZ':
-            raise ValueError('安装程序格式错误')
-        stream.seek(0)
-        installer_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
+    setup_line = ''
+    if os.getenv('RELEASE_CHANNEL', 'stable') == 'stable':
+        installer, = folder.glob('*-http-update.exe')
+        with installer.open('rb') as stream:
+            if stream.read(2) != b'MZ':
+                raise ValueError('安装程序格式错误')
+            stream.seek(0)
+            installer_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
+        setup_line = f'{installer_hash}  {installer.name}\n'
     index_hash = hashlib.sha256(index_path.read_bytes()).hexdigest()
     (folder / 'SHA256SUMS.txt').write_text(
-        f'{installer_hash}  {installer.name}\n{digest}  {archive.name}\n{index_hash}  {index_path.name}\n',
+        f'{setup_line}{digest}  {archive.name}\n{index_hash}  {index_path.name}\n',
         encoding='ascii')
 
 

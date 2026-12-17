@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+env:
+  # 试验版使用数字版本以兼容 PyAppify，是否稳定由 GitHub Release 类型区分。
+  RELEASE_CHANNEL: beta
 jobs:
   package:
     if: github.ref_type == 'tag'
@@ -23,7 +26,7 @@ jobs:
         uses: ok-oldking/pyappify-action@b5cdc88a19d855e43e60810f1d93e1638f991323
         with:
           version: v2.0.1
-          build_setup: true
+          build_setup: ${{ env.RELEASE_CHANNEL == 'stable' }}
           add_version_name: true
           package_zip: false
           package_update: true
@@ -46,5 +49,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $assets = @(Get-ChildItem pyappify_dist -File | Where-Object { $_.Name -match '-full-.*\.zip$|-update\.json$|^SHA256SUMS\.txt$|-http-update\.exe$' } | Select-Object -ExpandProperty FullName)
-          if ($assets.Count -ne 4) { throw 'Unexpected assets' }
-          gh release create $env:GITHUB_REF_NAME --verify-tag --title "ok-sp $env:GITHUB_REF_NAME" --notes-file pyappify_release_notes.md @assets
+          if ($env:RELEASE_CHANNEL -eq 'beta') {
+            if ($assets.Count -ne 3) { throw 'Unexpected beta assets' }
+            gh release create $env:GITHUB_REF_NAME --verify-tag --prerelease --latest=false --title "ok-sp $env:GITHUB_REF_NAME 测试版" --notes-file pyappify_release_notes.md @assets
+          } elseif ($env:RELEASE_CHANNEL -eq 'stable') {
+            if ($assets.Count -ne 4) { throw 'Unexpected stable assets' }
+            gh release create $env:GITHUB_REF_NAME --verify-tag --title "ok-sp $env:GITHUB_REF_NAME" --notes-file pyappify_release_notes.md @assets
+          } else { throw 'Unknown release channel' }

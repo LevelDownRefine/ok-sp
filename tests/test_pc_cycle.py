@@ -195,6 +195,43 @@ class PcCycleTests(unittest.TestCase):
         self.assertFalse(RoamModule.verified(after, page(ROAM, payload=(100, (), (100,), (80, 60, 40, 20)))))
         self.assertTrue(RoamModule.verified(after, page(ROAM, payload=(100, (), (), (100, 80, 60, 40, 20)))))
 
+    def test_roam_replans_after_each_observed_receipt(self):
+        menu = page(MENU, (Target('roam_entry', (559, 481)),))
+        before = page(ROAM, (Target('roam_claim', (1542, 364)),),
+                      (20, (('任务甲', 60), ('任务乙', 20)), (20,), ()))
+        tiers = (100, 80, 60, 40, 20)
+        ready = page(ROAM, (Target('footprint_claim', (328, 342)),), (100, (), tiers, ()))
+        done = page(ROAM, payload=(100, (), (), tiers))
+        result = self.run_screens(RoamModule, menu, before, ready, self.overlay, done, self.home)
+        self.assertEqual(self.sent, ['roam_entry', 'roam_claim', 'footprint_claim', CLOSE, ESC])
+        self.assertEqual(result.verified_actions, 2)
+        self.assertIn('初始 20，足迹 100', result.note)
+        self.assertIn('礼盒已领 5/5', result.note)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_roam_mismatched_gift_target_and_unfinished_deficit(self):
+        menu = page(MENU, (Target('roam_entry', (559, 481)),))
+        for gifts, point in (((40, 20), (328, 688)), ((20, 40), (328, 601))):
+            self.sent.clear()
+            state = page(ROAM, (Target('footprint_claim', point),), (40, (), gifts, ()))
+            self.run_screens(RoamModule, menu, state)
+            self.assertEqual(self.sent, ['roam_entry'])
+            self.assertFalse(self.journal.has_pending())
+        self.sent.clear()
+        result = self.run_screens(RoamModule, menu, page(ROAM, payload=(40, (), (), (40, 20))), self.home)
+        self.assertEqual(self.sent, ['roam_entry', ESC])
+        self.assertIn('距 100 档还差 60', result.note)
+
+    def test_combined_claim_never_repeats_an_already_removed_row(self):
+        menu = page(MENU, (Target('roam_entry', (559, 481)),))
+        tier = (100, 80, 60, 40, 20)
+        def state(points, rows):
+            return page(ROAM, (Target('roam_claim', (1542, 364)),), (points, rows, (), tier, ()))
+        a, b, c = ('任务甲', 30), ('任务乙', 30), ('任务丙', 20)
+        self.run_screens(RoamModule, menu, state(100, (a,b)), state(160, (c,)), state(180, (b,)))
+        self.assertEqual(self.sent, ['roam_entry', 'roam_claim', 'roam_claim'])
+        self.assertFalse(self.journal.has_pending())
+
     def test_menu_handoff_after_combined_roam_claim(self):
         profile = Profile(execution_scope=PC)
         roam = RoamModule(profile)

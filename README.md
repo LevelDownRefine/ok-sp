@@ -14,12 +14,13 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.18 测试版" src="https://img.shields.io/badge/beta-v0.0.18-917334">
+  <img alt="v0.0.19 测试版" src="https://img.shields.io/badge/beta-v0.0.19-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
-  <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">Windows x64 下载</a> ·
+  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.19">测试版下载</a> ·
+  <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">常规版下载</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·
   <a href="docs/launch.md">公测研究</a> ·
@@ -32,12 +33,12 @@
 
 ## 下载与启动
 
-从 [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest) 任选一种 Windows x64 版本。
+从 [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases) 下载。测试版优先提供 Windows x64 便携包。在「关于」勾选检查测试版后再检查更新，常规更新不会自动安装预发布版本。
 
 - **安装版** 下载以 `-http-update.exe` 结尾的安装程序，安装后从快捷方式启动。
 - **便携版** 下载文件名含 `-full-` 的 ZIP，完整解压并双击 `ok-sp.exe`。不要重命名启动器或拆开 data 目录。
 
-具备本地授权模板时，可以在任务页单独测试[咖啡工坊、红藤秘弈和皇家骑术竞技赛](docs/activities.md)。这些项目尚未通过实机验收，默认不加入一键日常。
+具备本地授权模板时，可以在任务页单独测试[单场自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。实验功能尚未通过实机验收，不加入一键日常。按住 **F10** 可停止当前任务输入。
 
 ## 一键日常
 
@@ -46,7 +47,7 @@
 **公开版不含游戏识别素材。** 只有本地具备对应模板和配置的模块才能自动领取。请勿上传或转发个人游戏截图、模板、配置和日志。
 
 1. 使用简中 PC 客户端，客户区 1920×1080、无黑边。只打开一个游戏窗口，关闭弹窗。可从大世界或已打开的主菜单启动一键日常。
-   大世界右上角快捷栏收起或展开都可以。已经在主菜单时，助手确认入口后直接进入。连续执行签到、邮件、漫游和行令时，退到主菜单即可进入下一项，最后一项完成后返回大世界。
+   右上角快捷栏收起或展开都可以。配有本地设置模板时，助手会先检查游戏的操作模式。确认是经典模式时改为简化模式并复核，其他设置保持原样。连续执行签到、邮件、漫游和行令时，退到主菜单即可进入下一项，最后一项完成后返回大世界。
 2. 打开 `ok-sp.exe`。若游戏以管理员身份运行，确认信任本包后以管理员身份启动助手。启动和连接不会自动领奖。
 3. 在「任务 → 手动」选择第一项「一键日常」。默认按城市地产、活动签到、邮件、城中漫游及足迹的顺序运行。「侦探行令」默认关闭，勾选后最后执行。需要单测时只保留目标模块。点一次「运行任务」，不要切换窗口或操作键鼠。
 4. 看结果窗或 `reports/daily/`。领取结果不明时保留 `configs/daily-pending.json` 或 `configs/estate-pending.txt` 并停止。先人工核账，确认结果后再退出助手并归档对应记录。不要换目录重复尝试。

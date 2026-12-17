@@ -1,4 +1,4 @@
-"""活动单局执行。独立启动，不接管一键日常，不领取消耗行程的结算奖励。"""
+"""独立活动任务。仅在用户明确开启并设置行程上限后才允许咖啡结算。"""
 from contextlib import ExitStack
 from time import monotonic, sleep
 
@@ -8,7 +8,8 @@ from src.daily_flow.modules.reward_ui import Feature, unique_hit
 
 # 仅允许录像中见过的交互区。红藤桌边服务只允许下一回合。
 AREAS = {
-    'coffee': {'list': [(1523,881,1810,980)], 'beans': [(1490,260,1815,524), (1590,953,1742,1023)],
+    'coffee': {'stage': [(105,90,265,155)], 'list': [(1523,881,1810,980)],
+               'beans': [(1490,260,1815,524), (1590,953,1742,1023)],
                'extras': [(1490,260,1815,750), (1590,953,1742,1023)]},
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
              'hand': [(576,672,621,711),(1099,672,1143,711)],
@@ -37,7 +38,7 @@ def continuation(result, advance, repeats, marked_last):
     return None
 
 
-def hold_keys(controller, keys, seconds, guard):
+def hold_keys(controller, keys, seconds, guard, release_when=None):
     # 释放不要求窗口仍在前台。某一键释放异常也要继续释放其余键。
     with ExitStack() as held:
         for key in keys:
@@ -48,7 +49,9 @@ def hold_keys(controller, keys, seconds, guard):
         end = monotonic() + seconds
         while monotonic() < end:
             guard()
-            sleep(min(.025, max(0, end-monotonic())))
+            if release_when and release_when():
+                break
+            sleep(min(.005 if release_when else .025, max(0, end-monotonic())))
 
 
 def check_key_runtime(task):
@@ -82,6 +85,12 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
     repeats = int(task.config['末关额外次数'])
     marked_last = task.config['当前关为末关'] is True
     advance = task.config['通关后进入下一关'] is True
+    budget = task.config.get('本轮空闲行程上限', 0) if mode == 'coffee' else 0
+    rounds = task.config.get('本轮最多局数', 1) if mode == 'coffee' else None
+    reward_checked = False
+    entered_coffee = False
+    result_before = None
+    spent = completed = 0
     features = task.executor.feature_set
     gate = FrameGate()
     player = player_cls()
@@ -101,24 +110,33 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
             raise RuntimeError('达到活动总超时')
         native.check()
 
-    while True:
+    def read_frame():
         guard()
         frame = gate.accept(task.next_frame(), task.executor)
         if (frame.shape[:2] != (1080,1920) or native.size != (1920,1080)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('活动窗口或客户区发生变化')
+        return frame
+
+    def matcher(frame):
+        def hit(name, x, y, r, b, threshold=.90):
+            return unique_hit(frame, features, Feature('sp_auto_'+name,
+                              (x/1920, y/1080, r/1920, b/1080)), threshold)
+        return hit
+
+    while True:
+        frame = read_frame()
         if not checked:
             if not features.check_size(frame) or any(not features.feature_exists(k) for k in templates):
                 raise RuntimeError('缺少活动模板')
             checked = True
 
-        def hit(name, x, y, r, b, threshold=.90):
-            return unique_hit(frame, features, Feature('sp_auto_'+name,
-                              (x/1920, y/1080, r/1920, b/1080)), threshold)
-
+        hit = matcher(frame)
         state = player.step(frame, task, hit)
         page = state['page']
+        if page != 'result':
+            result_before = None
         guard()
         now = monotonic()
         if page in ('unknown', 'transition'):
@@ -127,7 +145,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                 return '未确认活动画面，停止操作'
             task.sleep(.08)
             continue
-        if page == 'stuck':
+        if page in ('stuck', 'lap_unknown', 'lap_done'):
             return state['label']
         last_seen = now
         point = state.get('click')
@@ -147,10 +165,39 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                     return '当前停在结算页，不重复提交'
                 task.sleep(.15)
                 continue
+            if mode == 'coffee' and not reward_checked:
+                if type(rounds) is not int or not 1 <= rounds <= 31:
+                    return '咖啡局数设置无效'
+                if task.config.get('自动领取咖啡奖励') is True and type(budget) is int and 20 <= budget <= 300:
+                    if state != result_before:
+                        result_before = state
+                        task.sleep(.18)
+                        continue
+                    from src.daily_flow.modules.coffee_reward import claim_once, read_reward
+
+                    def reward_frame():
+                        sample = read_frame()
+                        return read_reward(sample, task, matcher(sample))
+
+                    cost = claim_once(task, native, lease, journal, reward_frame, guard, budget)
+                    if not cost:
+                        return '结算未确认或行程不足，未提交领取'
+                    budget -= cost
+                    spent += cost
+                    task.info_set('本轮已核验行程消耗', spent)
+                completed += 1
+                reward_checked = True
+                task.info_set('营业已结算', completed)
+                if completed >= rounds:
+                    return f'营业结算 {completed} 局，核验消耗 {spent} 点空闲行程'
+                if spent:
+                    # 领取后按钮位置变化，重新取帧。绝不复用领奖前的重试坐标。
+                    previous = None
+                    continue
             # 下一关和末关须来自当前玩法的专用本地模板，不从页码或列表位置推断。
             route = result_route(state, mode, hit, advance, repeats, marked_last)
             if not route:
-                return '到达结算页，已停止。未点击消耗空闲行程的领取按钮'
+                return f'到达结算页，已停止。本轮核验消耗 {spent} 点空闲行程'
             label, point = route
         if page in ('race','hand','beans','extras','brew','foam','round','shop','finish','score'):
             played = True
@@ -204,13 +251,29 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                     marked_last = False
                 player = player_cls()
                 played = False
+                reward_checked = False
+                result_before = None
                 task.info_set('剩余重复次数', repeats)
             task.sleep(.30 if mode=='vine' else .14)
         elif 'keys' in state:
-            if (mode,page) not in {('coffee','brew'), ('coffee','foam'), ('riding','race')}:
+            if (mode, page) == ('coffee', 'enter'):
+                if entered_coffee or state['keys'] != ('f',) or state['seconds'] != .06:
+                    return '咖啡机入口未变化，已停止'
+                entered_coffee = True
+            elif (mode, page) in {('coffee', 'brew'), ('coffee', 'foam')}:
+                if state['keys'] != ('space',):
+                    return '咖啡按键与制作阶段不匹配'
+            elif (mode, page) != ('riding', 'race') or state['keys'][:1] != ('w',):
                 return '按键与活动不匹配'
             journal.assert_clear()
-            native.activity_keys(state['keys'], state['seconds'], lambda: guard(holding=True))
+            if page == 'brew' and state.get('target_y'):
+                from src.daily_flow.modules.coffee import heat_release
+                def release():
+                    live = native.capture.get_frame_for_probe(.04)
+                    return heat_release(live, state['target_y']) is not False
+                native.activity_keys(('space',), 1.1, lambda: guard(holding=True), release_when=release)
+            else:
+                native.activity_keys(state['keys'], state['seconds'], lambda: guard(holding=True))
             last_click = previous = None
             changed = now
         else:

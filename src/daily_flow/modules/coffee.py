@@ -1,6 +1,7 @@
 """咖啡工坊日常营业，国服 PC 1920×1080。只返回当前帧建议，不直接发键或领奖。"""
 import cv2
 import numpy as np
+from time import monotonic
 
 _BEANS = ('fruit', 'wine', 'wood')
 _CUPS = ('small', 'medium', 'large')
@@ -13,10 +14,32 @@ _NAMES = dict(zip(_MARKS, ('果香型', '酒香型', '木香型', '小杯', '中
                           '牛奶', '热水', '香草糖浆', '榛果糖浆', '焦糖糖浆', '雪顶')))
 _PAGES = ('beans', 'cups', 'extras', 'syrup', 'next', 'heat', 'powder', 'foam',
           'daily', 'active', 'stage', 'start', 'complete', 'stars', 'paid', 'skip', 'again', 'exit', 'claim')
+_ENTRY = ('daily_tab', 'peak_tab', 'peak_title', 'enter_hint', 'enter_key')
 
 
-def templates():
-    return ['sp_auto_coffee_' + key for key in (*_MARKS, *_PAGES)]
+def templates(*, required_only=False):
+    keys = (*_MARKS, *_PAGES) if required_only else (*_MARKS, *_PAGES, *_ENTRY)
+    return ['sp_auto_coffee_' + key for key in keys]
+
+
+def _business(frame, find):
+    # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页，不交付其启动按钮。
+    daily = find('active', 64, 74, 296, 169)
+    peak = find('peak_tab', 311, 79, 518, 164, .87)
+    theory = find('stage', 526, 192, 841, 314)
+    peak_title = find('peak_title', 1232, 185, 1532, 305)
+    if daily and not (peak or peak_title) and theory:
+        start = find('start', 1523, 881, 1810, 980, .85)
+        # 按下后文字变暗，但归一化匹配分数不变。等待亮字，避免暗场误点。
+        if (start and frame[101:142, 113:234, :3].mean() > 165
+                and (frame[912:952, 1613:1725, :3].min(axis=2) > 175).sum() >= 125):
+            return {'page': 'list', 'click': start, 'label': '理论与实践 · 开始制作'}
+    if peak and peak_title and not (daily or theory):
+        tab = find('daily_tab', 95, 84, 274, 159)
+        if (tab and frame[105:138, 368:468, :3].mean() > 165
+                and frame[101:142, 113:234, :3].mean() < 70):
+            return {'page': 'stage', 'click': tab, 'label': '切换至日常营业'}
+    return {'page': 'unknown'}
 
 
 def _order(frame, find):
@@ -67,12 +90,54 @@ def _foam_offset(frame):
     return int(scores.argmax()+286-center)
 
 
+def _heat_target(frame, label_y):
+    # 空槽的灰色准线与“精确火候”同高。只在观察到的布粉控件内定位。
+    if not 400 <= label_y <= 495:
+        return None
+    center = int(label_y)
+    rows = frame[center-12:center+13, 1269:1286, :3].mean(axis=(1, 2))
+    best = int(rows.argmax())
+    if not 100 < rows[best] < 180 or (rows > 100).sum() > 5:
+        return None
+    return center-12+best
+
+
+def _heat_top(strip):
+    # 1920×1080 客户区的火候条，y=320..789。
+    rows = strip.mean(axis=1)
+    if rows[:25].mean() > 55:
+        return None
+    filled = (rows[:, 2] > 155) & (rows[:, 1] > 125) & (rows[:, 0] > 60)
+    indices = np.flatnonzero(filled)
+    if len(indices) < 5:
+        return 790 if (rows[:, 2] < 70).mean() > .94 else None
+    if indices[-1] < len(rows)-10 or int(indices[-1]-indices[0]+1) > len(indices)+8:
+        return None
+    return int(indices[0])+320
+
+
+def heat_release(frame, target_y=449):
+    """按住期间每个新帧调用。True 松开，False 继续，None 无可靠读数，外层须设硬超时。"""
+    if frame is None or frame.shape[:2] != (1080, 1920) or not target_y or not 400 <= target_y <= 495:
+        return None
+    top = _heat_top(frame[320:790, 1269:1286, :3])
+    if top == 790 and _heat_target(frame, target_y) is None:
+        return None
+    # 30 fps 样本中每帧约上升 12 px，预留一帧给截图和松键。
+    return None if top is None else top <= target_y+14
+
+
 class Player:
     def __init__(self):
         self.heated = False
         self.foam_armed = True
+        self.order = None
+        self.order_until = 0.
+        self.machine = None
+        self.entered = False
 
     def step(self, frame, task, hit):
+        previous_machine, self.machine = self.machine, None
         if frame is None or frame.shape[:2] != (1080, 1920):
             return {'page': 'unknown'}
 
@@ -84,6 +149,7 @@ class Player:
             return {'page': 'unknown'}
 
         if find('complete', 839, 151, 1080, 244):
+            self.order = None
             won = bool(find('stars', 960, 216, 1138, 300, .83))
             paid = find('paid', 853, 520, 1067, 652, .85)
             if paid and find('exit', 616, 945, 795, 1040, .85):
@@ -96,22 +162,27 @@ class Player:
             # 宝箱 1/1 不是每日次数，也不代表末关。领奖要消耗 20 空闲行程，永不返回该坐标。
             return {'page': 'result', 'won': won, 'again': again, 'next': None, 'last': None}
 
-        if find('daily', 41, 24, 284, 102) and find('active', 64, 74, 296, 169):
-            if find('stage', 526, 192, 841, 314):
-                start = find('start', 1523, 881, 1810, 980, .85)
-                if start:
-                    return {'page': 'list', 'click': start, 'label': '理论与实践 · 开始制作'}
-            return {'page': 'unknown'}
+        if find('daily', 41, 24, 284, 102):
+            self.entered = True
+            self.order = None
+            return _business(frame, find)
 
         beans = find('beans', 1426, 135, 1613, 200, .86)
         extras = find('extras', 1426, 135, 1613, 200, .86)
         if beans or extras:
+            self.entered = True
             if (beans and extras) or not find('cups' if beans else 'syrup', 1427, 355, 1544, 423, .86):
                 return {'page': 'transition'}
             # 切页时已选标志会先消失，等卡片的白色底栏恢复，防止把动画当作未选。
             if frame[337:352, 1446:1471, :3].mean() < 182:
                 return {'page': 'transition'}
-            order = _order(frame, find)
+            # 只缓存第一步已勾选完、可以按“下一步”的那杯，确保第二步不跟随队列上移。
+            # 直接从配料页启动则每帧复读首单，由执行层以 cards 连续核对，不复用未确认配方。
+            if beans:
+                self.order = None
+            if extras and self.order and monotonic() > self.order_until:
+                return {'page': 'stuck', 'label': '当前订单已超时，停止配料'}
+            order = self.order or _order(frame, find)
             if not order:
                 return {'page': 'unknown'}
             self.heated = False
@@ -127,22 +198,29 @@ class Player:
             for key in wanted:
                 c, r = _MARKS[key]
                 if (c, r) not in selected:
-                    return {'page': panel, 'click': (1506+145*c, 277+226*r), 'label': _NAMES[key]}
+                    return {'page': panel, 'click': (1506+145*c, 277+226*r), 'label': _NAMES[key],
+                            'cards': order}
             if (find('next', 1590, 953, 1742, 1023, .80) and
                     (frame[974:1003, 1644:1721, :3].min(axis=2) > 155).sum() >= 90):
-                return {'page': panel, 'click': (1648, 989), 'label': '下一步'}
+                if beans:
+                    self.order, self.order_until = order, monotonic()+10
+                return {'page': panel, 'click': (1648, 989), 'label': '下一步', 'cards': order}
             return {'page': 'transition'}
 
-        if find('heat', 1305, 396, 1464, 497, .85) and find('powder', 1640, 800, 1810, 955, .81):
+        heat = find('heat', 1305, 396, 1464, 497, .85)
+        if heat and find('powder', 1640, 800, 1810, 955, .81):
+            self.order = None
             # 刚出现的按钮是暗的。空槽、亮按钮和精确火候同时成立才允许单次按住。
             empty = (frame[516:777, 1271:1287, 2] < 70).mean() > .97
             bright = frame[899:909, 1661:1671, 1].mean() > 210
             if empty and bright and not self.heated:
                 self.heated = True
-                return {'page': 'brew', 'keys': ('space',), 'seconds': .95, 'label': '火候控制'}
+                return {'page': 'brew', 'keys': ('space',), 'seconds': .95, 'label': '火候控制',
+                        'target_y': _heat_target(frame, heat[1])}
             return {'page': 'brew'}
 
         if find('foam', 1640, 800, 1810, 955, .81):
+            self.order = None
             offset = _foam_offset(frame)
             if offset is not None:
                 if abs(offset) > 40:
@@ -151,4 +229,15 @@ class Player:
                     self.foam_armed = False
                     return {'page': 'foam', 'keys': ('space',), 'seconds': .07, 'label': '牛奶打发'}
             return {'page': 'foam'}
+        # 到店后仅响应同一行的 F 键与咖啡工坊图标、文字，不对其他交互提示按键。
+        if not self.entered:
+            hint = find('enter_hint', 986, 526, 1170, 602)
+            key = hint and find('enter_key', 903, 529, 982, 600)
+            if (key and abs(key[1]-hint[1]) <= 5 and 128 <= hint[0]-key[0] <= 141
+                    and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175):
+                self.machine = key, hint
+                if self.machine == previous_machine:
+                    self.entered = True
+                    return {'page': 'enter', 'keys': ('f',), 'seconds': .06, 'label': '进入咖啡工坊'}
+                return {'page': 'transition'}
         return {'page': 'unknown'}

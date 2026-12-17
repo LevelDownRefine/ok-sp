@@ -47,3 +47,28 @@ class EstateTests(unittest.TestCase):
         self.assertEqual(self.feed(replace(self.paid, cooldown=301)).page, UNKNOWN)
         self.assertFalse(replace(self.first, amount=(None, 0)).ready)
         self.assertFalse(replace(self.first, amount=(0, 0), red=True).ready)
+
+    def test_moving_income_arrows_are_not_receipt_animation(self):
+        try:
+            import numpy as np
+            from src.estate_reader import _income_flying
+        except ModuleNotFoundError as error:
+            if error.name not in ('numpy', 'cv2', 'ok'):
+                raise
+            self.skipTest(f'需要本机 OK 识别环境：{error.name}')
+        image = np.zeros((1080, 1920, 3), np.uint8)
+        # 数字下缘与五个箭头共 230 个亮点，超过原 210 门槛。
+        image[165:167, 380:405] = 255
+        for x in (270, 278, 333, 341, 349):
+            for i, shift in enumerate((0, 1, 3, 4, 5, 4, 3, 1, 0)):
+                image[172+i, x+shift:x+shift+4] = 255
+        self.assertFalse(_income_flying(image, True))
+        self.assertTrue(_income_flying(image, False))
+        image[182:188, 330:336] = 255
+        self.assertTrue(_income_flying(image, True))
+        image[182:188, 330:336] = 0
+        image[165:185, 70:90] = 255
+        self.assertTrue(_income_flying(image, True))
+        image.fill(0)
+        image[165:180, 280:296] = 255
+        self.assertTrue(_income_flying(image, True))

@@ -24,10 +24,18 @@ class 只读(DoNothingInteraction):
 
 
 class 地产前台键鼠(只读):
-    # 其他任务继续使用空交互。仅自动地产任务开始时创建有窗口校验的输入实例。
+    _fresh_task = False
+
+    def on_run(self):
+        # OK 在入队与执行前均调用。只允许执行线程为新任务打开一次重连机会。
+        from ok import og
+        if og.executor.is_executor_thread():
+            self._fresh_task = True
+
     def estate_input(self):
         from src.estate_live import LiveInput
-        return LiveInput(self.capture)
+        initial, self._fresh_task = self._fresh_task, False
+        return LiveInput(self.capture, refresh=initial)
 
 
 def configure(config):

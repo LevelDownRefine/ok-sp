@@ -4,6 +4,7 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway
+from src.daily_flow import battle_mode
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
 from src.daily_flow.modules.estate import EstateModule
@@ -54,6 +55,19 @@ class DailyUnifiedTask(BaseTask):
             self.log_warning('一键日常不允许完成后退出游戏，请先关闭该设置。', screenshot=False)
             raise TaskDisabledException()
         self.executor.check_enabled()
+
+    def prepare_daily(self, lease, journal):
+        if not battle_mode.available():
+            self.info_set('操作模式', '缺少设置模板，未切换')
+            return
+        self.check_runtime()
+        journal.assert_clear()
+        native = self.executor.interaction.estate_input()
+        try:
+            battle_mode.ensure_simple(self, native, lease, journal)
+        finally:
+            if native in native.hwnd_window.visible_monitors:
+                native.hwnd_window.visible_monitors.remove(native)
 
     def run(self):
         config = dict(getattr(self, 'config', None) or self.default_config)

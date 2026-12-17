@@ -38,7 +38,14 @@ class _ActivityTask(BaseTask):
 class CoffeeTask(_ActivityTask):
     title, mode, player = '咖啡工坊', 'coffee', coffee.Player
     start_page = '已选中的「理论与实践」或营业中'
-    templates = coffee.templates()
+    templates = coffee.templates(required_only=True)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.description = '在咖啡机 F 提示、「理论与实践」或营业中启动。默认只做一局。领奖须开启并设置行程上限，每次 20。'
+        self.default_config.update({'本轮最多局数': 1, '自动领取咖啡奖励': False, '本轮空闲行程上限': 0})
+        self.config_type['本轮最多局数'] = {'min': 1, 'max': 31}
+        self.config_type['本轮空闲行程上限'] = {'min': 0, 'max': 300}
 
 
 class VineTask(_ActivityTask):
@@ -51,3 +58,13 @@ class RidingTask(_ActivityTask):
     title, mode, player = '皇家骑术竞技赛', 'riding', riding.Player
     start_page = '已选中的「白日大道教堂北区」或比赛中'
     templates = ['sp_auto_'+key for key in riding.NEEDS]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.default_config['仅测试首圈'] = True
+        self.description = '从已选白日大道教堂北区或首圈启动。默认过首圈后停手，请及时接管。'
+
+    def run(self):
+        self.templates = ['sp_auto_'+key for key in riding.NEEDS + (
+            riding.LAP_NEEDS if self.config['仅测试首圈'] else ())]
+        super().run()

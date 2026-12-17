@@ -92,6 +92,16 @@ class ActivityCases(unittest.TestCase):
         native,_ = self.simulate([end])
         native.click_client.assert_not_called()
 
+    def test_machine_and_business_tab_cannot_activate_unrelated_keys(self):
+        self.assertTrue(point_allowed('coffee','stage',(178,123)))
+        self.assertFalse(point_allowed('coffee','stage',(368,124)))
+        prompt = {'page':'enter','keys':('f',),'seconds':.06}
+        fake, _ = self.simulate([prompt, prompt])
+        self.assertEqual(fake.activity_keys.call_count, 1)
+        self.assertEqual(fake.activity_keys.call_args.args[:2], (('f',), .06))
+        fake, _ = self.simulate([dict(prompt, keys=('space',))])
+        fake.activity_keys.assert_not_called()
+
     def test_vine_reset_selection_is_not_an_action_receipt(self):
         for action, label, point, count in [('play', '出牌·散证', (1117,692), 'plays'),
                                             ('discard', '弃牌', (601,692), 'discards')]:

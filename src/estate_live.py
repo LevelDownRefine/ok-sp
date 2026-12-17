@@ -71,21 +71,48 @@ def bind(hwnd, title, path, pid):
     _selected = target
 
 
+def refresh_binding(capture):
+    """只在新任务开始时跟随 OK 已重连的窗口。运行中始终使用原目标。"""
+    global _selected
+    from ok.util import win32_window
+    from src.config import game_window
+    if _selected is None:
+        raise RuntimeError('游戏尚未绑定，未发送输入')
+    hwnd, title, _, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
+    if os.path.normcase(path) != os.path.normcase(_selected.path):
+        raise RuntimeError('游戏安装路径已改变，请重新打开助手确认绑定')
+    if capture.hwnd_window.hwnd != hwnd or getattr(capture, 'capture_hwnd', 0) not in (0, hwnd):
+        raise RuntimeError('WGC 正在重连游戏窗口，请等画面稳定后重新启动任务')
+    target = Window.identify(hwnd)
+    if (target.title != title or target.cls != GAME_CLASS or target.pid <= 0
+            or os.path.normcase(target.path) != os.path.normcase(path)
+            or target.pid != win32process.GetWindowThreadProcessId(hwnd)[1]):
+        raise RuntimeError('窗口身份已变化，未发送输入')
+    _selected = target
+
+
 class LiveInput(PynputInteraction):
-    def __init__(self, capture):
+    def __init__(self, capture, *, refresh=False):
         if _selected is None:
             raise RuntimeError('游戏未绑定，请打开客户端并重启助手。')
-        if integrity(_selected.pid) > integrity(os.getpid()):
-            raise RuntimeError('游戏权限高于助手，未发送输入。请退出助手后以管理员身份运行。')
         if LOCK.exists():
             raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):
             raise RuntimeError('实机任务要求 WGC 截图，未发送输入。')
+        if refresh:
+            refresh_binding(capture)
         self.identity = _selected
         self.target = _selected.hwnd
         self.size = _selected.size
         self.pending = None
         self.check_window(capture.hwnd_window)
+        try:
+            if integrity(self.identity.pid) > integrity(os.getpid()):
+                raise RuntimeError('游戏权限高于助手，未发送输入。请退出助手后以管理员身份运行。')
+        except pywintypes.error as error:
+            if error.winerror == 87:
+                raise RuntimeError('游戏已重启，请等窗口重新连接后再启动任务') from error
+            raise
         super().__init__(capture, capture.hwnd_window, keep_on_top=False)
         self.point = None
         if win32gui.GetForegroundWindow() != self.target:
@@ -102,7 +129,11 @@ class LiveInput(PynputInteraction):
             raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
 
     def check(self):
+        if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
+            raise RuntimeError('按下 F10，停止本次前台操作')
         self.check_window(self.hwnd_window)
+        if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
+            raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
         if win32gui.GetForegroundWindow() != self.target:
             raise RuntimeError('所选窗口不在前台，已停止输入。')
 
@@ -157,6 +188,13 @@ class LiveInput(PynputInteraction):
     def send_reward_point(self, action, point, guard):
         # Caller has validated a same-frame target and reserved its journal entry.
         reward_areas = {
+            'training_tab': (547, 200, 775, 276),
+            'settings_menu': (1519, 281, 1600, 359),
+            'settings_settings': (1194, 31, 1256, 96),
+            'settings_classic': (1544, 510, 1715, 587),
+            'settings_fold': (1544, 510, 1715, 587),
+            'settings_pick_simple': (1550, 680, 1715, 737),
+            'settings_simple': (1793, 15, 1896, 111),
             'roam_entry': (501, 445, 619, 515), 'roam_tab': (279, 201, 484, 277),
             'roam_claim': (1470, 342, 1601, 781), 'footprint_claim': (291, 308, 365, 722),
             'pass_entry': (1395, 392, 1535, 516),
@@ -195,9 +233,11 @@ class LiveInput(PynputInteraction):
         self.clickable()
         self.click(name=action, down_time=.06)
 
-    def activity_keys(self, keys, seconds, guard):
+    def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ('space',):
-            allowed = seconds in (.07, .95)
+            allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
+        elif keys == ('f',):
+            allowed = seconds == .06 and release_when is None
         else:
             allowed = keys in (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift')) and 0 < seconds <= .12
         if not allowed:
@@ -205,10 +245,10 @@ class LiveInput(PynputInteraction):
         self.point = None
         guard()
         self.clickable()
-        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 87)):
-            raise RuntimeError('检测到空格或移动键按下，停止活动输入')
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 87)):
+            raise RuntimeError('检测到手动按键，停止活动输入')
         from src.daily_flow.activities import hold_keys
-        hold_keys(self._key_controller, keys, seconds, guard)
+        hold_keys(self._key_controller, keys, seconds, guard, release_when)
 
     def confirmed(self, action):
         if self.pending != action:

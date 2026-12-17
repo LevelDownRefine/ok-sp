@@ -1,5 +1,6 @@
 """国服 PC 路径。取帧、双帧确认、动作前复读和提交都由 RewardModule 提供。"""
 from src.daily_flow.contracts import ModuleStatus
+from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
 from src.daily_flow.modules.reward_cycle import FlowError
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
@@ -113,24 +114,44 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             raise FlowError('未确认邮件按钮状态')
     elif current.page == ROAM:
         submitted = set()
-        for _ in range(12):
+        start = current.payload[0]
+        for attempt in range(13):
             total, rows, gifts, done = current.payload[:4]
-            task.info_set('漫游复核', f'足迹 {total}，可领任务 {len(rows)}，可领礼盒 {len(gifts)}，已领礼盒 {len(done)}')
-            if not rows and not gifts:
+            plan = plan_roam(total, rows, gifts, done, pending=gateway.journal.has_pending())
+            progress = f'足迹 {total}，距 100 档还差 {plan.deficit}' if plan.deficit else f'足迹 {total}，已达 100 档'
+            task.info_set('漫游复核', f'{progress}，可领任务 {len(rows)}，可领礼盒 {len(gifts)}，已领 {len(done)}/5')
+            if plan.reason in ('blocked', 'inconsistent_snapshot'):
+                raise FlowError('漫游状态冲突或存在待核验记录，已停止')
+            identity = plan.next_action
+            if not identity:
                 break
-            key = 'roam_claim' if rows else 'footprint_claim'
-            identity = (key, rows[0] if rows else gifts[0])
+            if attempt == 12:
+                partial = True
+                notes.append('达到本轮领取上限')
+                break
+            if rows and identity == 'row:'+rows[0][0]:
+                key = 'roam_claim'
+            elif not rows and gifts and identity == f'gift:{gifts[0]}':
+                key = 'footprint_claim'
+                target = current.target(key)
+                # 只校验识别器交付的有效目标，禁止用固定坐标补出缺失目标。
+                y = {100: 342, 80: 429, 60: 515, 40: 601, 20: 688}[gifts[0]]
+                if not target or target.point != (328, y):
+                    raise FlowError('足迹礼盒档位与目标不一致，未点击')
+            else:
+                raise FlowError('漫游计划与当前可见目标不一致，未点击')
             if identity in submitted:
                 raise FlowError('目标已操作，本轮不再领取')
             submitted.add(identity)
             before = current
             current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows)
+            # 一次点击可能领取多行或多档，所有已核验消失的目标都防重。
+            remaining = dict(current.payload[1])
+            submitted.update('row:'+name for name, _ in rows if name not in remaining)
+            submitted.update(f'gift:{tier}' for tier in gifts if tier in current.payload[3])
             if rows and current.payload[0] == total:
                 notes.append(f'五档已领，按列表变化确认 {len(rows)-len(current.payload[1])} 项任务，足迹仍为 {total}')
-        if current.payload[1] or current.payload[2]:
-            partial = True
-            notes.append('达到本轮领取上限')
-        notes.append(f'可见任务和足迹已检查，足迹合计 {current.payload[0]}')
+        notes.append(f'初始 {start}，{progress}，礼盒已领 {len(done)}/5')
 
     # 直接回到大世界时绝不继续按 Esc。只有识别到中间页才继续返回。
     for source, destinations in ((SIGN, {HOME, MENU, EVENTS}), (EVENTS, {MENU, HOME}),

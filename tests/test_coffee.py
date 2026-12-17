@@ -21,6 +21,46 @@ class CoffeeTest(unittest.TestCase):
                 return ((x+r)//2, (y+b)//2)
         return self.player.step(self.frame, None, hit)
 
+    def test_enter_requires_two_matching_frames_and_never_retries(self):
+        def hit(name, *args, **kwargs):
+            return {'coffee_enter_key': (945, 564), 'coffee_enter_hint': (1080, 566)}.get(name)
+
+        def observe():
+            return self.player.step(self.frame, None, hit)
+
+        # 暗场残影也可能匹配模板，不能把该帧算作连续证据。
+        self.assertNotIn('keys', observe())
+        self.frame[552:568, 1058:1076] = 235
+        self.assertNotIn('keys', observe())
+        self.assertNotIn('keys', self.step('enter_key'))
+        self.assertNotIn('keys', observe())
+        action = observe()
+        self.assertEqual((action['page'], action['keys'], action['seconds']), ('enter', ('f',), .06))
+        for _ in range(3):
+            self.assertNotIn('keys', observe())
+
+    def test_peak_only_switches_to_daily_and_never_selects_another_stage(self):
+        self.frame[105:138, 368:468] = 215
+        peak = ('daily', 'peak_tab', 'peak_title', 'daily_tab')
+        self.assertNotIn('click', self.step(*peak[:-1]))
+        self.assertNotIn('click', self.step(*peak, 'active', 'stage'))
+        view = self.step(*peak, 'start')
+        self.assertEqual(view['page'], 'stage')
+        self.assertTrue(105 <= view['click'][0] <= 265 and 90 <= view['click'][1] <= 155)
+        self.frame[101:142, 113:234] = 220
+        self.assertNotIn('click', self.step(*peak))
+        self.assertNotIn('click', self.step('daily', 'active', 'start'))
+        daily = ('daily', 'active', 'stage', 'start')
+        self.assertNotIn('click', self.step(*daily))
+        self.frame[919:931, 1647:1665] = 230
+        self.assertEqual(self.step(*daily)['page'], 'list')
+
+    def test_optional_entry_templates_do_not_block_existing_installations(self):
+        from src.daily_flow.modules.coffee import templates
+        self.assertEqual(set(templates()) - set(templates(required_only=True)),
+                         {'sp_auto_coffee_' + name for name in
+                          ('daily_tab', 'peak_tab', 'peak_title', 'enter_hint', 'enter_key')})
+
     def test_marked_and_conflicting_drink(self):
         keys = ('beans', 'cups', 'wine', 'medium')
         self.assertEqual(self.step(*keys)['label'], '酒香型')

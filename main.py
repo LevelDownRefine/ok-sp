@@ -41,16 +41,26 @@ def main():
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
     else:
+        combat = '--combat' in sys.argv
+        if combat:
+            sys.argv.remove('--combat')
         activities = '--activities' in sys.argv
         if activities:
             sys.argv.remove('--activities')
         config = choose()
         if config and any(item[1] == 'GameEstateTask' for item in config['onetime_tasks']):
-            if activities:
-                config['onetime_tasks'] = []
-            for prefix, name in [('coffee', 'CoffeeTask'), ('vine', 'VineTask'), ('ride', 'RidingTask')]:
-                if activities or any(Path('assets/templates').glob(f'sp_auto_{prefix}_*.png')):
-                    config['onetime_tasks'].append(['src.tasks.ActivityTask', name])
+            if combat:
+                config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
+            else:
+                if activities:
+                    config['onetime_tasks'] = []
+                for prefix, name in [('coffee', 'CoffeeTask'), ('vine', 'VineTask'), ('ride', 'RidingTask')]:
+                    if activities or any(Path('assets/templates').glob(f'sp_auto_{prefix}_*.png')):
+                        config['onetime_tasks'].append(['src.tasks.ActivityTask', name])
+                if not activities and any(Path('assets/templates').glob('sp_auto_combat_clock_*.png')):
+                    config['onetime_tasks'].append(['src.tasks.CombatTask', 'CombatTask'])
+                    if any(Path('assets/templates').glob('sp_auto_training_level_*.png')):
+                        config['onetime_tasks'].append(['src.tasks.TrainingTask', 'TrainingTask'])
     if config:
         create_app(config).start()
 
