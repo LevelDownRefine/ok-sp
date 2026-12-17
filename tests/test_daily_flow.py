@@ -95,6 +95,16 @@ class DailyFlowTests(unittest.TestCase):
                 self.assertEqual(estate.calls, 0)
                 self.assertFalse(self.journal.has_pending())
 
+    def test_non_finite_or_invalid_timeout_stops_before_any_module(self):
+        for timeout in (float('nan'), float('inf'), '-inf', 'invalid', -1, True):
+            with self.subTest(timeout=timeout):
+                estate = FakeModule('estate', '城市地产')
+                report = self.orchestrate([estate], {'总超时（秒）': timeout})
+                self.assertEqual(report.overall_status, 'failed')
+                self.assertEqual(estate.calls, 0)
+                self.assertIn('总超时', report.notes[0])
+                self.assertFalse(self.journal.has_pending())
+
     def test_resume_runs_enabled_suffix_only(self):
         modules = [FakeModule('estate', '城市地产', 10), FakeModule('signin', '活动签到', 20),
                    FakeModule('mail', '邮件', 30), FakeModule('detective', '侦探行令', 50)]

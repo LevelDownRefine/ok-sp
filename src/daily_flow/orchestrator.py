@@ -1,4 +1,5 @@
 """一键日常总调度。只编排已有能力，不实现第二套截图、OCR、输入或任务队列。"""
+from math import isfinite
 from time import monotonic
 from typing import Any, Iterable
 
@@ -93,13 +94,26 @@ class DailyOrchestrator:
             enabled = enabled[index:]
 
         try:
+            value = self.config.get('总超时（秒）', 0)
+            if type(value) not in (int, float, str):
+                raise ValueError('invalid timeout type')
+            timeout = float(value)
+            if not isfinite(timeout) or timeout < 0:
+                raise ValueError('invalid timeout')
+        except (ValueError, OverflowError):
+            note = '总超时设置无效，未运行任何模块。'
+            report.notes.append(note)
+            report.modules.extend(self._result(module, ModuleStatus.FAILED, note)
+                                  for module in enabled)
+            return report.finish('failed')
+
+        try:
             lease = self.lease_manager.acquire()
         except LeaseBusy as error:
             report.notes.append(str(error))
             return report.finish('busy')
 
         try:
-            timeout = float(self.config.get('总超时（秒）', 0) or 0)
             deadline = self.clock() + timeout if timeout > 0 else None
             self.actions.deadline = deadline
             self.actions.clock = self.clock
