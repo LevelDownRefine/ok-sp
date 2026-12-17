@@ -1,5 +1,12 @@
 # 发布记录
 
+## v0.0.28
+
+- 修复 v0.0.27 公开包缺少活动入口的问题。内置 398 张获准分发的识别模板，升级后关闭并重新打开助手。正常连接国服 PC 客户端后，在「任务 → 手动」可以看到咖啡工坊、红藤秘弈、皇家骑术竞技赛、自动战斗和自动历练等 7 项任务。
+- 首次启动使用简中 PC 布局，保留已有配置和待核验记录。小游戏领取次数仍默认为 0，历练消耗授权默认关闭。使用 1920×1080 客户区，按住 F10 停手。
+- 任务截图预览及诊断截图遮挡已知账号名与 UID 区域。分享图片前请复核其他位置的个人信息。部分战斗和领奖场景仍待实机验证。
+- Windows x64 下载可选 [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-setup-0.0.28.exe)、[HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-setup-0.0.28-http-update.exe) 或 [便携 ZIP](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-full-v0.0.28.zip)。便携版完整解压后双击 ok-sp.exe。
+
 ## v0.0.27
 
 - Windows x64 正式版。需要图形启动器管理版本，请下载 [PyAppify 启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.27/ok-sp-win32-Windows-setup-0.0.27.exe)。选择更新方式后点击启动应用。

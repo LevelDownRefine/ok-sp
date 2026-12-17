@@ -237,6 +237,10 @@ def standard_views():
 
 
 class DailyUnifiedEstateTests(unittest.TestCase):
+    def setUp(self):
+        # 此处的模拟窗口只包含地产画面。战斗设置路径由独立用例覆盖。
+        self.enterContext(patch('src.daily_flow.battle_mode.ensure_simple'))
+
     def test_unauthorized_task_sends_no_input_and_emits_report(self):
         task, emit = load_task()
         task.config.update({'自动执行授权': False, '保存执行报告': False})

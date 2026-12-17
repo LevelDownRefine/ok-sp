@@ -2,7 +2,9 @@
 import os
 import re
 
-VERSION = 'v0.0.27'
+from src.vision import private_screenshot
+
+VERSION = 'v0.0.28'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = ''
 
@@ -47,6 +49,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics
         'mcp': {'enabled': False},
         'config_folder': 'configs',
         'screenshots_folder': 'screenshots',
+        'screenshot_processor': private_screenshot,
         'windows': windows,
         'my_app': ['src.preview', 'Preview'],
         'locale': 'zh_CN',
