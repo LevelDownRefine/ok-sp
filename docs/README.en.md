@@ -6,12 +6,12 @@
 
 This unofficial project is for study only. Use it at your own risk. Check the game rules and the scope of your authorization before use. Automated input may result in account penalties.
 
-For the PyAppify version manager, choose the standard `-setup-0.0.27.exe` installer. The separate `-http-update.exe` installer and the portable ZIP use GitHub release packages through the app's About page. Use a separate directory when changing formats. Public downloads omit private game templates.
+For the PyAppify version manager, choose the standard `-setup-0.0.28.exe` installer. The separate `-http-update.exe` installer and the portable ZIP use GitHub release packages through the app's About page. Use a separate directory when changing formats. Public downloads include 398 approved recognition templates.
 
 ## Running a daily session
 
 1. Use the Simplified Chinese PC client at 1920 × 1080. Leave one game window open in the world or on the Esc menu. The assistant opens the menu only when needed.
-2. Download the Windows x64 `-full-` ZIP from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest), extract it and run the top-level `ok-sp.exe`. Public builds omit private game templates. A module that needs a missing template cannot claim rewards.
+2. Download the Windows x64 `-full-` ZIP from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest), extract it and run the top-level `ok-sp.exe`. All seven tasks are available on a normal launch. A module that needs a missing template cannot claim rewards.
 3. In the manual task list, select **一键日常**, enable only the tasks you intend to run, then click **运行任务** once. Keep the game in the foreground.
 4. Check the result and the local report in `reports/daily/`. If a claim is unresolved, verify it manually before running again. Keep pending records intact.
 

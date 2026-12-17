@@ -2,10 +2,38 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 import sys
 from zipfile import ZipFile
+
+
+TEMPLATE_MANIFEST = 'bd900c54ab60437024970575902a9d47be1a33347859f661c25ac633deb67cd1'
+
+
+def verify_templates(bundle, base):
+    """只允许逐张复核、获准随包分发的识别裁图。"""
+    prefix = base + 'working/assets/templates/'
+    manifest = bundle.read(base + 'working/assets/templates.sha256')
+    if hashlib.sha256(manifest).hexdigest() != TEMPLATE_MANIFEST:
+        raise ValueError('模板清单与审核版本不符')
+    approved = {}
+    for row in manifest.decode('ascii').splitlines():
+        digest, name = row.split('  ')
+        if not re.fullmatch(r'sp_auto_[a-zA-Z0-9_]+_1920x1080_\d+_\d+\.png', name):
+            raise ValueError('非法模板名')
+        approved[prefix+name] = digest
+    present = {name for name in bundle.namelist()
+               if name.replace(chr(92), '/').lower().startswith(prefix) and not name.endswith('/')}
+    if len(approved) != 398 or present != set(approved):
+        raise ValueError('发布包识别模板缺失或混入未授权文件')
+    for name, digest in approved.items():
+        if hashlib.sha256(bundle.read(name)).hexdigest() != digest:
+            raise ValueError('模板内容与审核版本不符')
+    managed = json.loads(bundle.read(base+'pyappify-package.json'))['files']
+    if any(managed.get(name[len(base):], {}).get('sha256') != digest for name,digest in approved.items()):
+        raise ValueError('自动更新清单未完整收录授权模板')
 
 
 def check(folder, version):
@@ -35,12 +63,13 @@ def check(folder, version):
             raise ValueError('包版本或更新索引名无效')
         if {'type': 'github', 'repo': 'Xicheng-Z/ok-sp'} not in meta['update']['sources']:
             raise ValueError('未启用项目 GitHub 源')
+        verify_templates(bundle, base)
         for name in names:
             path = name.replace(chr(92), '/').lower()
             if '..' in path.split('/') or path.endswith(('.mp4', '.log', '/update-settings.json')):
                 raise ValueError('含非发布文件')
             if path.startswith((base+'working/configs/', base+'working/logs/', base+'working/reports/',
-                                base+'working/screenshots/', base+'working/assets/templates/')) and not path.endswith('/'):
+                                base+'working/screenshots/')) and not path.endswith('/'):
                 raise ValueError('含本地配置、日志或私有模板')
     # 只移除上游在受管目录以外额外生成的两个脚本。原始清单与数据目录保持不变。
     scripts = {'ok-sp/ok-sp.cmd', 'ok-sp/ok-sp-updater.cmd'}

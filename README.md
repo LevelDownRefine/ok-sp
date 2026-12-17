@@ -14,7 +14,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.27 正式版" src="https://img.shields.io/badge/stable-v0.0.27-238636">
+  <img alt="v0.0.28 正式版" src="https://img.shields.io/badge/stable-v0.0.28-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -33,19 +33,19 @@
 
 ## 下载与启动
 
-从 [GitHub 正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest) 选择一个 Windows x64 包。**公开安装包不含私人游戏模板**，缺少对应模板时相关自动任务不可用。
+从 [GitHub 正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest) 选择一个 Windows x64 包。v0.0.28 起，新装和更新都包含 398 张获准分发的识别模板，无需单独下载素材。
 
 | 版本 | 启动与更新 |
 | --- | --- |
-| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.27/ok-sp-win32-Windows-setup-0.0.27.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
-| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.27/ok-sp-win32-Windows-setup-0.0.27-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
-| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.27/ok-sp-win32-Windows-full-v0.0.27.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
+| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-setup-0.0.28.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
+| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-setup-0.0.28-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
+| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.28/ok-sp-win32-Windows-full-v0.0.28.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
 
 原有 HTTP 安装版和便携版可以继续使用原更新方式。切换到图形启动器时请另选空目录，关闭旧版后再使用新版。不要覆盖个人配置、私有模板和待核验记录。若旧版有领取待核记录，先完成人工核账。当前仅提供 Windows 一套配置，未启用 Mirror酱或 CNB。
 
-具备本地授权模板时，可以在任务页单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
+在任务页可以单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
 
-**v0.0.27 正式版**　历练识别浅色背景上的战斗目标，战后按可见奖励指引转向。红藤按分差和剩余手数选择出牌或弃牌，支持使用局内秘密线索升级。战斗、战后转向和连续领奖仍属实验功能，详见[测试记录](TEST-RESULT.txt)。
+**v0.0.28 正式版**　修复全新安装缺少小游戏和战斗任务的问题。请先打开游戏并进入大世界或主菜单，再打开助手的「任务 → 手动」。正常模式共 7 项，三个小游戏各有独立入口。
 
 一键日常可选一场直达历练。三个小游戏从大世界、主菜单或现场单独启动。设置「领取次数」后，每次扣减和奖励都核验成功才计数。默认 0 不领奖。红藤每次消耗 5 点空闲行程，失败结算也可能领取。咖啡每次 20 点，白日大道两圈每次 25 点。连续重赛仍需实机验证。
 
@@ -53,7 +53,7 @@
 
 ![一键日常任务页，左侧选择自动任务，右侧勾选需要执行的模块](docs/daily-ui.png)
 
-**公开版不含游戏识别素材。** 只有本地具备对应模板和配置的模块才能自动领取。请勿上传或转发个人游戏截图、模板、配置和日志。
+**截图隐私**　保存全屏诊断图和显示任务截图预览时，会遮挡简中 PC 已知的账号名和 UID 区域。原始识别帧不会因此改变。非标准布局、其他位置的昵称及手动导入的原图仍需自行检查。不要上传私人截图、个人配置或日志。
 
 1. 使用简中 PC 客户端，客户区 1920×1080、无黑边。只打开一个游戏窗口，关闭弹窗。可从大世界或已打开的主菜单启动一键日常。
    右上角快捷栏收起或展开都可以。配有本地设置模板时，助手会先检查游戏的操作模式。确认是经典模式时改为简化模式并复核，其他设置保持原样。连续执行签到、邮件、漫游和行令时，退到主菜单即可进入下一项，最后一项完成后返回大世界。
@@ -93,7 +93,7 @@
 
 运行 `ok-sp.exe --tools` →「离线截图…」→「导入截图…」，无需运行游戏。可在原图拖动选区，选择模板类别，保存后重新识别。[查看使用说明和判断依据](docs/offline.md)。
 
-总览显示当前画面的未完成、待领取、已领取和未知。模板优先，OCR 补充。公开源码不含游戏模板，已达标的礼盒缺少对应模板时会保持未知。签到、邮件状态及历练结算需要另备获授权的本地模板。
+总览显示当前画面的未完成、待领取、已领取和未知状态。优先模板匹配，OCR 补充。缺少有效证据时保持未知。
 
 ## 检查已授权的窗口
 
@@ -124,7 +124,7 @@ py -3.12 -m venv .venv
 - `main.py` 和 `src/config.py` 延续 v0.0.1 入口，改用 [ok-script 3.0.26](https://pypi.org/project/ok-script/3.0.26/)。截至 2026-12-13，PyPI 稳定版为 3.0.26，3.0.27b2 属于预发布版本。参考[官方模板](https://github.com/ok-oldking/ok-script-app)的 Qt 与 OpenVINO 配置，按本工程需要精简 ADB 依赖。
 - `src/windows.py` 负责自动绑定，仅在自动任务运行时创建有窗口校验的键鼠实例。窗口查询使用 Windows 窗口与进程元数据，在本应用进程内替换 3.0.26 的窗口元数据查询函数，省略上游的命令行查询。升级框架时需复核这处接口。
 - `src/tasks/` 使用 BaseTask、原生参数、调度、日志、截图和 OCR。布局参考 [ok-ap](https://github.com/ok-oldking/ok-ap) 的原生 Qt 任务页。结果窗通过 `src/preview.py` 复用 OK 的 ScreenshotView。
-- `assets/features.json` 是空的 COCO 索引。可新建 `assets/templates/` 存放获授权的本地裁图。任务优先查找模板，再用同帧文字核对。默认仅有 OCR 依据。打包脚本跳过本地裁图，切勿将未授权图片提交到仓库。
+- OK 原生模板位于 `assets/templates/`，清单见 [templates.sha256](assets/templates.sha256)。只发布清单内获准分发的裁图。其他个人模板和原图不要提交。
 - `i18n/zh_CN/LC_MESSAGES/` 提供 gettext 目录。新增语言时按区域名扩展并用 polib 编译对应 .po 文件。当前自有文案以简体中文为主。
 - 使用 `py -3.12 -m unittest discover -s tests -v` 运行离线单测。实测范围见 [测试记录](TEST-RESULT.txt)。
 
