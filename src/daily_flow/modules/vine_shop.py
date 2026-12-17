@@ -1,4 +1,4 @@
-"""红藤桌边服务。只用已核验的本局秘密线索逐笔升级牌型，不刷新。"""
+"""红藤桌边服务。只用已核验的本局秘密线索逐笔购买，不刷新。"""
 from dataclasses import dataclass, replace
 import re
 from unicodedata import normalize
@@ -246,7 +246,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
 
 
 def handle_shop(task, native, lease, journal, read, guard):
-    """用本次入店线索连续升级，逐笔确认后累积分值，满级商品本店不再提交。"""
+    """用本次入店线索连续购买，逐笔确认后累积分值，满级商品本店不再提交。"""
     updated = {}
     blocked = set()
     limit = None
@@ -261,6 +261,7 @@ def handle_shop(task, native, lease, journal, read, guard):
         return frame, hit
 
     attempts = 0
+    purchases = 0
     while task.config.get(OPTION) is True:
         journal.assert_clear()
         frame, hit = sample()
@@ -294,6 +295,10 @@ def handle_shop(task, native, lease, journal, read, guard):
         if bought:
             updated.update(values)
             expected_balance = offer.clues - offer.price
+            purchases += 1
+            info = getattr(task, 'info_set', None)
+            if callable(info):
+                info('本次购物', f'已核验 {purchases} 件，剩余 {expected_balance} 枚本局线索')
         else:
             blocked.add((offer.kind, offer.slot))
             expected_balance = offer.clues

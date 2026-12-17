@@ -28,6 +28,9 @@ class ActivityCases(unittest.TestCase):
                 self.assertFalse(point_allowed('vine',page,point))
         self.assertFalse(point_allowed('coffee','beans',(1295,989)))
         self.assertFalse(point_allowed('riding','setup',(1220,989)))
+        self.assertTrue(point_allowed('vine', 'hand', (1353, 965)))  # 第九张
+        self.assertTrue(point_allowed('vine', 'hand', (569, 938)))
+        self.assertFalse(point_allowed('vine', 'hand', (1353, 692)))
 
     def test_releases_all_keys_if_one_release_fails(self):
         events = []

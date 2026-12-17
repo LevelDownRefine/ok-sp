@@ -25,7 +25,7 @@ AREAS = {
 def point_allowed(mode, page, point):
     x,y = point
     if mode == 'vine' and page == 'hand' and y in (780, 938, 965):
-        return x in range(581, 1352, 110)
+        return x in range(581, 1352, 110) or x in range(569, 1354, 98)
     return any(l <= x < r and t <= y < b for l,t,r,b in AREAS[mode].get(page, ()))
 
 
@@ -125,6 +125,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     features = task.executor.feature_set
     gate = FrameGate()
     player = player_cls()
+    if mode == 'vine':
+        task.vine_hand_count = None
     previous = last_click = None
     starting = True
     pending_hand = None
@@ -247,6 +249,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         label = state.get('label', page)
         if mode == 'vine' and page == 'hand':
             shop_checked = False
+            hand_count = state.get('hand_size', len(state.get('cards', ())))
+            if hand_count in (8, 9):
+                task.vine_hand_count = hand_count
         if mode == 'vine' and page == 'hand' and pending_hand:
             # 结算动画中已选牌会先落下。只有对应次数扣减才是本手提交回执。
             counter, before = pending_hand
@@ -323,7 +328,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             same = identity == last_click
             # 仅在原页原目标仍清晰可见时重试。牌序、已选、弃牌和出牌次数均在签名中。
             card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
-                    and len(state.get('cards', ())) == 8 and state.get('selected') is not None)
+                    and len(state.get('cards', ())) in (8, 9) and state.get('selected') is not None)
             safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary')))
             retry = (safe_retry and same and signature == previous
                      and retried < retry_limit and now-changed >= retry_delay)
