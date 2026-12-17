@@ -38,6 +38,10 @@ def create_app(config):
 
 def main():
     os.chdir(Path(__file__).resolve().parent)
+    if '--check-assets' in sys.argv:
+        from src.launch_tasks import asset_report
+        print(asset_report())
+        return
     import pyappify
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()
@@ -55,19 +59,10 @@ def main():
         if activities:
             sys.argv.remove('--activities')
         config = choose()
-        if config and any(item[1] == 'GameEstateTask' for item in config['onetime_tasks']):
-            if combat:
-                config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
-            else:
-                if activities:
-                    config['onetime_tasks'] = []
-                for prefix, name in [('coffee', 'CoffeeTask'), ('vine', 'VineTask'), ('ride', 'RidingTask')]:
-                    if activities or any(Path('assets/templates').glob(f'sp_auto_{prefix}_*.png')):
-                        config['onetime_tasks'].append(['src.tasks.ActivityTask', name])
-                if not activities and any(Path('assets/templates').glob('sp_auto_combat_clock_*.png')):
-                    config['onetime_tasks'].append(['src.tasks.CombatTask', 'CombatTask'])
-                    if any(Path('assets/templates').glob('sp_auto_training_level_*.png')):
-                        config['onetime_tasks'].append(['src.tasks.TrainingTask', 'TrainingTask'])
+        if config:
+            from src.launch_tasks import extend_entries
+            config['onetime_tasks'] = extend_entries(
+                config['onetime_tasks'], combat=combat, activities=activities)
     if config:
         create_app(config).start()
 
