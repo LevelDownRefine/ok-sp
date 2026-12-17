@@ -22,17 +22,21 @@ class TrainingRunTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
         self.journal = ActionJournal(root/'pending.json',root/'legacy.txt')
-        self.task = SimpleNamespace(config={tr.ALLOW: True, tr.BUDGET: 60}, info_set=Mock(), sleep=Mock())
+        self.task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.DOUBLE}, info_set=Mock(), sleep=Mock())
         self.moves = []
+        self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
-        self.ready = tr.Scene('double',(1132,762),240)
 
-    def play(self, start, outcome=None):
+    def play(self, start, outcome=None, *, initial='single', energy=240):
         state = [start]
+        one = tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy,alternate=(1314,611))
+        two = tr.Scene('double',(1132,762),energy,alternate=(1314,477))
+        badge = (self.task.config.get(tr.RATE) == tr.DOUBLE and outcome != 'no_badge') or outcome == 'conflict'
 
         def send(name, point, guard):
             guard()
             self.moves.append(name)
+            self.clicks.append((name, point))
             if name == 'training_confirm':
                 self.assertTrue(self.journal.has_pending())
                 if outcome == 'interrupt':
@@ -41,8 +45,9 @@ class TrainingRunTest(unittest.TestCase):
                         'training_difficulty': self.first,
                         'training_travel': tr.Scene('gate_walk'),
                         'training_enter': tr.Scene('battle'),
-                        'training_single': self.ready,
-                        'training_confirm': tr.Scene('result',(708,988)),
+                        'training_single': two,
+                        'training_double': one,
+                        'training_confirm': tr.Scene('result',(708,988),double_badge=badge),
                         'training_result': tr.Scene('open_prompt')}[name]
 
         def keys(buttons, seconds, guard):
@@ -51,11 +56,13 @@ class TrainingRunTest(unittest.TestCase):
             state[0] = {'gate_walk': tr.Scene('open_prompt'),
                         'open_prompt': self.first,
                         'reward_walk': tr.Scene('reward_prompt'),
-                        'reward_prompt': tr.Scene('single',(1314,611),180 if outcome == 'changed' else 240)
+                        'reward_prompt': one if initial == 'single' else two
                         }[state[0].page]
 
         def combat(*args):
             self.moves.append('combat')
+            if outcome == 'switch_rate':
+                self.task.config[tr.RATE] = tr.DOUBLE
             state[0] = tr.Scene('reward_walk')
             return '模拟战斗结束'
 
@@ -84,12 +91,96 @@ class TrainingRunTest(unittest.TestCase):
         self.play(tr.Scene('difficulty',(210,550),240,6))
         self.assertEqual(self.moves,['training_difficulty'])
 
+    def test_clipped_decay_scrolls_once_and_requires_a_new_visible_target(self):
+        scroll = tr.Scene('scroll',(1160,672),240)
+        clock=[0.]
+        self.task.sleep=lambda dt:clock.__setitem__(0,clock[0]+dt)
+        native = Mock()
+        with patch.object(tr,'monotonic',side_effect=lambda:clock[0]), self.assertRaises(tr.TrainingSkip):
+            tr.execute(self.task,native,Mock(),self.journal,lambda _:scroll, lambda:None,
+                       target='腐化实验', direct_only=True)
+        native.training_scroll.assert_called_once()
+        native.click_client.assert_not_called()
+
+    def test_default_single_and_no_legacy_authorization(self):
+        for daily in (False, True):
+            task = SimpleNamespace(default_config={}, config_type={}, config_description={})
+            tr.configure(task, daily=daily)
+            self.assertIs(task.default_config[tr.ALLOW], False)
+            self.assertEqual(task.default_config[tr.RATE], tr.SINGLE)
+            self.assertEqual(task.config_type[tr.RATE]['options'], [tr.SINGLE, tr.DOUBLE])
+            self.assertNotIn('本轮精力上限', task.default_config)
+            task.config = {'允许双倍领奖（消耗60精力）': True, '本轮精力上限': 60}
+            self.assertFalse(tr.authorized(task))
+
+    def test_exact_single_cost_and_both_initial_selections(self):
+        self.task.config[tr.RATE] = tr.SINGLE
+        entry = tr.Scene('enter', (1675,987),30,4)
+        self.assertIn('未核实实际倍率', self.play(entry, energy=30))
+        self.assertEqual(self.clicks[1:], [('training_confirm',(1132,762)), ('training_result',(708,988))])
+        self.clicks.clear()
+        self.play(entry, initial='double', energy=30)
+        self.assertEqual(self.clicks[1:], [('training_double',(1314,477)),
+                                          ('training_confirm',(1132,762)), ('training_result',(708,988))])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_no_input_when_energy_is_short_and_no_payment_on_changed_rate(self):
+        for rate, amount in ((tr.SINGLE, 29), (tr.DOUBLE, 59)):
+            self.task.config[tr.RATE] = rate
+            self.play(tr.Scene('list',(872,458),amount))
+            self.play(tr.Scene('enter',(1675,987),amount,4))
+            self.assertEqual(self.moves, [])
+        self.task.config[tr.RATE] = tr.SINGLE
+        self.play(self.first, 'switch_rate')
+        self.assertNotIn('training_confirm', self.moves)
+
+    def test_single_refuses_conflicting_double_receipt(self):
+        self.task.config[tr.RATE] = tr.SINGLE
+        with self.assertRaisesRegex(RuntimeError, '双倍标记'):
+            self.play(self.first, 'conflict')
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertNotIn('training_result', self.moves)
+
+    def test_payout_requires_both_prices_and_corresponding_lit_radio(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[746:780, 1028:1070] = 220
+        frame[472:483, 1309:1320] = 200
+        marks = {'payout', 'confirm', 'confirm_text', 'x1', 'x2'}
+
+        def hit(name, x, y, r, b, threshold):
+            key = name.removeprefix('training_')
+            if key in marks or (key == 'selected' and y < 500) or (key == 'clear' and y > 500):
+                return (x+r)//2, (y+b)//2
+
+        def inspect(price):
+            text = ([SimpleNamespace(text=price)], [SimpleNamespace(text='x60获取2倍奖励')])
+            with patch.object(tr, '_read', side_effect=text), patch.object(tr, '_balance', return_value=30):
+                return tr.recognize(frame, self.task, hit, in_run=True)
+
+        self.assertEqual(inspect('x30获取奖励').page, 'single')
+        self.assertEqual(inspect('x60获取奖励').page, 'unknown')
+        frame[606:617, 1309:1320] = 200
+        self.assertEqual(inspect('x30获取奖励').page, 'unknown')
+        frame[472:617, 1309:1320] = 0
+        self.assertEqual(inspect('x30获取奖励').page, 'unknown')
+
+    def test_double_requires_positive_badge(self):
+        clock = [0.]
+        self.task.sleep = lambda dt: clock.__setitem__(0, clock[0]+dt)
+        with patch.object(tr, 'monotonic', side_effect=lambda: clock[0]), self.assertRaises(RuntimeError):
+            self.play(self.first, 'no_badge', initial='double')
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertNotIn('training_double', self.moves)
+
     def test_budget_and_entry_balance_required(self):
-        for allow, budget in ((False,60),(True,0),(True,59),('true',60)):
-            self.task.config.update({tr.ALLOW: allow, tr.BUDGET: budget})
+        for allow, rate in ((False,tr.SINGLE),(True,0),(True,'60'),('true',tr.DOUBLE)):
+            self.task.config.update({tr.ALLOW: allow, tr.RATE: rate})
             self.play(self.first)
             self.assertEqual(self.moves, [])
-        self.task.config.update({tr.ALLOW: True, tr.BUDGET: 60})
+        self.task.config.update({tr.ALLOW: True, tr.RATE: tr.DOUBLE})
         self.play(tr.Scene('battle'))
         self.assertEqual(self.moves,['combat'])
         self.play(self.first, 'changed')

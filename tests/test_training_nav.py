@@ -3,13 +3,13 @@ import unittest
 from unittest.mock import Mock
 
 from src.daily_flow.modules.training_nav import prepare
-from src.daily_flow.modules.training_run import ALLOW, BUDGET, Scene
+from src.daily_flow.modules.training_run import ALLOW, RATE, SINGLE, Scene
 
 
 class TrainingNavTest(unittest.TestCase):
     def run_path(self, pages, enabled=True):
         self.sent = []
-        task = SimpleNamespace(config={ALLOW:enabled, BUDGET:60}, sleep=lambda _: None, info_set=Mock())
+        task = SimpleNamespace(config={ALLOW:enabled, RATE:SINGLE}, sleep=lambda _: None, info_set=Mock())
         scenes = iter(pages)
         current = next(scenes)
         def send(key, point, guard):
