@@ -1,0 +1,13 @@
+# silverpalace-auto 代码来源
+
+上游：[Gloaming02/silverpalace-auto，cb9afc49b2a3a82a46810cbf821d21b014a68244](https://github.com/Gloaming02/silverpalace-auto/tree/cb9afc49b2a3a82a46810cbf821d21b014a68244)。Copyright (c) 2026 Gloaming02，见 [MIT 许可证](../licenses/silverpalace-auto-MIT.txt)。本地固定源码版本，运行时无需下载上游项目。
+
+## 红藤秘弈
+
+- `src/daily_flow/vine_engine/` 保留上游同名文件。`score.py` 取牌型、基础分和解析，`advise.py` 取逐牌及按知情者顺序计分、枚举组合；移除命令行入口、全局导入路径修改和 `state.json`。`strategy.py`、`rollout.py`、`planner.py` 改用包内导入，保留两手收尾、确定性抽样、候选比较与剩余出牌次数估值。
+- `market.py` 提取已核实商品的权重、组合效果、余额余量及常用牌型筛选。商品名称、效果、格位、价格、购买和回执均走 ok-sp。没有移植刷新、售出或按上游坐标购买的入口。
+- `pilot.py` 的选牌检查、已见牌和成长记录、`campaign.py` 的挑战重置与连续失败限制接入原任务循环。出牌、弃牌和购物分别等待新画面回执。仅处理能确认的红蔷薇界面，未移植固定位置切换角色。
+
+## 运行与素材
+
+截图、模板、OCR、坐标映射、输入、暂停和停止由 ok-sp 与 ok-script 负责。未引入上游 GUI、点击服务、socket、独立抓屏、在线识别或默认领奖。MIT 许可用于代码。上游截图、模板、图标、模型及其他游戏素材不在本次引入范围，新增素材需另行核实授权和隐私。

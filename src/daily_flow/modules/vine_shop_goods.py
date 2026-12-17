@@ -72,7 +72,7 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
             if not found or found[1] not in VALUES or price != 3:
                 continue
             offers.append(Offer(found[1], (int(found[2]), int(found[3])), clues,
-                                (x, y), buy, price, category, name))
+                                (x, y), buy, price, category, name, description=effect))
             continue
         if category not in inventory:
             inventory[category] = owned_count(frame, task, category)
@@ -93,5 +93,5 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
         elif not any(word in effect for word in ('传闻', '花色', '印记', '效果')):
             continue
         offers.append(Offer(name, (0, 0), clues, (x, y), buy, price, category,
-                            name, owned, special))
+                            name, owned, special, effect))
     return tuple(sorted(offers, key=lambda o: (o.category != 'upgrade', o.category == 'red', o.slot)))
