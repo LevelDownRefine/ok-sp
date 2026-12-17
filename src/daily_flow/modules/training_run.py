@@ -349,11 +349,14 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         raise RuntimeError('接近目标未完成，未继续移动')
 
     journal.assert_clear()
-    view = wait({'prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'}, 6)
+    starts = {'prep', 'scroll', 'list', 'travel', 'gate_walk', 'open_prompt', 'difficulty', 'enter', 'battle'}
+    if expected_energy is not None:
+        starts.add('world')  # 明确退出到大世界可报告停止，但不能从这里重新寻路。
+    view = wait(starts, 6)
     if direct_only and view.page not in ('prep', 'scroll', 'list'):
         raise TrainingSkip('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = view.energy
-    if expected_energy is not None and view.page not in ('open_prompt', 'difficulty', 'enter'):
+    if expected_energy is not None and view.page not in ('gate_walk', 'open_prompt', 'difficulty', 'enter'):
         return skip('连续挑战未回到本副本入口，不重新传送或接管战斗')
     if expected_energy is not None and view.page in ('difficulty', 'enter') and baseline != expected_energy:
         return skip(f'精力读数和上场扣减不符（应剩 {expected_energy}），不继续挑战')

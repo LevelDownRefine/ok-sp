@@ -27,7 +27,7 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
-    def play(self, start, outcome=None, *, initial='single', energy=240, policy=None):
+    def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, exit_page='open_prompt'):
         state = [start]
         def one():
             return tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy,alternate=(1314,611))
@@ -53,7 +53,7 @@ class TrainingRunTest(unittest.TestCase):
                         'training_single': two(),
                         'training_double': one(),
                         'training_confirm': tr.Scene('result',(708,988),double_badge=badge),
-                        'training_result': tr.Scene('open_prompt')}[name]
+                        'training_result': tr.Scene(exit_page)}[name]
 
         def keys(buttons, seconds, guard):
             guard()
@@ -286,6 +286,28 @@ class TrainingRunTest(unittest.TestCase):
         for move in ('training_enter', 'training_confirm', 'training_result'):
             self.assertEqual(self.moves.count(move), 2)
         self.assertFalse(self.journal.has_pending())
+
+    def test_repeat_accepts_recognized_gate_after_exit_and_rechecks_energy(self):
+        for outcome, rounds in ((None, 2), ('wrong_deduction', 1)):
+            with self.subTest(outcome=outcome):
+                self.moves.clear()
+                self.clicks.clear()
+                result = self.play(self.first, outcome, policy=tr.RunPolicy(60, 2, 120),
+                                   exit_page='gate_walk')
+                self.assertEqual(self.moves.count('training_enter'), rounds)
+                self.assertEqual(self.moves.count('training_confirm'), rounds)
+                end = self.moves.index('training_result')
+                self.assertEqual(self.moves[end+1:end+3], ['w', 'f'])
+                self.assertFalse(self.journal.has_pending())
+                if rounds == 1:
+                    self.assertIn('精力读数和上场扣减不符', result)
+
+    def test_repeat_will_not_walk_from_unidentified_world_after_exit(self):
+        result = self.play(self.first, policy=tr.RunPolicy(60, 2, 120), exit_page='world')
+        self.assertIn('未回到本副本入口', result)
+        self.assertEqual(self.moves.count('training_enter'), 1)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(self.moves[-1], 'training_result')
 
     def test_repeat_refuses_unproven_deduction(self):
         result = self.play(self.first, 'wrong_deduction', policy=tr.RunPolicy(60, 2, 120))
