@@ -14,6 +14,7 @@ AREAS = {
                'extras': [(1490,260,1815,750), (1590,953,1742,1023)]},
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
              'tutorial': [(938,993,983,1028)], 'win_settle': [(675,950,725,990)],
+             'skip_reward': [(785,967,820,1010)], 'exit_win': [(785,967,820,1010)],
              'win_summary': [(936,986,985,1022)],
              'stage': [(1745,975,1810,1004),(1638,975,1698,1004)],
              'round_win': [(940,953,981,986)],
@@ -132,6 +133,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     previous = last_click = None
     starting = True
     pending_hand = None
+    advancing = None
     waiting_animation = False
     shop_checked = False
     played = False
@@ -142,6 +144,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         lease.assert_valid()
         if type(task.config.get('领取次数', 0)) is not int or task.config.get('领取次数', 0) != count:
             raise RuntimeError('领取次数已变更，停止本轮')
+        if mode == 'vine' and advancing:
+            from src.daily_flow.modules.vine import skip_to_next
+            if not skip_to_next(task):
+                raise RuntimeError('红藤通关设置已变更，已停止切关')
         if holding or race is not None:
             check_key_runtime(task)
         else:
@@ -183,6 +189,25 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             player.read_pass = read_pass
         state = player.step(frame, task, hit)
         page = state['page']
+        if mode == 'vine' and page in ('skip_reward','exit_win'):
+            from src.daily_flow.modules.vine import skip_to_next
+            if count or not advance or marked_last or not skip_to_next(task):
+                return '未启用跳过行程奖励并前往下一关'
+            if not advancing:
+                advancing = 'reward'
+        if advancing and page not in ('unknown','transition','stuck','tutorial'):
+            from src.daily_flow.modules.vine_progress import next_stage_ready
+            allowed = {'reward': ('skip_reward','exit_win'), 'skipped': ('skip_reward','exit_win'),
+                       'exited': ('exit_win','challenge','stage'), 'select': ('challenge','stage')}
+            if page not in allowed[advancing]:
+                return '未确认通关后的下一步，已停止切关'
+            if page == 'stage' and (state.get('label') != '开始竞秘' or not next_stage_ready(frame)):
+                # 解锁动画中选框会移动，不能直接重开上一关。
+                if monotonic() - changed >= 8:
+                    return '未确认选中已解锁且未通关的下一关，已停止切关'
+                previous = None
+                task.sleep(.25)
+                continue
         if race is not None and (page != 'race' or not state.get('keys')):
             race.release()
             accelerating = False
@@ -208,7 +233,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             awaiting_vine = (mode == 'vine' and last_click is not None
                              and (pending_hand is not None or last_click[0] in
                                   ('round', 'round_win', 'shop', 'stage', 'challenge', 'result',
-                                   'tutorial', 'win_settle', 'win_summary')))
+                                   'tutorial', 'win_settle', 'win_summary', 'skip_reward', 'exit_win')))
             if awaiting_vine and now-changed < 18:
                 if not waiting_animation:
                     task.info_set('牌局状态', '等待牌局动画结束，期间不点击')
@@ -391,7 +416,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         return '下一关附近有其他提示，未点击'
             journal.assert_clear()
             guard()
-            if page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle'):
+            if advancing or page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle'):
                 def still_on_page():
                     guard()
                     if getattr(native, 'point', None) is None:
@@ -401,6 +426,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     current = player.step(fresh, task, matcher(fresh))
                     if current['page'] != page or current.get('click') != point or current.get('label') != label:
                         raise RuntimeError('红藤提示页已切换，停止本次点击')
+                    if advancing and page == 'stage' and not next_stage_ready(fresh):
+                        raise RuntimeError('新关卡选择已变化，未进入竞秘')
                 native.click_client('activity_'+page, point, still_on_page)
             else:
                 native.click_client('activity_'+page, point, guard)
@@ -409,10 +436,23 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             if retry:
                 task.info_set('本次重试', f'{label} · {retried}/{retry_limit}')
             if mode == 'vine':
+                if page == 'skip_reward':
+                    advancing = 'skipped'
+                elif page == 'exit_win':
+                    advancing = 'exited'
+                    player = player_cls()
+                    task.vine_hand_count = None
+                    played = shop_checked = False
+                elif advancing and page == 'challenge':
+                    advancing = 'select'
+                elif advancing and page == 'stage':
+                    advancing = None
+                    task.info_set('通关进度', '已点击下一关的「开始竞秘」')
                 if page == 'hand' and point[1] == 692:
                     counter = 'plays' if state['action'] == 'play' else 'discards'
                     pending_hand = (counter, state[counter])
-                elif card or page in ('round', 'round_win', 'loss_summary', 'win_settle', 'win_summary', 'shop', 'result'):
+                elif card or page in ('round', 'round_win', 'loss_summary', 'win_settle', 'win_summary',
+                                     'skip_reward', 'exit_win', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
             last_click, changed = identity, monotonic()

@@ -104,12 +104,28 @@ def tutorial_title(frame, task):
     return ''
 
 
+def skip_to_next(task):
+    config = getattr(task, 'config', {})
+    count = config.get('领取次数')
+    return (type(count) is int and count == 0 and config.get('通关后进入下一关') is True
+            and config.get('当前关为末关') is False)
+
+
 def _result(frame, task, hit):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
     if not lost and _text(frame, task, (798, 146, 1122, 259)) not in ('竞秘胜利', '竞秘成功'):
         return {'page': 'unknown'}
     if not lost:
+        if skip_to_next(task):
+            from src.daily_flow.modules.vine_skip import result_action
+            action = result_action(frame, task)
+            # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
+            if action == 'skip':
+                return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989)}
+            if action == 'exit':
+                return {'page':'exit_win', 'label':'退出结算，前往下一关', 'click':(799,989)}
+            return {'page':'transition'}
         amount = re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
         if (amount and int(amount[1]) > 1
                 and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
