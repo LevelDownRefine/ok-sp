@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from src.daily_flow.modules import hotel_cards
+from src.daily_flow.modules import hotel_cards, hotel_special
 
 try:
     import numpy as np
@@ -16,6 +16,9 @@ class HotelCardsTests(unittest.TestCase):
     def setUp(self):
         self.task = SimpleNamespace(ocr=Mock())
         self.words = self.enterContext(patch.object(hotel_cards, '_read'))
+        self.labels = {}
+        self.enterContext(patch.object(hotel_special, '_read',
+                                       side_effect=lambda _f, _t, *r: self.labels.get(r, ())))
 
     def screen(self, kind, selected=False):
         frame = np.full((1080, 1920, 3), 30, dtype=np.uint8)
@@ -30,8 +33,10 @@ class HotelCardsTests(unittest.TestCase):
             frame[976:1000, 1679:1699] = 28
         return frame
 
-    def action(self, frame, kind='催化剂', button='确认'):
-        self.words.side_effect = [('查看' + kind,), (button,)]
+    def action(self, frame, kind='催化剂', button='确认', *, title=None):
+        self.words.return_value = ('查看' + kind,)
+        self.labels[hotel_special.ROOM_TITLE] = (title or kind + '选择',)
+        self.labels[hotel_special.CHOICE_LABEL] = (button,)
         return hotel_cards.cards_action(frame, self.task)
 
     def test_each_card_page_requires_its_own_confirmation(self):
@@ -39,8 +44,44 @@ class HotelCardsTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertEqual(self.action(self.screen(kind), kind),
                                  ('选择' + kind, (960, 512)))
-                self.assertEqual(self.action(self.screen(kind, True), kind),
-                                 ('确认' + kind, (1638, 989)))
+                self.assertEqual(self.action(self.screen(kind, True), kind, 'F确认'),
+                                 ('确认' + kind, (1610, 1008)))
+
+    def test_cursor_after_confirmation_leaves_next_gray_button_readable(self):
+        frame = self.screen('催化剂', True)
+        _, (x, y) = self.action(frame, '催化剂', 'F确认')
+        frame[y-4:y+5, x-4:x+5] = 40
+        self.assertIsNone(self.action(frame, '催化剂', 'F确认'))
+        next_page = self.screen('礼宾卡')
+        next_page[y-2:y+28, x-2:x+27] = 230
+        self.assertEqual(self.action(next_page, '礼宾卡'), ('选择礼宾卡', (960, 512)))
+
+    def test_gold_courtesy_hover_is_not_another_selection(self):
+        for selected in (False, True):
+            frame = self.screen('礼宾卡', selected)
+            # 金边像素很多，近白色花纹只覆盖部分行；不按卡名或稀有度选择。
+            for x in (350, 665, 1250, 1580):
+                frame[270:403, x:x+5] = (190, 228, 250)
+                frame[295:335, x:x+5] = 235
+            self.assertEqual(self.action(frame, '礼宾卡', 'F确认' if selected else '确认'),
+                             ('确认礼宾卡', (1610, 1008)) if selected else ('选择礼宾卡', (960, 512)))
+            frame[270:403, 350:355] = 235
+            self.assertIsNone(self.action(frame, '礼宾卡', 'F确认' if selected else '确认'))
+
+    def test_covered_label_wrong_page_or_cost_blocks_both_kinds(self):
+        for kind in ('礼宾卡', '催化剂'):
+            frame = self.screen(kind, True)
+            for text in ('F', '确认', 'F确认60', 'F购买'):
+                self.assertIsNone(self.action(frame, kind, text))
+            self.assertIsNone(self.action(frame, kind, 'F确认', title='纪念品选择'))
+            for area, label in ((hotel_special.MODAL_TITLE, '住宿激励'),
+                                (hotel_special.MODAL_TITLE, '客房寻珍'),
+                                (hotel_special.CHOICE_COST, '消耗60')):
+                with patch.dict(self.labels, {area: (label,)}):
+                    self.assertIsNone(self.action(frame, kind, 'F确认'))
+                    self.assertIsNone(self.action(self.screen(kind), kind))
+            frame[915:930, 1660:1675] = 222
+            self.assertIsNone(self.action(frame, kind, 'F确认'))
 
     def test_missing_cards_and_single_card_animation_are_not_actionable(self):
         frame = self.screen('礼宾卡', True)
@@ -67,10 +108,10 @@ class HotelCardsTests(unittest.TestCase):
             frame = self.screen('催化剂', True)
             y, b, x, r = region
             frame[y:b, x:r] = 0
-            self.assertIsNone(self.action(frame))
+            self.assertIsNone(self.action(frame, button='F确认'))
         frame = self.screen('礼宾卡', True)
         frame[270:403, 345:351] = 235
-        self.assertIsNone(self.action(frame, '礼宾卡'))
+        self.assertIsNone(self.action(frame, '礼宾卡', 'F确认'))
 
     def test_blank_wrong_size_and_missing_reader(self):
         frame = self.screen('催化剂')

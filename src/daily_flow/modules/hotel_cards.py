@@ -1,12 +1,13 @@
 """希尔伯特旅馆战后三选一。每帧只给出一个候选操作，不发送输入。"""
 from src.daily_flow.modules.coffee_reward import _read
+from src.daily_flow.modules.hotel_special import CHOICE_CONFIRM, choice_button
 
 
 def cards_action(frame, task) -> tuple[str, tuple[int, int]] | None:
     """仅处理中间卡片。动效、遮挡、已选其他卡或无法核对的状态交给外层等待。"""
     shape = getattr(frame, 'shape', ())
     if (len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
-            or not callable(getattr(task, 'ocr', None))):
+            or not hasattr(frame, '__array_interface__') or not callable(getattr(task, 'ocr', None))):
         return None
 
     def light(x, y, r, b):
@@ -31,26 +32,22 @@ def cards_action(frame, task) -> tuple[str, tuple[int, int]] | None:
         if kind == '催化剂' and not .015 < ratio < .40:
             return None
 
-    # 选中后卡片两侧同时出现高亮光边，另两张保持暗边。亮边过渡时不操作。
-    edges = [(light(x, 270, r, 403) > 179).sum()
-             for x, r in ((322, 358), (651, 690), (784, 812), (1111, 1139),
-                          (1237, 1268), (1571, 1606))]
-    if max(edges[:2] + edges[4:]) > 60:
+    # 金色礼宾卡悬停时有大片金边，选中才有贯穿两侧的近白色光条。
+    # 统计有白光的行数，避免把局部金色花纹当成选中其他卡。
+    edges = [light(x, 270, r, 403) for x, r in (
+        (322, 366), (651, 690), (784, 812), (1111, 1139), (1237, 1268), (1571, 1606))]
+    if kind == '礼宾卡':
+        bright = [(edge > 220).any(axis=1).sum() for edge in edges]
+        dark_limit, lit_limit = 50, 65
+    else:
+        bright = [(edge > 179).sum() for edge in edges]
+        dark_limit, lit_limit = 60, 180
+    if max(bright[:2] + bright[4:]) > dark_limit:
         return None
-    left, right = edges[2:4]
-    # 确认文字两侧应为纯色按钮背景，出现额外价格、图案或遮挡时停止。
-    wings = [frame[972:1005, x:r, :3] for x, r in ((1580, 1670), (1764, 1848))]
-    if max(left, right) <= 60 and all((part > 100).sum() < 20 for part in wings):
-        if _read(frame, task, 1686, 965, 1762, 1012) == ('确认',):
-            return '选择' + kind, (960, 512)
-    elif min(left, right) > 180:
-        for part in wings:
-            b, g, r = part.mean(axis=(0, 1))
-            if g <= 170 or r <= b + 8 or (part.max(axis=2) < 150).sum() >= 20:
-                return None
-        # 金色按钮的文字在 F 键帽右侧，点击左半部，避开文字和卡片右上角的刷新。
-        key = light(1677, 976, 1703, 1000)
-        if (.50 < (key < 98).mean() < .90
-                and _read(frame, task, 1707, 964, 1766, 1012) == ('确认',)):
-            return '确认' + kind, (1638, 989)
+    left, right = bright[2:4]
+    button = choice_button(frame, task, kind)
+    if button == '选择' and max(left, right) <= dark_limit:
+        return '选择' + kind, (960, 512)
+    if button == '确认' and min(left, right) > lit_limit:
+        return '确认' + kind, CHOICE_CONFIRM
     return None

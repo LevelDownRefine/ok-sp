@@ -70,14 +70,15 @@ class FreeSouvenirTests(TestCase):
     def select(self):
         for x in (338,654):
             self.frame[270:403, x:x+9] = 235
-        self.frame[972:1005,1580:1848] = (190,220,240)
+        self.frame[960:1016,1580:1848] = (190,220,240)
+        self.frame[976:1000, 1679:1699] = 28
         self.labels[(1660,955,1790,1019)] = ('F','确认')
 
     def test_free_selection_and_confirmation_are_separate(self):
         self.assertEqual(self.read(), ('选择纪念品', (516, 580)))
         self.assertEqual(special.stop_reason(self.frame,self.task), special.SOUVENIR_STOP)
         self.select()
-        self.assertEqual(self.read(), ('确认纪念品', (1638, 989)))
+        self.assertEqual(self.read(), ('确认纪念品', (1610, 1008)))
         self.frame[270:403,784:800] = 225
         self.assertIsNone(self.read())
 
@@ -90,6 +91,23 @@ class FreeSouvenirTests(TestCase):
             with self.subTest(box=box, value=value), patch.dict(self.labels,{box:value}):
                 self.assertIsNone(self.read())
         self.frame[975:999,1581:1600] = 20
+        self.assertIsNone(self.read())
+
+    def test_souvenir_confirmation_requires_clear_cost_area_and_f_key(self):
+        self.select()
+        with patch.dict(self.labels, {special.CHOICE_LABEL: ('F',)}):
+            self.assertIsNone(self.read())
+        self.frame[909:930, 1690:1710] = 218
+        self.assertIsNone(self.read())
+        self.frame[909:930, 1690:1710] = 0
+        self.frame[976:1000, 1677:1703] = (190, 220, 240)
+        self.assertIsNone(self.read())
+
+    def test_three_cards_flying_out_never_reconfirm(self):
+        self.select()
+        # 标题和按钮尚未消失，但未选的两张卡片已经变暗。
+        self.frame[530:630, 865:1065] = 110
+        self.frame[530:630, 1313:1513] = 110
         self.assertIsNone(self.read())
 
     def test_missing_card_or_transition_no_action(self):
