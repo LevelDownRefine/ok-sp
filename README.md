@@ -14,33 +14,38 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.27 本机测试" src="https://img.shields.io/badge/local-v0.0.27-917334">
+  <img alt="v0.0.27 正式版" src="https://img.shields.io/badge/stable-v0.0.27-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
   <a href="https://github.com/Xicheng-Z/ok-sp/releases">公开版本下载</a> ·
-  <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">常规版下载</a> ·
+  <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">最新正式版</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·
   <a href="docs/launch.md">公测研究</a> ·
   <a href="THIRD_PARTY.md">版权与许可</a>
 </p>
 
-> **仅供学习使用，风险自负。** 本项目为非官方测试版。请先核实游戏规则与适用授权，模拟操作可能导致账号处罚。
+> **仅供学习使用，风险自负。** 本项目为非官方工具。请先核实游戏规则与适用授权，模拟操作可能导致账号处罚。
 
 启动时自动连接已打开的游戏窗口。助手通过 WGC 截图、图像模板和本地 OCR 判断页面。点击「一键日常」的「运行任务」后才会使用前台键鼠领取奖励。
 
 ## 下载与启动
 
-从 [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases) 下载。测试版优先提供 Windows x64 便携包。在「关于」勾选检查测试版后再检查更新，常规更新不会自动安装预发布版本。
+从 [GitHub 正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest) 选择一个 Windows x64 包。**公开安装包不含私人游戏模板**，缺少对应模板时相关自动任务不可用。
 
-- **安装版** 下载以 `-http-update.exe` 结尾的安装程序，安装后从快捷方式启动。
-- **便携版** 下载文件名含 `-full-` 的 ZIP，完整解压并双击 `ok-sp.exe`。不要重命名启动器或拆开 data 目录。
+| 版本 | 启动与更新 |
+| --- | --- |
+| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.27/ok-sp-win32-Windows-setup-0.0.27.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
+| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.27/ok-sp-win32-Windows-setup-0.0.27-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
+| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.27/ok-sp-win32-Windows-full-v0.0.27.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
+
+原有 HTTP 安装版和便携版可以继续使用原更新方式。切换到图形启动器时请另选空目录，关闭旧版后再使用新版。不要覆盖个人配置、私有模板和待核验记录。若旧版有领取待核记录，先完成人工核账。当前仅提供 Windows 一套配置，未启用 Mirror酱或 CNB。
 
 具备本地授权模板时，可以在任务页单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
 
-**v0.0.27 本机测试**　历练识别浅色背景上的战斗目标，战后按可见奖励指引转向。红藤按分差和剩余手数选择出牌或弃牌，支持使用局内秘密线索升级。失败统计页等提示稳定再继续，出牌、弃牌、升级和领奖不重复提交。
+**v0.0.27 正式版**　历练识别浅色背景上的战斗目标，战后按可见奖励指引转向。红藤按分差和剩余手数选择出牌或弃牌，支持使用局内秘密线索升级。战斗、战后转向和连续领奖仍属实验功能，详见[测试记录](TEST-RESULT.txt)。
 
 一键日常可选一场直达历练。三个小游戏从大世界、主菜单或现场单独启动。设置「领取次数」后，每次扣减和奖励都核验成功才计数。默认 0 不领奖。红藤每次消耗 5 点空闲行程，失败结算也可能领取。咖啡每次 20 点，白日大道两圈每次 25 点。连续重赛仍需实机验证。
 
