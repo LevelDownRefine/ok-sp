@@ -1,8 +1,9 @@
 """用当前日常的窗口租约、超时和待核记录执行所选的一场历练。"""
+from src.daily_flow import battle_mode
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.estate_runner import FrameGate
-from src.daily_flow.modules import training_nav, training_run
+from src.daily_flow.modules import training_nav, training_return, training_run
 from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME
 
@@ -42,24 +43,39 @@ class DailyTraining:
         self.receipt = training_run.TrainingReceipt()
 
     def run(self, task, lease, gateway, *, keep_menu=False):
-        def result(status, note, home=False):
+        def result(status, note, home=False, menu=False):
             return ModuleResult(self.module_id, status, self.title, self.evidence_level,
                                 actions=int(self.receipt.submitted), verified_actions=int(self.receipt.verified),
-                                returned_home=home, note=note)
+                                returned_home=home, returned_menu=menu, note=note)
 
         lease.assert_valid()
         gateway.journal.assert_clear()
+        simple = getattr(task, '_daily_simple_confirmed', False)
         if (self.target not in training_run.TARGETS or task.config.get(self.config_key) != self.target
-                or not training_run.authorized(task) or not getattr(task, '_daily_simple_confirmed', False)):
+                or not training_run.authorized(task) or (not simple and battle_mode.available())):
             return result(ModuleStatus.NOT_AUTHORIZED, '历练目标、精力授权或简化模式未确认')
         if self.receipt.submitted or gateway.expired():
             return result(ModuleStatus.FAILED, '本轮已提交或已超时，停止历练')
         native = task.executor.interaction.estate_input()
         task._training_gateway = gateway
         try:
-            message = training_run.run_training(task, native, lease, gateway.journal,
-                                                prepare=training_nav.prepare, target=self.target,
-                                                receipt=self.receipt, direct_only=True)
+            try:
+                if not simple:
+                    raise training_run.TrainingSkip('缺少简化模式模板')
+                message = training_run.run_training(task, native, lease, gateway.journal,
+                                                    prepare=training_nav.prepare, target=self.target,
+                                                    receipt=self.receipt, direct_only=True)
+            except training_run.TrainingSkip as error:
+                if gateway.journal.has_pending() or self.receipt.submitted:
+                    return result(ModuleStatus.UNCERTAIN, '已有待核验操作，未执行返回')
+                if self.receipt.entered:
+                    return result(ModuleStatus.FAILED, '已进入历练，未执行自动返回')
+                page = training_return.back(task, native, lease, gateway, self.target,
+                                            keep_menu=keep_menu, home_only=not simple)
+                if page not in ('world', 'menu'):
+                    return result(ModuleStatus.NOT_RETURNED, f'{error}，未确认返回，停止后续日常')
+                return result(ModuleStatus.SKIPPED_NO_WORK, f'已跳过历练，{error}',
+                              home=page == 'world', menu=page == 'menu')
             if gateway.journal.has_pending() or (self.receipt.submitted and not self.receipt.verified):
                 return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，未重试')
             if not (self.receipt.verified and self.receipt.exited):
