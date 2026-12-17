@@ -14,6 +14,7 @@ AREAS = {
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
              'stage': [(1745,975,1810,1004),(1638,975,1698,1004)],
              'round_win': [(940,953,981,986)],
+             'loss_summary': [(944,890,978,927)],
              'hand': [(576,672,621,711),(1099,672,1143,711)],
              'shop': [(1175,942,1248,996)]},
     'riding': {'setup': [(1421,905,1605,1001)], 'score': [(935,1001,990,1040)]},
@@ -238,7 +239,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 continue
         if page == 'result':
             if not played:
-                if last_click is None or now-changed > 10:
+                if last_click is None or last_click[0] == 'loss_summary' or now-changed > 10:
                     return '当前停在结算页，不重复提交'
                 task.sleep(.15)
                 continue
@@ -343,7 +344,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if page == 'hand' and point[1] == 692:
                     counter = 'plays' if state['action'] == 'play' else 'discards'
                     pending_hand = (counter, state[counter])
-                elif card or page in ('round', 'round_win', 'shop', 'result'):
+                elif card or page in ('round', 'round_win', 'loss_summary', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
             last_click, changed = identity, monotonic()

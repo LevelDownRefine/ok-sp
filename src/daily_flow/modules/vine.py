@@ -120,6 +120,15 @@ class Player:
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
         if match('items', 837, 353, 1082, 465, threshold=.84):
             return _result(frame, task, match)
+        if match('failed', 806, 140, 1114, 251, threshold=.85):
+            # 整局失败先显示统计页，下一屏才有退出、重试、领奖。按空白处避开底部按钮行。
+            if (match('summary_score', 610, 467, 860, 586, threshold=.84)
+                    and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
+                    and match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
+                    and not match('cost', 1200, 891, 1410, 967)):
+                self._key = None
+                return {'page':'loss_summary', 'click':(960,908), 'label':'竞秘失败 · 点击空白继续'}
+            return unknown
         if match('stage_title', 62, 13, 284, 131):
             return _stage(frame, match)
         if match('win_banner', 301, 454, 597, 562, threshold=.83):

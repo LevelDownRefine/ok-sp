@@ -4,6 +4,20 @@ from src.daily_flow.modules import vine
 
 
 class VineTests(unittest.TestCase):
+    def test_failed_summary_requires_both_stat_labels_and_blank_prompt(self):
+        player = vine.Player()
+        frame = type('F', (), {'shape': (1080,1920,3)})()
+        seen = {'vine_failed','vine_summary_score','vine_summary_type','vine_summary_blank'}
+        def step():
+            return player.step(frame,None,lambda key,*a,**k: (960,1000) if key in seen else None)
+        self.assertEqual(step()['click'], (960,908))
+        for key in tuple(seen):
+            seen.remove(key)
+            self.assertNotIn('click', step())
+            seen.add(key)
+        seen.add('vine_cost')
+        self.assertNotIn('click',step())
+
     def test_last_play_clear_one_never_overrides_other_counts(self):
         markers = {'size', 'order', 'discard', 'play_off', 'd0', 'p1_clear'}
         cards = tuple('aB qR qB 8Y 8B 6Y 5Y 2Y'.split())

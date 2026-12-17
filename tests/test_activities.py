@@ -153,6 +153,16 @@ class ActivityCases(unittest.TestCase):
         native,_ = self.simulate([partial,partial,pick,partial,pick,pick,dict(page='stuck',label='停止')],'vine')
         native.click_client.assert_called_once()
 
+    def test_failure_stats_advance_once_without_retry_or_claim(self):
+        summary = dict(page='loss_summary', label='竞秘失败 · 点击空白继续', click=(960,908))
+        end = dict(page='result', won=False)
+        for prefix in ([], [dict(page='hand',click=(1117,692),label='出牌·散证',action='play',plays=1)]*2):
+            native,_ = self.simulate(prefix+[summary]*5+[end], 'vine')
+            keys = [c.args[0] for c in native.click_client.call_args_list]
+            self.assertEqual(keys.count('activity_loss_summary'),1)
+            self.assertNotIn('vine_claim', keys)
+            self.assertNotIn('activity_result', keys)
+
     def test_vine_reset_selection_is_not_an_action_receipt(self):
         for action, label, point, count in [('play', '出牌·散证', (1117,692), 'plays'),
                                             ('discard', '弃牌', (601,692), 'discards')]:
