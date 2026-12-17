@@ -8,7 +8,7 @@ from src.daily_flow.modules import detective
 
 COMMON = ('hud_h', 'hud_j', 'hud_esc', 'hud_alt', 'menu_anchor', 'menu_label',
           'obtained', 'mail_got', 'close_text')
-ENTRY = {'signin': 'events_entry', 'mail': 'mail_entry', 'roam': 'roam_entry', 'detective': 'pass_entry'}
+ENTRY = {'signin': 'events_entry', 'mail': 'mail_entry', 'roam': 'roam_entry', 'detective': 'pass_entry', 'phase': 'phase_entry'}
 TODO_TRAINING = 'todo_training'
 NEEDS = {
     'signin': ('events_anchor', 'sign_anchor', 'sign_entry', 'calendar', 'gem', 'tomorrow', 'cal_next',
@@ -118,7 +118,9 @@ def read_pc(frame, task, features, mode):
         if home or not (menu and label):
             return Snapshot()
         if mode == 'phase':
-            return page(MENU)
+            from src.daily_flow.modules.phase import menu_entry
+            entry = menu_entry(frame, task)
+            return page(MENU, (entry,) if entry else ())
         box = {'signin': (375, 445, 520, 512), 'mail': (1381, 296, 1450, 357),
                'roam': (501, 445, 619, 515), 'detective': (1395, 392, 1535, 516)}[mode]
         key = ENTRY[mode]

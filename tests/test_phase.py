@@ -8,8 +8,8 @@ import numpy as np
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules.phase import CLAIM, PHASE, PhaseModule, event_verified, read_phase
-from src.daily_flow.modules.reward_ui import CLOSE, ESC, HOME, OVERLAY, Snapshot, Target
+from src.daily_flow.modules.phase import CLAIM, ENTRY_KEY, PHASE, PhaseModule, event_verified, menu_entry, read_phase
+from src.daily_flow.modules.reward_ui import CLOSE, ESC, HOME, MENU, OVERLAY, Snapshot, Target
 
 
 def fixture(phase=1, count=2, rows=('地标投资',)):
@@ -83,3 +83,42 @@ class PhaseTests(TestCase):
                 if receipt_ok:
                     self.assertEqual(result.verified_actions, 1)
                     self.assertTrue(result.returned_home)
+
+    def test_menu_entry_only_from_exact_identity_and_aligned_text(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        task = Obj(
+            ocr=lambda **_: [Obj(name='阶段', x=20, y=9, width=20, height=10),
+                             Obj(name='计划', x=52, y=9, width=20, height=10)],
+            executor=Obj(ocr_lib=lambda _: Obj(ocr=lambda *_a, **_kw: ([('阶段计划', .98)],))),
+        )
+        self.assertEqual(menu_entry(frame, task), Target(ENTRY_KEY, (755, 594)))
+        task.ocr = lambda **_: [Obj(name='阶段', x=20, y=9, width=20, height=10),
+                                Obj(name='计划', x=52, y=28, width=20, height=10)]
+        self.assertIsNone(menu_entry(frame, task))
+
+    def test_experiment_can_navigate_from_world_and_does_not_guess_menu_tile(self):
+        task = Obj(info_set=lambda *_: None, sleep=lambda *_: None)
+        home = Snapshot(HOME, (Target(ESC, None),))
+        for seen in (False, True):
+            with self.subTest(seen=seen), TemporaryDirectory() as tmp:
+                journal = ActionJournal(Path(tmp)/'daily.json', Path(tmp)/'estate.txt')
+                current = home
+                sent = []
+                menu = Snapshot(MENU, (Target(ESC, None), Target(ENTRY_KEY, (786, 600)))
+                                if seen else (Target(ESC, None),))
+
+                def send(key, _):
+                    nonlocal current
+                    sent.append(key)
+                    if key == ENTRY_KEY:
+                        current = fixture(count=7, rows=())
+                    elif key == ESC:
+                        current = menu if current == home else home
+
+                with WindowLeaseManager().acquire() as lease:
+                    result = PhaseModule().execute(
+                        task, lease, ActionGateway(task, journal),
+                        Obj(send=send, pending=None), lambda: current)
+                self.assertEqual(sent, [ESC, ENTRY_KEY, ESC] if seen else [ESC, ESC])
+                self.assertTrue(result.returned_home)
+                self.assertFalse(journal.has_pending())

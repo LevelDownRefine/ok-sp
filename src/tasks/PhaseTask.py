@@ -1,4 +1,4 @@
-"""可选的阶段计划实验入口；须先手动打开此页面。"""
+"""可选的阶段计划实验入口；支持确认的大世界、主菜单和阶段计划页。"""
 from time import monotonic
 
 from ok import BaseTask
@@ -13,7 +13,7 @@ class PhaseTask(BaseTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '阶段计划领取（实验）'
-        self.description = '先打开阶段计划并保留可见卡片。只领当前阶段明确可领取的事件，不点前往、不领阶段总奖励。'
+        self.description = '仅在确认入口后进入阶段计划，也支持从阶段计划页接手。不点前往、不领阶段总奖励。'
         self.default_config['自动执行授权'] = False
 
     def check_runtime(self):

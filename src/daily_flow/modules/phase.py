@@ -1,4 +1,4 @@
-"""实验性阶段计划单卡领取。只接手已打开的阶段；不导航任务、不跳阶段。"""
+"""实验性阶段计划单卡领取。不导航事件目标、不跳阶段。"""
 import re
 from unicodedata import normalize
 
@@ -11,6 +11,7 @@ from src.daily_flow.modules.reward_ui import HOME, MENU, ESC, Snapshot, Target, 
 
 PHASE = 'phase_plan'
 CLAIM = 'phase_event_claim'
+ENTRY_KEY = 'phase_entry'
 CARD_X = (236, 582, 928, 1274, 1620)
 HEADINGS = frozenset({'phaseplan', '阶段计划'})
 EVENT_HEADERS = frozenset({'completedevents', '已完成事件', '已完成事项', '已完成任务'})
@@ -51,6 +52,24 @@ def _ratio(result):
         return None
     n, d = map(int, result.groups())
     return (n, d) if 0 <= n <= d and d > 0 else None
+
+
+def menu_entry(frame, task):
+    """Call only after existing main-menu anchors are both matched."""
+    region = (732, 587, 827, 618)
+    # Decorative seams may split the detector's label. Use the bounding
+    # evidence for position and an independent whole-line read for identity.
+    items = _scan(frame, task, region)
+    if (not 1 <= len(items) <= 4 or
+            not _line(frame, task, region, '|'.join(sorted(HEADINGS)))):
+        return None
+    points = tuple(point for _, point in items)
+    if (any(not (733 <= x <= 826 and 590 <= y <= 616) for x, y in points)
+            or max(y for _, y in points)-min(y for _, y in points) > 6):
+        return None
+    point = (round((min(x for x, _ in points)+max(x for x, _ in points))/2),
+             round(sum(y for _, y in points)/len(points)))
+    return Target(ENTRY_KEY, point)
 
 
 def read_phase(frame, task):
@@ -109,9 +128,17 @@ def event_verified(before, after):
 
 
 def run_phase(module, current, task, gateway, counts, stable, send, check):
-    if current.page != PHASE:
-        return module.result(ModuleStatus.SKIPPED_NO_WORK, counts, current.page == HOME,
-                             '请先打开阶段计划，再运行阶段领取测试。')
+    if current.page == HOME:
+        send(current, ESC)
+        current = stable(lambda v: v.page == MENU, budget=52)
+    if current.page == MENU:
+        if not current.target(ENTRY_KEY):
+            send(current, ESC)
+            current = stable(lambda v: v.page == HOME, budget=52)
+            return module.result(ModuleStatus.SKIPPED_NO_WORK, counts, True,
+                                 '未读到阶段计划入口，未领取。也可先手动打开阶段计划。')
+        send(current, ENTRY_KEY)
+        current = stable(lambda v: v.page == PHASE, budget=52)
     seen = set()
     for _ in range(current.payload[2]):
         if not current.target(CLAIM):
