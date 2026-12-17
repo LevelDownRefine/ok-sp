@@ -36,6 +36,11 @@ def _registration(frame, task):
     title = _text(frame,task,(1430,132,1565,174))
     if title in ('', '难度'):
         title = _text(frame,task,(1428,134,1530,176))
+    # 缩放后宽裁区会把 III 读为 IIII/IIIII，或截掉竖线。只对 I 系列补读，
+    # 最终仍要求 OCR、逐列笔画以及唯一高亮档三者一致。
+    if (selected == 'III' and title != '难度III'
+            and re.fullmatch(r'难度I{0,5}', title)):
+        title = _text(frame,task,(1430,136,1524,169))
     if not difficulty.title_matches(frame, title, selected):
         return None
     # 金色按钮有明暗动画，分别核实文字两侧亮底。点击左翼以便悬停后再读文字。

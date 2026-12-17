@@ -65,6 +65,11 @@ class HotelEntryTests(unittest.TestCase):
         self.assertEqual(self.read()[0],'登记入住难度III')
         self.words[(1430,132,1565,174)] = '难度II'
         self.assertIsNone(self.read())
+        self.words[(1430,132,1565,174)] = '难度IIIII'
+        self.words[(1430,136,1524,169)] = '难度III'
+        self.assertEqual(self.read()[0],'登记入住难度III')
+        self.frame[142:168,1505:1524] = 0
+        self.assertIsNone(self.read())
         self.registration()
         self.assertEqual(self.read(),('选择难度III',(683,959)))
         self.task.config[difficulty.MODE] = '最高-X'
