@@ -1,7 +1,7 @@
 """只处理漫游页可见的满进度任务和亮起的足迹礼盒。"""
 from src.daily import DONE, READY, TIERS, TODO, Word, _list_tasks, words_from_boxes
 from src.daily_flow.modules.reward_ui import ROAM, Snapshot, Target
-from src.daily_flow.modules.pc_ui import _red, page
+from src.daily_flow.modules.pc_ui import TODO_TRAINING, _red, page
 from src.daily_flow.modules.reward_cycle import RewardModule
 
 
@@ -124,6 +124,7 @@ def _full_receipt(before, after):
 class RoamModule(RewardModule):
     module_id, title, config_key, order = 'roam', '城中漫游/足迹', '城中漫游/足迹', 40
     mode, page = 'roam', ROAM
+    resume_pages = frozenset({ROAM, TODO_TRAINING})
 
     @staticmethod
     def verified(before, after):
@@ -131,6 +132,9 @@ class RoamModule(RewardModule):
             return False
         total, rows, gifts, done = before.payload[:4]
         new_total, new_rows, new_gifts, new_done = after.payload[:4]
+        if (len(dict(new_rows)) != len(new_rows) or len(dict(rows)) != len(rows)
+                or set(new_gifts) & set(new_done) or set(gifts) & set(done)):
+            return False
         if rows:
             if new_total == total:
                 return _full_receipt(before.payload, after.payload)

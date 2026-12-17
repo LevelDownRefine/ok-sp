@@ -57,6 +57,17 @@ class DailyPlanTests(unittest.TestCase):
         result = plan_daily(replace(v, balances=(('energy', 20),)), allow_spend=True, **OPTIONS)
         self.assertEqual(result.estimated_order, ('one', 'two'))
 
+    def test_low_cost_route_prefers_free_then_budget_share(self):
+        candidates = (Candidate('expensive', 40, 'training', (('energy', 20),)),
+                      Candidate('coin', 40, 'training', (('coin', 100),)),
+                      Candidate('free1', 20, 'training'),
+                      Candidate('free2', 20, 'training'))
+        view = Snapshot('today', 60, candidates, balances=(('energy', 100), ('coin', 1000)))
+        free = plan_daily(view, allow_spend=True, **OPTIONS)
+        self.assertEqual(free.estimated_order, ('free1', 'free2'))
+        cheaper = plan_daily(replace(view, candidates=candidates[:2]), allow_spend=True, **OPTIONS)
+        self.assertEqual(cheaper.estimated_order, ('coin',))
+
     def test_does_not_advance_on_unknown_focus_return_or_reset(self):
         v = Snapshot('day-1', 100, (Candidate('a', 30, 'claim', claimable=True),))
         after = replace(v, points=130, candidates=())

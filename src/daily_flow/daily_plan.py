@@ -1,6 +1,7 @@
 """漫游只规划当前可领取的一步。补活跃组合仅供离线估算。"""
 from dataclasses import dataclass
 from datetime import date
+from fractions import Fraction
 from itertools import combinations
 
 TIERS = frozenset((20, 40, 60, 80, 100))
@@ -47,7 +48,7 @@ def _totals(cost):
 
 def plan_daily(view: Snapshot, *, registered, authorized, enabled,
                allow_spend=False, pending=False) -> Plan:
-    """Estimate shortest qualifying sequence; only next_action is eligible now."""
+    """Prefer no paid resources, then minimum budget fraction and fewer actions."""
     gap = max(0, max(TIERS) - view.points)
     if pending or not (view.day and view.known and view.foreground and view.returnable):
         return Plan(None, 'blocked', gap)
@@ -72,17 +73,30 @@ def plan_daily(view: Snapshot, *, registered, authorized, enabled,
     if len(challengers) > 16:
         return Plan(None, 'too_many_candidates', gap)
     budget = dict(view.balances)
-    if len(budget) != len(view.balances):
+    if len(budget) != len(view.balances) or _totals(view.balances) is None:
         return Plan(None, 'inconsistent_snapshot', gap)
+    best = None
     for length in range(1, len(challengers) + 1):
         for group in combinations(challengers, length):
-            if sum(c.points for c in group) < gap:
+            points = sum(c.points for c in group)
+            if points < gap:
                 continue
             costs = _totals(pair for c in group for pair in c.cost)
-            if costs is not None and all(n <= budget.get(kind, -1) for kind, n in costs.items()):
-                keys = tuple(c.key for c in group)
-                return Plan(keys[0], 'shortest_projected', gap, keys)
-    return Plan(None, 'no_affordable_route', gap)
+            if costs is None or any(n > budget.get(kind, -1) for kind, n in costs.items()):
+                continue
+            # Different resources have distinct units. Compare the share of each
+            # available budget rather than summing raw energy and coins.
+            expense = sum(Fraction(n, budget[kind]) for kind, n in costs.items() if n)
+            key = (expense, length, points-gap)
+            if best is None or key < best[0]:
+                best = key, tuple(c.key for c in group)
+        if best is not None and best[0][0] == 0:
+            break  # More actions cannot improve on a feasible free route.
+    if best is None:
+        return Plan(None, 'no_affordable_route', gap)
+    keys = best[1]
+    return Plan(keys[0], 'lowest_cost_projected', gap, keys)
+
 
 
 def plan_roam(points, rows, gifts, done, *, pending=False) -> Plan:

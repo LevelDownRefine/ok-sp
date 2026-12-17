@@ -1,9 +1,15 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from src.daily import Word
-from src.daily_flow.modules.pc_ui import page
-from src.daily_flow.modules.reward_ui import ROAM
+from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+from src.daily_flow.contracts import ModuleStatus
+from src.daily_flow.journal import ActionJournal
+from src.daily_flow.modules.pc_ui import TODO_TRAINING, page
+from src.daily_flow.modules.reward_ui import ESC, HOME, PC, ROAM, Profile, Target
 from src.daily_flow.modules.roam import RoamModule, _claims, _footprint_total
 
 
@@ -60,3 +66,45 @@ class RoamClaimTest(unittest.TestCase):
         self.assertIsNone(_claims(self.frame, ready, lambda *a, **kw: None))
         self.frame.__getitem__.return_value.mean.return_value = 93
         self.assertIsNone(_claims(self.frame, ready, self.hit))
+
+    def test_resume_from_recognized_roam_pane(self):
+        task = SimpleNamespace(info_set=MagicMock(), sleep=lambda _: None)
+        before = page(ROAM, (Target('roam_claim', (1540, 360)),),
+                      (0, (('登录游戏', 20),), (), ()))
+        after = page(ROAM, (Target('footprint_claim', (328, 688)),), (20, (), (20,), ()))
+        last = page(ROAM, payload=(20, (), (), (20,)))
+        for initial in (before, page(TODO_TRAINING, (Target('roam_tab', (364, 230)),))):
+            with TemporaryDirectory() as temp:
+                journal = ActionJournal(Path(temp) / 'daily.json', Path(temp) / 'estate.txt')
+                screen = initial
+                sent = []
+                transitions = {'roam_tab': before, 'roam_claim': after,
+                               'footprint_claim': last, ESC: page(HOME)}
+
+                def send(key, *_):
+                    nonlocal screen
+                    if key in ('roam_claim', 'footprint_claim'):
+                        self.assertTrue(journal.has_pending())
+                    sent.append(key)
+                    screen = transitions[key]
+
+                manager = WindowLeaseManager()
+                lease = manager.acquire()
+                try:
+                    result = RoamModule(Profile(execution_scope=PC)).execute(
+                        task, lease, ActionGateway(task, journal),
+                        SimpleNamespace(send=send, pending=None), lambda: screen)
+                finally:
+                    lease.release()
+                expected = [] if initial == before else ['roam_tab']
+                self.assertEqual(sent, [*expected, 'roam_claim', 'footprint_claim', ESC])
+                self.assertEqual(result.status, ModuleStatus.PARTIAL)
+                self.assertEqual(result.verified_actions, 2)
+                self.assertIn('还差 80 足迹', result.note)
+                self.assertTrue(result.returned_home)
+                self.assertFalse(journal.has_pending())
+
+    def test_duplicate_new_rows_cannot_make_a_receipt(self):
+        before = page(ROAM, payload=(0, (('领取甲', 20), ('任务乙', 20)), (), ()))
+        duplicated = page(ROAM, payload=(20, (('任务乙', 20), ('任务乙', 20)), (20,), ()))
+        self.assertFalse(RoamModule.verified(before, duplicated))

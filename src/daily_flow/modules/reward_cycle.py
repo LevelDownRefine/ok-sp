@@ -33,6 +33,7 @@ class FlowError(RuntimeError):
 
 class RewardModule:
     supports_menu = False
+    resume_pages = frozenset()
 
     def __init__(self, profile=None):
         self.profile = profile or Profile()
@@ -170,7 +171,7 @@ class RewardModule:
             if pc:
                 from src.daily_flow.modules.pc_cycle import run_pc
                 from src.daily_flow.modules.pc_ui import ENTRY
-                current = stable(lambda v: v.page == HOME or (
+                current = stable(lambda v: v.page == HOME or v.page in self.resume_pages or (
                     v.page == MENU and v.target(ENTRY[self.mode]) is not None), budget=36)
                 return run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu)
             start = self.page if start_at_open else HOME

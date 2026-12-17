@@ -33,18 +33,21 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         task.info_set('已核验领取', counts.verified)
         return result
 
-    menu = current if current.page == MENU else goto(current, ESC, {MENU})
-    entry = ENTRY[module.mode]
-    if not menu.target(entry):
-        partial = True
-        notes.append('菜单入口未匹配，未点击')
-        current = menu
+    if current.page in module.resume_pages:
+        notes.append('从已确认的当前页面接手')
     else:
-        pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM, TODO_TRAINING}, 'detective': {TRACK, TASKS}}
-        current = goto(menu, entry, pages[module.mode])
-        if current.page == TODO_TRAINING:
-            current = goto(current, 'roam_tab', {ROAM})
-            notes.append('从历练切回城中漫游')
+        menu = current if current.page == MENU else goto(current, ESC, {MENU})
+        entry = ENTRY[module.mode]
+        if not menu.target(entry):
+            partial = True
+            notes.append('菜单入口未匹配，未点击')
+            current = menu
+        else:
+            pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM, TODO_TRAINING}, 'detective': {TRACK, TASKS}}
+            current = goto(menu, entry, pages[module.mode])
+    if current.page == TODO_TRAINING:
+        current = goto(current, 'roam_tab', {ROAM})
+        notes.append('从历练切回城中漫游')
     if current.page in (SIGN, EVENTS):
         # 活动可能停在任一页。先处理当前活动，核验后只切换一次，不循环切页。
         if current.page == EVENTS and current.payload == ('other',):
@@ -151,6 +154,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             submitted.update(f'gift:{tier}' for tier in gifts if tier in current.payload[3])
             if rows and current.payload[0] == total:
                 notes.append(f'五档已领，按列表变化确认 {len(rows)-len(current.payload[1])} 项任务，足迹仍为 {total}')
+        if total < 100 and not identity:
+            partial = True
+            notes.append(f'还差 {100-total} 足迹，当前没有可核验的可领取项目或自动完成路线')
         notes.append(f'初始 {start}，{progress}，礼盒已领 {len(done)}/5')
 
     # 直接回到大世界时绝不继续按 Esc。只有识别到中间页才继续返回。
