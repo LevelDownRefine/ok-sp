@@ -210,9 +210,10 @@ class NativeReader:
         if (not isinstance(stamp, (int, float)) or not isfinite(stamp) or stamp <= 0
                 or (self.stamp is not None and stamp <= self.stamp)):
             raise RuntimeError('无独立新帧证据')
-        self.gate.accept(frame, self.task.executor)
+        frame = self.gate.accept(frame, self.task.executor, client_size=native.size)
         self.stamp = stamp
-        if (frame.shape[:2] != native.size[::-1] or
+        from src.resolution import supported_size
+        if (frame.shape[:2] != (1080,1920) or not supported_size(native.size) or
                 abs(frame.shape[1]/frame.shape[0] - 16/9) >= .045 or
                 self.task.executor.method.hwnd_window is not native.hwnd_window or
                 native.hwnd_window.hwnd != native.target):

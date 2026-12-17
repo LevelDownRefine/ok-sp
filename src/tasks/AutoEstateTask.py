@@ -49,9 +49,10 @@ class AutoEstateTask(BaseTask):
                         else:
                             guard(driver.target)
                         frame = self.next_frame()
-                        gate.accept(frame, self.executor)
-                        size = driver.size if self.live else (1920, 1080)
-                        if (frame.shape[:2] != size[::-1]
+                        frame = gate.accept(frame, self.executor,
+                                            client_size=driver.size if self.live else (1920, 1080))
+                        from src.resolution import supported_size
+                        if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size if self.live else (1920,1080))
                                 or self.executor.method.hwnd_window is not driver.hwnd_window
                                 or driver.hwnd_window.hwnd != driver.target):
                             raise RuntimeError('截图或绑定发生变化。')

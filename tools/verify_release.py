@@ -7,9 +7,51 @@ import shutil
 from pathlib import Path
 import sys
 from zipfile import ZipFile
+from tempfile import TemporaryDirectory
 
 
 TEMPLATE_MANIFEST = 'bd900c54ab60437024970575902a9d47be1a33347859f661c25ac633deb67cd1'
+
+
+def verify_admin_launcher(data):
+    """读取 Windows 原生启动器的 UAC 清单，不执行启动器。"""
+    if sys.platform != 'win32':
+        raise ValueError('启动器权限清单须在 Windows 校验')
+    import ctypes
+    import xml.etree.ElementTree as ET
+    from ctypes import wintypes
+    api = ctypes.WinDLL('kernel32', use_last_error=True)
+    api.LoadLibraryExW.argtypes = (wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD)
+    api.LoadLibraryExW.restype = wintypes.HMODULE
+    api.FindResourceW.argtypes = (wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p)
+    api.FindResourceW.restype = ctypes.c_void_p
+    api.LoadResource.argtypes = (wintypes.HMODULE, ctypes.c_void_p)
+    api.LoadResource.restype = ctypes.c_void_p
+    api.LockResource.argtypes = (ctypes.c_void_p,)
+    api.LockResource.restype = ctypes.c_void_p
+    api.SizeofResource.argtypes = (wintypes.HMODULE, ctypes.c_void_p)
+    api.SizeofResource.restype = wintypes.DWORD
+    api.FreeLibrary.argtypes = (wintypes.HMODULE,)
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp)/'verify-launcher.exe'
+        path.write_bytes(data)
+        handle = api.LoadLibraryExW(str(path), None, 2)
+        if not handle:
+            raise ValueError('无法以数据方式读取原生 EXE')
+        try:
+            resource = api.FindResourceW(handle, 1, 24)
+            if not resource:
+                raise ValueError('缺少 Windows 应用清单')
+            size = api.SizeofResource(handle, resource)
+            pointer = api.LockResource(api.LoadResource(handle, resource))
+            if not size or not pointer:
+                raise ValueError('无法读取 Windows 应用清单')
+            manifest = ET.fromstring(ctypes.string_at(pointer, size))
+            level = manifest.find('.//{urn:schemas-microsoft-com:asm.v3}requestedExecutionLevel')
+            if level is None or level.get('level') != 'requireAdministrator' or level.get('uiAccess') != 'false':
+                raise ValueError('启动器未声明管理员权限')
+        finally:
+            api.FreeLibrary(handle)
 
 
 def verify_templates(bundle, base):
@@ -56,6 +98,10 @@ def check(folder, version):
                 raise ValueError(f'缺少 {path}')
         meta = json.loads(bundle.read(base+'pyappify-package.json'))
         launcher = bundle.read('ok-sp/ok-sp.exe')
+        verify_admin_launcher(launcher)
+        config = bundle.read(base+'working/pyappify.yml').decode('utf8').replace('\r\n', '\n')
+        if not re.search(r'(?m)^uac: true$', config) or not re.search(r'(?m)^    admin: true$', config):
+            raise ValueError('启动器或 Windows 配置未启用管理员运行')
         if (not launcher.startswith(b'MZ') or launcher != bundle.read(base+'pyappify-launcher.exe')
                 or hashlib.sha256(launcher).hexdigest() != meta['files']['pyappify-launcher.exe']['sha256']):
             raise ValueError('原生启动器和受管副本不匹配')

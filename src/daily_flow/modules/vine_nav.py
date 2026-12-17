@@ -24,6 +24,9 @@ def _marker(hit):
 def step(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
+    from src.daily_flow.modules.vine import tutorial_title
+    if tutorial_title(frame, task):
+        return 'ready', None
     hud = hit('hud_h', 310, 25, 365, 88, threshold=.84)
     map_title = hit('vine_nav_map', 1320, 17, 1630, 110)
     pin = hit('vine_nav_pin', 44, 215, 262, 305)

@@ -4,6 +4,10 @@ import psutil
 import win32process
 import win32gui
 import pywintypes
+from src.wgc_compat import install as install_wgc_compat
+
+install_wgc_compat()
+
 from ok import DoNothingInteraction
 from ok.util import win32_window
 

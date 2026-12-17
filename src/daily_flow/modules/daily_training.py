@@ -6,6 +6,7 @@ from src.daily_flow.estate_runner import FrameGate
 from src.daily_flow.modules import training_nav, training_return, training_run
 from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME
+from src.resolution import supported_size
 
 
 def _back_in_world(task, native, lease, gateway):
@@ -17,9 +18,9 @@ def _back_in_world(task, native, lease, gateway):
         check_task_runtime(task)
         gateway.journal.assert_clear()
         native.check()
-        frame = gate.accept(task.next_frame(), task.executor)
+        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
         if (gateway.expired() or frame.shape[:2] != (1080, 1920)
-                or native.size != (1920, 1080)
+                or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             return False

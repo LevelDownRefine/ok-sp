@@ -1,6 +1,7 @@
 """只调整战斗设置的操作模式。验证后交还原任务，不触碰其他开关。"""
 from time import monotonic
 from pathlib import Path
+from src.resolution import supported_size
 
 from src.daily_flow.activities import check_key_runtime
 from src.daily_flow.estate_runner import FrameGate
@@ -113,8 +114,8 @@ def ensure_simple(task, native, lease, journal, *, combat=False):
 
     def read():
         guard()
-        frame = gate.accept(task.next_frame(), task.executor)
-        if (frame.shape[:2] != (1080,1920) or native.size != (1920,1080)
+        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('战斗设置检查中窗口绑定发生变化')

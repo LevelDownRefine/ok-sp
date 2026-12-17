@@ -15,7 +15,8 @@ class VineShopTest(unittest.TestCase):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.journal = ActionJournal(Path(root.name)/'action.json', Path(root.name)/'estate.txt')
-        self.task = SimpleNamespace(config={vine_shop.OPTION: True}, sleep=Mock())
+        self.task = SimpleNamespace(config={vine_shop.OPTION: True}, sleep=Mock(),
+                                    ocr=Mock(return_value=[]), info_set=Mock())
         self.native = Mock()
         self.lease = SimpleNamespace(assert_valid=Mock())
         self.frame = SimpleNamespace(shape=(1080,1920,3))
@@ -23,7 +24,12 @@ class VineShopTest(unittest.TestCase):
         self.balance = 30
         self.price = ('3','购买')
         self.label = ('同心拉格','提升同族等级,+15传闻+3可信度')
+        self.refusal = ''
+        self.static_refusal = ''
         self.enterContext(patch.object(vine_shop, '_read', side_effect=self.ocr))
+        self.extra_offers = self.enterContext(patch.object(vine_shop, '_extra_offers', return_value=()))
+        self.owned_count = self.enterContext(patch.object(vine_shop, '_owned_count', return_value=None))
+        self.full_notice = self.enterContext(patch.object(vine_shop, '_full_notice', return_value=False))
 
     def ocr(self, frame, task, x, y, r, b):
         if x == 331:
@@ -35,12 +41,14 @@ class VineShopTest(unittest.TestCase):
         return self.banner
 
     def hit(self, name, x, y, r, b, threshold=.9):
+        if name == 'vine_notice':
+            return (960,410) if self.phase == 'notice' else None
         if self.phase == 'banner':
             return None
         if name in self.marks:
             return (1,1)
         if self.phase == 'empty':
-            return (692,623) if name=='vine_shop_empty' and (x,y)==(592,522) else None
+            return (x+100,623) if name=='vine_shop_empty' and (x,y) in ((592,522),(1132,522)) else None
         return {('vine_shop_flush',582,492):(740,542), ('vine_shop_cost3',786,672):(823,697),
                 ('vine_shop_buy',851,672):(894,697)}.get((name,x,y))
 
@@ -48,6 +56,10 @@ class VineShopTest(unittest.TestCase):
         stream = iter(events)
         def read():
             self.phase, value = next(stream, ('empty', 27))
+            self.task.ocr.return_value = ([SimpleNamespace(name=self.refusal)]
+                                          if self.phase in ('notice','toast') else [])
+            if self.static_refusal:
+                self.task.ocr.return_value.append(SimpleNamespace(name=self.static_refusal))
             if self.phase=='banner':
                 self.banner = value
             else:
@@ -98,8 +110,196 @@ class VineShopTest(unittest.TestCase):
         self.assertTrue(self.journal.has_pending())
         self.native.click_client.assert_called_once()
 
-    def test_old_level_two_alone_cannot_confirm_new_upgrade(self):
+    def test_old_level_two_with_product_still_present_cannot_confirm_new_upgrade(self):
         with self.assertRaisesRegex(RuntimeError, '不重试'):
-            self.run_shop(('offer',30),('offer',30),('banner',('同族2级','65','9')))
+            self.run_shop(('offer',30),('offer',30),('banner',('同族2级','65','9')),
+                          *([('offer',27)]*60))
         self.assertTrue(self.journal.has_pending())
         self.native.click_client.assert_called_once()
+
+    def test_refused_cap_waits_for_same_shop_without_debit_and_skips(self):
+        # 通用文案合成测试，不代表已从实机确认提示原文。
+        self.refusal = '购买次数已达上限，无法购买'
+        self.assertEqual(self.run_shop(('offer',30),('offer',30),('notice',30),
+                                       ('offer',30),('offer',30)), {})
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+        self.task.info_set.assert_any_call('本局升级', '同族 已达上限或不可购买，继续其他商品')
+
+    def test_refusal_with_debit_or_missing_return_keeps_pending(self):
+        self.refusal = '无法购买'
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',30),('offer',30),('notice',27),
+                          ('offer',30),('offer',30))
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_cap_toast_without_notice_template_must_disappear(self):
+        self.refusal = '无法购买'
+        self.assertEqual(self.run_shop(('offer',30),('offer',30),('toast',30),
+                                       ('toast',30),('offer',30),('offer',30)), {})
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_persistent_refusal_dialog_is_not_blindly_dismissed(self):
+        self.refusal = '等级已满'
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',30),('offer',30),*([('notice',30)]*60))
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_unchanged_balance_without_explicit_refusal_is_not_receipt(self):
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',30),('offer',30),*([('offer',30)]*60))
+        self.assertTrue(self.journal.has_pending())
+
+    def test_preexisting_refusal_text_is_not_new_purchase_receipt(self):
+        self.static_refusal = '无法购买'
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',30),('offer',30),*([('offer',30)]*60))
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_new_refusal_is_distinct_from_static_other_product_text(self):
+        self.static_refusal = '无法购买'
+        self.refusal = '购买次数已达上限'
+        self.assertEqual(self.run_shop(('offer',30),('offer',30),('notice',30),
+                                       ('offer',30),('offer',30)), {})
+        self.assertFalse(self.journal.has_pending())
+
+    def test_missing_ocr_name_is_ignored(self):
+        self.task.ocr.return_value = [SimpleNamespace(name=None), SimpleNamespace(), None]
+        self.assertEqual(self.shop._refusal(self.frame,self.task), '')
+
+    def test_generic_prompt_or_question_is_not_refusal(self):
+        for text in ('提示', '购买成功', '是否确认购买？', '是否无法购买', '等级尚未达到上限'):
+            self.task.ocr.return_value = [SimpleNamespace(name=text)]
+            self.assertEqual(self.shop._refusal(self.frame,self.task), '', text)
+
+    def test_same_offer_can_be_bought_twice_with_each_debit_verified(self):
+        self.assertEqual(self.run_shop(
+            ('offer',6),('offer',6),('banner',('同族1级','50','6')),
+            ('banner',('同族2级','65','9')),('offer',3),('offer',3),
+            ('offer',3),('offer',3),('banner',('同族2级','65','9')),
+            ('banner',('同族3级','80','12')),('empty',0),('empty',0)), {'同族':(80,12)})
+        self.assertEqual(self.native.click_client.call_count, 2)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_missed_banner_and_temporary_empty_scan_continue_to_next_purchase(self):
+        # 第一格从 24 扣到 21，升级动画漏读。随后几帧按钮抖动、商品暂时漏识别。
+        def extra(frame, task, hit, clues, **kwargs):
+            if self.phase not in ('second', 'hover'):
+                return ()
+            x = 1432 if self.phase == 'second' else 1434
+            return (self.shop.Offer('三方',(20,2),clues,(540,222),(x,697)),)
+        self.extra_offers.side_effect = extra
+        original_hit = self.hit
+        def hit(name, *args, **kwargs):
+            if self.phase in ('second','hover') and name == 'vine_shop_flush':
+                return None
+            return original_hit(name, *args, **kwargs)
+        self.hit = hit
+        levels = self.run_shop(('offer',24),('offer',24),('empty',21),('empty',21),
+                               ('empty',21),('second',21),('empty',21),('second',21),('hover',21),
+                               ('banner',('三方1级','40','3')),('banner',('三方2级','60','5')),
+                               ('empty',18),('empty',18))
+        self.assertEqual(levels, {'三方':(60,5)})
+        self.assertFalse(self.journal.has_pending())
+        self.assertEqual([c.args[1] for c in self.native.click_client.call_args_list],
+                         [(894,697), (1434,697)])
+
+    def test_missing_animation_does_not_allow_wrong_debit_or_one_empty_frame(self):
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',24),('offer',24),('empty',21),*([('empty',20)]*59))
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_shop_continues_through_remaining_white_and_red_stock(self):
+        # 截图：双料拉格买完后还有奸细、衰变、生息。三个库存商品分别核对入库。
+        stock = [('奸细', 8, 'white', (0,0), 0), ('衰变', 3, 'red', (540,0), 0),
+                 ('生息', 2, 'red', (540,222), 1)]
+        points = [(894,475), (1432,475), (1432,697)]
+        def offers(frame, task, hit, clues, **kw):
+            first = {21:0, 13:1, 10:2}.get(clues, 3)
+            return tuple(self.shop.Offer(name, (0,0), clues, slot, points[i], price, color, name, n)
+                         for i,(name,price,color,slot,n) in enumerate(stock) if i >= first)
+        self.extra_offers.side_effect = offers
+        self.owned_count.side_effect = lambda f,t,color: {13:1, 10:1, 8:2}.get(self.balance)
+        original_hit = self.hit
+        def hit(name, x, y, *args, **kwargs):
+            if name == 'vine_shop_empty' and self.phase == 'empty':
+                slot = {21:(0,222),13:(0,0),10:(540,0),8:(540,222)}.get(self.balance)
+                return (x+100,y+100) if slot == (x-592,y-300) else None
+            return original_hit(name, x, y, *args, **kwargs)
+        self.hit = hit
+        self.run_shop(*([('offer',24)]*2 + [('empty',21)]*4 + [('empty',13)]*4
+                        + [('empty',10)]*4 + [('empty',8)]*7))
+        self.assertEqual([c.args[1] for c in self.native.click_client.call_args_list],
+                         [(894,697), *points])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_second_purchase_with_unverified_debit_keeps_pending(self):
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',6),('offer',6),('banner',('同族1级','50','6')),
+                          ('banner',('同族2级','65','9')),('offer',3),('offer',3),
+                          ('offer',3),('offer',3),('banner',('同族2级','65','9')),
+                          ('banner',('同族3级','80','12')),('empty',1),('empty',1))
+        self.assertEqual(self.native.click_client.call_count, 2)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_cap_skips_only_that_product_then_upgrades_other_offer(self):
+        def extra(frame, task, hit, clues, **kwargs):
+            if self.phase == 'empty':
+                return ()
+            return (self.shop.Offer('三方',(20,2),clues,(540,222),(1434,697)),)
+        self.extra_offers.side_effect = extra
+        self.refusal = '无法购买'
+        self.assertEqual(self.run_shop(
+            ('offer',3),('offer',3),('notice',3),('offer',3),('offer',3),
+            ('offer',3),('offer',3),('banner',('三方1级','30','3')),
+            ('banner',('三方2级','50','5')),('empty',0),('empty',0)), {'三方':(50,5)})
+        self.assertEqual(self.native.click_client.call_count, 2)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_one_clue_can_buy_one_point_inventory_good(self):
+        self.extra_offers.side_effect = lambda frame,task,hit,clues,**kw: (
+            () if self.phase=='empty' else
+            (self.shop.Offer('献礼',(0,0),clues,(0,222),(894,697),
+                             price=1, category='red', owned=1),))
+        self.owned_count.return_value = 2
+        self.assertEqual(self.run_shop(('offer',1),('offer',1),('empty',0),('empty',0)), {})
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_inventory_purchase_requires_count_increment(self):
+        self.extra_offers.side_effect = lambda frame,task,hit,clues,**kw: (
+            () if self.phase=='empty' else
+            (self.shop.Offer('献礼',(0,0),clues,(0,222),(894,697),
+                             price=1, category='red', owned=1),))
+        self.owned_count.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',1),('offer',1),*([('empty',0)]*60))
+        self.native.click_client.assert_called_once()
+        self.assertTrue(self.journal.has_pending())
+
+    def test_already_full_inventory_notice_skips_before_click(self):
+        self.extra_offers.side_effect = lambda frame,task,hit,clues,**kw: (
+            self.shop.Offer('献礼',(0,0),clues,(0,222),(894,697),
+                             price=1, category='red', owned=1),)
+        self.full_notice.return_value = True
+        self.assertEqual(self.run_shop(('offer',1),('offer',1)), {})
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_privilege_sets_nine_only_after_verified_inventory_receipt(self):
+        self.price = ('4','购买')
+        self.extra_offers.side_effect = lambda frame,task,hit,clues,**kw: (
+            () if self.phase=='empty' else
+            (self.shop.Offer('特权',(0,0),clues,(0,222),(894,697),
+                             price=7, category='white', owned=3, effect='hand_limit'),))
+        self.owned_count.return_value = 4
+        self.task.vine_hand_count = 8
+        self.assertEqual(self.run_shop(('offer',7),('offer',7),('empty',0),('empty',0)), {})
+        self.native.click_client.assert_called_once()
+        self.assertEqual(self.task.vine_hand_count, 9)
+        self.assertFalse(self.journal.has_pending())

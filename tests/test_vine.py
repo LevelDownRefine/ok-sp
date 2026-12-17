@@ -4,6 +4,113 @@ from src.daily_flow.modules import vine
 
 
 class VineTests(unittest.TestCase):
+    def test_gray_card_keeps_its_slot_but_ordinary_unreadable_card_blocks_play(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3), np.uint8)
+        slot = frame[814:968,1086:1169]
+        y,x = np.indices(slot.shape[:2])
+        pattern = (102 + 40*np.sin(x*.35 + 1.5*np.sin(y*.14)))[:, :, None]
+        def read():
+            with patch.object(vine, '_one', side_effect=['a','t','9','8','6',None,'4','4']), \
+                    patch.object(vine, '_suit', side_effect=['B','B','Y','B','B',None,'R','G']):
+                return vine.read_hand(frame, None)
+        slot[:] = pattern
+        self.assertEqual(read(), (('aB','tB','9Y','8B','6B',vine.MASKED,'4R','4G'), ()))
+        for fill in (0, 105, 235, (150,95,45)):
+            slot[:] = fill
+            self.assertIsNone(read())
+        slot[:] = pattern
+        slot[:60] = 255
+        self.assertIsNone(read())
+
+    def test_tutorial_ignores_illustration_but_requires_frame_title_and_confirm(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        gold = (105, 192, 226)
+        frame[202:207, 522:1401] = frame[702:707, 522:1401] = gold
+        frame[206:705, 520:525] = frame[206:705, 1395:1400] = gold
+        frame[985:1035, 810:1110] = gold
+        task = type('Task', (), {'ocr': None})()
+        def read(title='红藤秘弈-内幕交换', button='确定', notice=False):
+            def text(frame, task, box):
+                return {537:title, 896:button}.get(box[0], '')
+            with patch.object(vine, '_text', side_effect=text):
+                return vine.Player().step(frame, task, lambda key,*a,**kw: notice and key == 'vine_notice')
+        for color in (0, 255):
+            frame[214:696, 534:1388] = color
+            self.assertEqual(read()['click'], (960,1010))
+        for state in (read('其他活动'), read(button='购买'), read(notice=True)):
+            self.assertNotIn('click', state)
+        frame[202:207] = 0
+        with patch.object(vine, '_text', return_value=''):
+            self.assertFalse(vine.tutorial_title(frame, task))
+
+    def test_final_choice_requires_victory_and_both_recorded_buttons(self):
+        frame = type('Frame', (), {'shape': (1080,1920,3)})()
+        seen = {'vine_win_banner', 'vine_win_clue'}
+        def read(left, right):
+            with patch.object(vine, '_text', side_effect=[left, right]):
+                return vine.Player().step(frame, None, lambda key,*a,**kw: key in seen)
+        self.assertEqual(read('结算', '红藤尽头')['click'], (700,970))
+        self.assertNotIn('click', read('结算', '继续游戏'))
+        self.assertNotIn('click', read('退出', '红藤尽头'))
+        seen.remove('vine_win_clue')
+        self.assertNotIn('click', read('结算', '红藤尽头'))
+
+    def test_success_with_multiple_rewards_never_uses_default_quantity(self):
+        with patch.object(vine, '_text', side_effect=['竞秘成功','15/15','领取奖励']):
+            state = vine._result(None, None, lambda *a,**kw: None)
+        self.assertEqual(state['page'], 'stuck')
+        self.assertIn('15 份', state['label'])
+        self.assertNotIn('click', state)
+
+    def test_ninth_card_can_complete_best_hand_without_selecting_more_than_five(self):
+        cards = 'aR kR qR jR tG 8B 6Y 4B tR'.split()
+        action, chosen, kind, points = vine.choose(cards, 0, 1)
+        self.assertEqual((action, chosen, kind), ('play', (0,1,2,3,8), '族中秘闻'))
+        self.assertEqual(points, 1510)
+        for size in (7, 10):
+            with self.assertRaises(ValueError):
+                vine.choose((cards+['2B'])[:size], 1, 1)
+        action, chosen, _, _ = vine.choose(cards, 3, 4, 5000)
+        self.assertLessEqual(len(chosen), 5)
+        self.assertTrue(all(0 <= i < 9 for i in chosen))
+
+    def test_nine_hand_layout_uses_recorded_spacing_and_requires_complete_hand(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3), np.uint8)
+        ranks = iter('akqjt9876')
+        regions = []
+        def one(hit, keys, prefix, region, threshold):
+            regions.append(region)
+            return next(ranks)
+        with patch.object(vine, '_one', side_effect=one), patch.object(vine, '_suit', return_value='G'):
+            cards, raised = vine.read_hand(frame, None, 9)
+        self.assertEqual(cards, tuple(n+'G' for n in 'akqjt9876'))
+        self.assertEqual(raised, ())
+        self.assertEqual([box[0]+33 for box in regions], [534+98*i for i in range(9)])
+        self.assertIsNone(vine.read_hand(frame, None, 10))
+        with patch.object(vine, '_one', side_effect=list('akqjt987')+[None]), \
+             patch.object(vine, '_suit', return_value='G'):
+            self.assertIsNone(vine.read_hand(frame, None, 9))
+
+    def test_nine_card_player_requires_visible_count_and_maps_selection(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3), np.uint8)
+        cards = tuple('aR kR qR jR tG 8B 6Y 4B tR'.split())
+        visible = {'order','discard','play_off','p4','d3'}
+        def hit(name, *args, **kwargs):
+            return (1,1) if name.removeprefix('vine_') in visible else None
+        with patch.object(vine, '_text', return_value='9/9'), \
+             patch.object(vine, 'read_hand', return_value=(cards, ())) as read:
+            view = vine.Player().step(frame, None, hit)
+            self.assertEqual(view['click'], (569,965))
+            self.assertEqual(view['hand_size'], 9)
+            self.assertEqual(read.call_args.args[2], 9)
+        with patch.object(vine, '_text', return_value='10/10'), patch.object(vine, 'read_hand') as read:
+            self.assertNotIn('click', vine.Player().step(frame,None,hit))
+            read.assert_not_called()
+
     def test_failed_summary_requires_both_stat_labels_and_blank_prompt(self):
         player = vine.Player()
         frame = type('F', (), {'shape': (1080,1920,3)})()
@@ -98,11 +205,14 @@ class VineTests(unittest.TestCase):
 
     def test_round_success_is_not_final_settlement_or_round_start(self):
         frame = type('Frame', (), {'shape': (1080, 1920, 3)})()
-        markers = {key: (1,1) for key in ('win_banner','win_round','win_ten','win_clue')}
+        markers = {key: (1,1) for key in ('win_banner','win_clue')}
         markers['blank'] = (962, 972)
         def read():
-            return vine.Player().step(frame, None, lambda name,*a,**kw: markers.get(name[5:]))
-        self.assertEqual(read(), {'page': 'round_win', 'click': (960, 969), 'label': '回合胜利继续'})
+            def hit(name, *a, **kw):
+                self.assertNotIn(name, ('vine_win_round', 'vine_win_ten'))
+                return markers.get(name[5:])
+            return vine.Player().step(frame, None, hit)
+        self.assertEqual(read(), {'page': 'round_win', 'click': (962, 972), 'label': '回合胜利继续'})
         for name in tuple(markers):
             value = markers.pop(name)
             self.assertNotIn('click',read())
@@ -112,6 +222,15 @@ class VineTests(unittest.TestCase):
         markers.clear()
         markers.update(start=(419,520), goal=(1266,544), blank=(962,972))
         self.assertEqual(read()['page'], 'round')
+
+    def test_round_success_requires_visible_bottom_continue_prompt(self):
+        frame = type('Frame', (), {'shape': (1080,1920,3)})()
+        for point in (None, (960, 500), (950, 940), (990, 972)):
+            markers = {'win_banner': (450, 500), 'win_clue': (1378, 460), 'blank': point}
+            state = vine.Player().step(frame, None, lambda key,*a,**kw: markers.get(key[5:]))
+            self.assertNotIn('click', state)
+        self.assertNotIn('vine_win_ten', vine.NEEDS)
+        self.assertNotIn('vine_win_round', vine.NEEDS)
 
     def test_level_one_table_and_counted_cards(self):
         hands = [

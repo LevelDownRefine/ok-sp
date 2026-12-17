@@ -3,6 +3,7 @@ from sys import exc_info
 from threading import Event, Lock, Timer
 
 import numpy as np
+from src.resolution import supported_size
 
 NEEDS = tuple('combat_' + k for k in (
     'clock', 'objective', 'boss', 'e_key', 'guard_hint', 'shift', 'lock_hint',
@@ -445,11 +446,11 @@ def run_combat(task, native, lease, journal, *, training=False):
         while True:
             guard()
             attack_hold.check()
-            frame = gate.accept(task.next_frame(), task.executor)
+            frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
             if frame is previous_frame:
                 raise RuntimeError('重复的画面对象，停止输入')
             previous_frame = frame
-            if (frame.shape[:2] != (1080, 1920) or native.size != (1920, 1080)
+            if (frame.shape[:2] != (1080, 1920) or not supported_size(native.size)
                     or task.executor.method.hwnd_window is not native.hwnd_window
                     or native.hwnd_window.hwnd != native.target):
                 raise RuntimeError('战斗窗口或客户区发生变化')

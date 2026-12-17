@@ -1,13 +1,13 @@
 """红藤秘弈 · 红蔷薇。每次仅根据当前客户区给出一个动作，不发送输入。"""
 import re
 
-from src.daily_flow.modules.vine_rules import RANKS, VALUES, choose, score
+from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score
 
 KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
         'size', 'order', 'play', 'play_off', 'discard', 'rule', 'notice',
         'stage_title', 'stage_rose', 'stage_rules', 'stage_progress', 'stage_finish',
-        'stage_resume', 'stage_begin', 'win_banner', 'win_round', 'win_ten', 'win_clue')
+        'stage_resume', 'stage_begin', 'win_banner', 'win_clue')
 NEEDS = tuple('vine_' + k for k in (
     *KEYS, *(p+r for p in 'rs' for r in RANKS),
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
@@ -33,20 +33,43 @@ def _one(hit, keys, prefix, region, threshold):
     return found[0] if len(found) == 1 else None
 
 
-def read_hand(frame, hit):
+def _gray_card(frame, x, y):
+    """灰纹会流动，检查整张牌的灰度和纹理，不猜测被遮住的牌面。"""
+    import numpy as np
+    area = frame[y-13:y+141, x-10:x+73, :3].astype('int16')
+    if area.shape != (154, 83, 3):
+        return False
+    # 各段都应为中灰色，排除补牌时露出的桌布、空白卡面、黑色遮挡。
+    neutral = np.ptp(area, axis=2) <= 12
+    gray = area.mean(axis=2)
+    if neutral.mean() < .95 or not 65 <= gray.mean() <= 150 or not 15 <= gray.std() <= 55:
+        return False
+    for part in np.array_split(gray, 3):
+        if ((part > 45) & (part < 192)).mean() < .78 or part.std() < 10:
+            return False
+    # 连续纹路在横纵方向都存在，纯色蒙层或高频噪点不能作为牌位证据。
+    return all(1.5 < np.abs(np.diff(gray, axis=axis)).mean() < 24 for axis in (0, 1))
+
+
+def read_hand(frame, hit, count=8):
+    if count not in (8, 9):
+        return None
     cards, raised = [], []
-    for i in range(8):
-        x = 546+110*i
+    for i in range(count):
+        x = (546+110*i) if count == 8 else (534+98*i)
         up = frame[753:777, x+29:x+62, :3].mean() > 210
         y = 764 if up else 827
         if up:
             raised.append(i)
         rank = _one(hit, RANKS, 's' if up else 'r', (x-33, y-28, x+32, y+29), .825)
         suit = _suit(frame, x, y)
+        if not up and not rank and not suit and _gray_card(frame, x, y):
+            cards.append(MASKED)
+            continue
         if not rank or not suit or rank+suit in cards:
             return None
         cards.append(rank+suit)
-    if len(raised) > 5:
+    if len(raised) > 5 or count - cards.count(MASKED) < 5:
         return None
     return tuple(cards), tuple(raised)
 
@@ -60,11 +83,37 @@ def _text(frame, task, box):
     return ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
 
 
+def tutorial_title(frame, task):
+    """只识别红藤教学页的外框、标题和单个确认键，忽略框内演示内容。"""
+    if task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__'):
+        return ''
+    def gold(x, y, r, b):
+        patch = frame[y:b, x:r, :3].astype('int16')
+        blue, green, red = (patch[:, :, i] for i in range(3))
+        return (red > 165) & (green > 125) & (red-blue > 22)
+
+    if (gold(825, 990, 1095, 1030).mean() < .55
+            or gold(534, 199, 1386, 211).any(axis=0).mean() < .78
+            or gold(535, 698, 1385, 710).any(axis=0).mean() < .78
+            or gold(515, 226, 530, 684).any(axis=1).mean() < .78
+            or gold(1390, 222, 1406, 682).any(axis=1).mean() < .78):
+        return ''
+    title = _text(frame, task, (537, 148, 1010, 203))
+    if title.startswith('红藤秘弈') and _text(frame, task, (896, 976, 1025, 1048)) == '确定':
+        return title
+    return ''
+
+
 def _result(frame, task, hit):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
     if not lost and _text(frame, task, (798, 146, 1122, 259)) not in ('竞秘胜利', '竞秘成功'):
         return {'page': 'unknown'}
+    if not lost:
+        amount = re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
+        if (amount and int(amount[1]) > 1
+                and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
+            return {'page': 'stuck', 'label': f'竞秘成功，当前选中 {amount[1]} 份奖励，请手动选择领取或跳过'}
     again = None
     if hit('exit', 536, 946, 714, 1031) and hit('cost', 1200, 891, 1410, 967):
         again = hit('again', 848, 948, 1090, 1025, threshold=.84)
@@ -119,28 +168,40 @@ class Player:
 
         if match('notice', 870, 355, 1050, 469, threshold=.86):
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
+        title = tutorial_title(frame, task)
+        if title:
+            return {'page': 'tutorial', 'click': (960, 1010), 'label': title+' · 确定'}
         if match('items', 837, 353, 1082, 465, threshold=.84):
             return _result(frame, task, match)
-        if match('failed', 806, 140, 1114, 251, threshold=.85):
+        failed = match('failed', 806, 140, 1114, 251, threshold=.85)
+        if failed or match('summary_score', 610, 467, 860, 586, threshold=.84):
             # 先显示统计页，待底部提示完全出现后再继续。下一屏有独立的领奖和重试。
             prompt = match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
             if (match('summary_score', 610, 467, 860, 586, threshold=.84)
                     and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
                     and prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021
-                    and not match('cost', 1200, 891, 1410, 967)):
+                    and not match('cost', 1200, 891, 1410, 967)
+                    and (failed or _text(frame, task, (880, 164, 1048, 234)) == '竞秘成功')):
                 self._key = None
-                return {'page':'loss_summary', 'click':prompt, 'label':'竞秘失败 · 点击空白继续'}
+                return {'page': 'loss_summary' if failed else 'win_summary', 'click': prompt,
+                        'label': ('竞秘失败' if failed else '竞秘成功')+' · 点击空白继续'}
             return unknown
         if match('stage_title', 62, 13, 284, 131):
             return _stage(frame, match)
         if match('win_banner', 301, 454, 597, 562, threshold=.83):
-            # 桌边回合胜利和整局结算不同。继续提示未出现时等待，不能点击中央弹窗。
-            if (match('win_round', 345, 546, 486, 619, threshold=.84)
-                    and match('win_ten', 433, 546, 560, 619, threshold=.84)
-                    and match('win_clue', 1233, 397, 1540, 502, threshold=.85)
-                    and match('blank', 800, 911, 1143, 1012, threshold=.81)):
+            # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
+            # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
+            prompt = match('blank', 800, 911, 1143, 1012, threshold=.81)
+            if not match('win_clue', 1233, 397, 1540, 502, threshold=.85):
+                return unknown
+            if prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986:
                 self._key = None
-                return {'page': 'round_win', 'click': (960, 969), 'label': '回合胜利继续'}
+                return {'page': 'round_win', 'click': prompt, 'label': '回合胜利继续'}
+            # 末回合显示两个去向。只选桌边左侧结算，避开关卡选择页的提前结算。
+            if (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
+                    and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头'):
+                self._key = None
+                return {'page': 'win_settle', 'click': (700, 970), 'label': '竞秘成功 · 结算'}
             return unknown
         if match('title', 56, 24, 318, 111) and match('rose', 211, 312, 517, 470):
             point = match('challenge', 1535, 871, 1810, 1012, threshold=.84)
@@ -159,12 +220,15 @@ class Player:
             if point:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
-        if (not match('size', 897, 979, 1031, 1048, threshold=.83)
+        count = 8 if match('size', 897, 979, 1031, 1048, threshold=.83) else None
+        if count is None and _text(frame, task, (897, 979, 1031, 1048)) == '9/9':
+            count = 9
+        if (count is None
                 or not match('order', 282, 853, 431, 946, threshold=.82)
                 or not match('discard', 623, 653, 719, 725, threshold=.81)
                 or match('rule', 831, 187, 1095, 326)):
             return unknown
-        data = read_hand(frame, match)
+        data = read_hand(frame, match) if count == 8 else read_hand(frame, match, count)
         if not data:
             return {'page': 'unknown', 'reason': '手牌未读全'}
         cards, raised = data
@@ -182,7 +246,9 @@ class Player:
             needed = int(nums[1])-int(nums[0]) if len(nums) == 2 and '我方' in scores and '对方' in scores else None
             self._choice = choose(cards, discards, plays, needed, levels=self.levels)
             if callable(getattr(task, 'info_set', None)):
-                task.info_set('牌局决策', f'还差 {needed if needed is not None else "未知"}，'
+                hidden = '、'.join(str(i+1) for i, card in enumerate(cards) if card == MASKED)
+                skipped = f'跳过灰纹牌第{hidden}张，' if hidden else ''
+                task.info_set('牌局决策', skipped + f'还差 {needed if needed is not None else "未知"}，'
                               f'出牌余 {plays}，弃牌余 {discards}，{self._choice[2]} 估分 {self._choice[3]}')
             self._key = key
         action, chosen, kind, points = self._choice
@@ -192,7 +258,8 @@ class Player:
         if extra or missing:
             slot = min(extra or missing)
             # 点选后原位置落在牌外，避免指针一直遮住翻起牌的中心图案。
-            point = (581+110*slot, 780 if extra else 965)
+            x = 581+110*slot if len(cards) == 8 else 569+98*slot
+            point = (x, 780 if extra else 965)
             label = ('取消' if extra else '选择')+f'第{slot+1}张'
         elif action == 'discard':
             if not discards or frame[675:705, 578:617, :3].mean() > 110:
@@ -203,4 +270,5 @@ class Player:
                 return unknown
             point, label = (1117, 692), '出牌·'+kind
         return {'page': 'hand', 'click': point, 'label': label, 'cards': cards, 'selected': raised,
+                'hand_size': len(cards),
                 'choice': chosen, 'action': action, 'kind': kind, 'estimate': points, 'plays': plays, 'discards': discards}

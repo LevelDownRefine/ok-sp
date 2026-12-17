@@ -68,7 +68,7 @@ class TrainingScrollTests(unittest.TestCase):
         for point in ((1240, 672), (800, 812), (1160., 672), None):
             with self.assertRaises(RuntimeError):
                 self.native.training_scroll(point, self.guard)
-        self.native.size = (1280, 720)
+        self.native.size = (1280, 800)
         with self.assertRaises(RuntimeError):
             self.native.training_scroll(self.point, self.guard)
         self.native.size = (1920, 1080)
@@ -77,6 +77,12 @@ class TrainingScrollTests(unittest.TestCase):
             self.native.training_scroll(self.point, self.guard)
         self.assertEqual(self.mouse.position, (10, 15))
         self.mouse.scroll.assert_not_called()
+
+    def test_supported_resolution_maps_scroll_point(self):
+        self.native.size = (1280, 720)
+        self.native.training_scroll(self.point, self.guard)
+        self.assertEqual(self.mouse.position, (1023, 573))
+        self.mouse.scroll.assert_called_once_with(0, -1)
 
     def test_unguarded_move_or_covered_target_never_scrolls(self):
         self.owner.return_value = 17

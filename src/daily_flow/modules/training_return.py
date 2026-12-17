@@ -1,5 +1,6 @@
 """历练开战前的有界返回。只取消图钉提示或退出已确认的页面。"""
 from time import monotonic
+from src.resolution import supported_size
 
 from src.daily_flow.activities import check_key_runtime
 from src.daily_flow.estate_runner import FrameGate
@@ -72,13 +73,13 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
             raise RuntimeError('历练返回超时')
         if training_run.training_options.selected(task.config,daily=True) != target or not training_run.authorized(task):
             raise RuntimeError('历练目标或授权已变化')
-        if (native.size != (1920, 1080) or task.executor.method.hwnd_window is not native.hwnd_window
+        if (not supported_size(native.size) or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('历练返回时窗口或客户区变化')
 
     def sample():
         guard()
-        frame = gate.accept(task.next_frame(), task.executor)
+        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
         if frame.shape[:2] != (1080, 1920):
             raise RuntimeError('历练返回时画面尺寸变化')
 
