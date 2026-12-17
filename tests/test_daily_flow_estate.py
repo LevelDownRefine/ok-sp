@@ -14,7 +14,7 @@ from src.daily_flow.contracts import ActionPlan, ModuleStatus
 from src.daily_flow.estate_runner import EstateCycleResult, FrameGate, run_estate_cycle
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules.estate import ESTATE_ALLOWED_ACTIONS, EstateModule
-from src.estate import CITY, HOME, MENU, View
+from src.estate import CITY, ESTATE, HOME, MENU, View
 from src.estate_run import BONUS, ESC, INCOME, EstateRun, button
 
 
@@ -292,6 +292,37 @@ class DailyUnifiedEstateTests(unittest.TestCase):
             with patch('src.daily_flow.modules.estate._read_estate', side_effect=[menu, second]):
                 task.run()
             self.assertEqual(driver.sent, [])
+
+    def test_estate_resume_checks_fresh_baseline_and_recognizes_direct_home(self):
+        class DirectExit(FakeLiveWindow):
+            def advance(self, action):
+                if self.view.page == ESTATE and action == ESC:
+                    self.view = View(HOME)
+                else:
+                    super().advance(action)
+
+        task, emit = load_task()
+        window = DirectExit()
+        window.advance('地产')
+        driver = WindowDriver(window)
+        task.executor = FakeExecutor(driver)
+        configure_estate_only(task)
+        with patch('src.daily_flow.modules.estate._read_estate',
+                   side_effect=lambda *_: window.next_image()):
+            task.run()
+        self.assertEqual(driver.sent, [INCOME, ESC])
+        self.assertEqual(driver.confirmations, [INCOME])
+        self.assertEqual(emit.call_args.args[1].items[0].value, 'completed')
+
+    def test_incomplete_estate_start_does_not_send_input(self):
+        task, _ = load_task()
+        driver = FakeDriver()
+        task.executor = FakeExecutor(driver)
+        configure_estate_only(task)
+        with patch('src.daily_flow.modules.estate._read_estate',
+                   return_value=(View(ESTATE), income_boxes(), [])):
+            task.run()
+        self.assertEqual(driver.sent, [])
 
     def test_city_start_does_not_send_input(self):
         task, emit = load_task()

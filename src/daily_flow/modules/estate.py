@@ -9,7 +9,7 @@ from src.daily_flow.estate_runner import (
     estate_error_types,
     run_estate_cycle,
 )
-from src.estate import CITY, HOME, MENU
+from src.estate import CITY, ESTATE, HOME, MENU
 from src.estate_run import BONUS, ESC, INCOME, EstateRun, button
 
 # 保留普通收益限定集合供回归测试。PC 任务复用独立地产的两项领取与差额规则。
@@ -50,14 +50,19 @@ class EstateModule:
             lease.assert_valid()
             view, boxes, _ = next_image()
             check_task_runtime(task)
-            if view.page not in (HOME, MENU) or (previous and previous != view.page):
+            if view.page not in (HOME, MENU, ESTATE) or (previous and previous.page != view.page):
                 return None
             if view.page == MENU and button(CITY, boxes) is None:
                 return None
+            # Full estate panel with two verified wallet fields, not a bare title
+            # or transition. EstateRun still obtains its own stable claim baseline.
+            if view.page == ESTATE and (view.stage is None or None in view.balance
+                    or previous and (view.stage, view.balance) != (previous.stage, previous.balance)):
+                return None
             if previous is None:
                 task.sleep(.2)
-            previous = view.page
-        return previous
+            previous = view
+        return previous.page
 
     def _result(self, cycle: EstateCycleResult, flow: EstateRun) -> ModuleResult:
         if cycle.pending:
@@ -113,7 +118,7 @@ class EstateModule:
                     status=ModuleStatus.FAILED,
                     evidence_level=self.evidence_level,
                     returned_home=False,
-                    note='未确认稳定主界面或主菜单的城中动向入口，未发送输入。',
+                    note='未确认稳定主界面、城中动向入口或地产面板，未发送输入。',
                 )
             flow.expected = start
             cycle = run_estate_cycle(

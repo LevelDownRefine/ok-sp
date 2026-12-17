@@ -58,13 +58,19 @@ class EstateRun:
             return
         if self.expected == HOME and not self.returning and stable == MENU:
             self.expected = MENU
-        if stable == UNKNOWN or stable != self.expected:
+        if stable == UNKNOWN:
             return
         if self.returning:
             if stable == HOME:
                 self.home = self.finished = True
                 return
-            return self._send(ESC, MENU if stable == CITY else HOME, now)
+            # Depending on the active overlay stack, Esc can skip a known
+            # intermediate page. Never press again on the old or unknown page.
+            if stable == self.expected or stable == MENU and self.expected == CITY:
+                return self._send(ESC, MENU if stable == CITY else HOME, now)
+            return
+        if stable != self.expected:
+            return
         if stable == HOME:
             return self._send(ESC, MENU, now)
         if stable == MENU:
