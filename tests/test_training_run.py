@@ -59,21 +59,36 @@ class TrainingRunTest(unittest.TestCase):
                         'reward_prompt': one if initial == 'single' else two
                         }[state[0].page]
 
-        def combat(*args):
+        def combat(*args, training):
+            self.assertTrue(training)
             self.moves.append('combat')
             if outcome == 'switch_rate':
                 self.task.config[tr.RATE] = tr.DOUBLE
-            state[0] = tr.Scene('reward_walk')
+            state[0] = tr.Scene('reward_right' if outcome == 'turn' else 'reward_walk')
             return '模拟战斗结束'
 
+        def turn(direction, guard):
+            guard()
+            self.moves.append(direction)
+            state[0] = tr.Scene('reward_right_small' if direction == 'right' else 'reward_walk')
+
+        seen = {}
         def sample(reward):
+            page = state[0].page
+            seen[page] = seen.get(page, 0)+1
+            if outcome == 'approach' and seen[page] == 3:
+                if page == 'gate_walk':
+                    state[0] = tr.Scene('open_prompt')
+                if page == 'reward_walk':
+                    state[0] = tr.Scene('reward_prompt')
+                    return tr.Scene()  # 模拟 F 尚未完全出现
             if state[0].page == 'battle':
                 self.assertFalse(reward)
             if state[0].page.startswith('reward_'):
                 self.assertTrue(reward)
             return state[0]
 
-        driver = SimpleNamespace(click_client=send, activity_keys=keys)
+        driver = SimpleNamespace(click_client=send, activity_keys=keys, training_turn=turn)
         with patch.object(tr.combat,'run_combat',side_effect=combat):
             return tr.execute(self.task,driver,Mock(),self.journal,sample,lambda: None)
 
@@ -90,6 +105,47 @@ class TrainingRunTest(unittest.TestCase):
         self.moves.clear()
         self.play(tr.Scene('difficulty',(210,550),240,6))
         self.assertEqual(self.moves,['training_difficulty'])
+
+    def test_walk_rechecks_prompt_before_moving(self):
+        self.play(tr.Scene('list',(872,458),240), 'approach')
+        self.assertNotIn('w', self.moves)
+        self.assertEqual(self.moves.count('f'), 2)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(self.moves.count('combat'), 1)
+
+    def test_visual_turn_then_move_then_f(self):
+        self.play(self.first, 'turn')
+        self.assertEqual(self.moves[:6], ['training_enter','combat','right','right_small','w','f'])
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+
+    def test_jitter_is_navigation_only(self):
+        def scene(page,x=500,energy=180):
+            return tr.Scene(page,(x,300),energy)
+        self.assertTrue(tr._same_view(scene('travel'),scene('travel',504)))
+        self.assertFalse(tr._same_view(scene('travel'),scene('travel',505)))
+        self.assertFalse(tr._same_view(scene('list'),scene('list',501,120)))
+        self.assertFalse(tr._same_view(scene('list'),scene('travel',501)))
+        for page in ('difficulty','enter','single','double','result'):
+            self.assertFalse(tr._same_view(scene(page),scene(page,501)))
+
+    def test_marker_and_clock_gate_movement(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3),np.uint8)
+        frame[420:426,1671:1677] = 252
+        hints = {'hud_h': (335,54), 'hud_alt': (1838,104), 'training_reward_side': (1644,430)}
+        def hit(name, *a, **kw):
+            return hints.get(name)
+        def read():
+            return tr.recognize(frame,self.task,hit,True).page
+        self.assertEqual(read(), 'unknown')
+        hints['training_reward_arrow'] = (1675,423)
+        self.assertEqual(read(), 'reward_right')
+        hints['combat_clock'] = (915,177)
+        hints['training_reward_f'] = (944,566)
+        hints['training_take'] = (1103,566)
+        self.assertNotEqual(read(), 'reward_prompt')
+        del hints['combat_clock']
+        self.assertEqual(read(), 'reward_prompt')
 
     def test_preview_of_locked_level_selects_previous_unlocked_row(self):
         import numpy as np
