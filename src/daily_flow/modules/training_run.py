@@ -12,16 +12,20 @@ from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGE
 from src.daily_flow.modules.reward_ui import Feature, unique_hit
 
 
-ALLOW = '允许所选三阶双倍领奖（消耗60精力）'
+ALLOW = '允许双倍领奖（消耗60精力）'
 BUDGET = '本轮精力上限'
 COST = 60
 NEEDS = tuple('training_'+key for key in (
     'heading', 'prep', 'book', 'go', 'target', 'exercise', 'route', 'map', 'travel',
     'clear1', 'reward_f', 'portal1', 'portal2',
     'travel_cost', 'gate', 'gate_med', 'gate_mid', 'gate_walk', 'gate_near', 'interact',
-    'start', 'detail', 'level', 'fee', 'enter', 'mark', 'mark_close', 'take', 'payout',
+    'start', 'fee', 'enter', 'mark', 'mark_close', 'take', 'payout',
     'confirm_text', 'confirm', 'x1', 'x2', 'selected', 'clear', 'done', 'got', 'double', 'exit',
 ))
+
+
+class TrainingSkip(RuntimeError):
+    """尚未进入战斗。仅在已确认的页面允许有界返回。"""
 
 
 @dataclass(frozen=True)
@@ -29,10 +33,12 @@ class Scene:
     page: str = 'unknown'
     point: tuple | None = None
     energy: int | None = None
+    level: int | None = None
 
 
 @dataclass
 class TrainingReceipt:
+    entered: bool = False
     submitted: bool = False
     verified: bool = False
     exited: bool = False
@@ -44,7 +50,7 @@ def configure(task, *, daily=False):
     task.config_type[TARGET] = {'type': 'drop_down', 'options': options}
     task.config_type[BUDGET] = {'min': 0, 'max': COST, 'step': COST}
     if hasattr(task, 'config_description'):
-        task.config_description[TARGET] = '仅支持直达副本。目标名、三阶或标价未核实时停手，不改难度。'
+        task.config_description[TARGET] = '只去直达副本，自动选择最高已解锁难度。日常无法确认难度时跳过此项。'
         task.config_description[BUDGET] = '上限 60 精力，只确认一次双倍领奖。0 表示不授权消耗。'
 
 
@@ -69,9 +75,30 @@ def _balance(task, frame, x):
     return value[0] if value else None
 
 
+def _difficulty(frame, task, hit, target, enter):
+    from src.daily_flow.modules.training_level import read_levels, level_point
+    levels = read_levels(frame, hit)
+    if not levels:
+        return Scene()
+    selected, highest = levels
+    if not 1 <= selected <= highest <= 6:
+        return Scene()
+    def text(box):
+        return ''.join(w.text for w in _read(task, frame, box)).replace(' ', '')
+    if text((97,37,292,98)) != target:
+        return Scene()
+    expected = target+'·'+'一二三四五六'[selected-1]+'阶'
+    if text((1432,88,1720,157)) != expected:
+        return Scene()
+    energy = _balance(task,frame,1623)
+    if selected != highest:
+        return Scene('difficulty',level_point(highest),energy,highest)
+    return Scene('enter',enter,energy,highest)
+
+
 def recognize(frame, task, hit, in_run=False, target=EXERCISE):
     if training_targets.indirect(hit):
-        raise RuntimeError('没有副本直达按钮，未前往或追踪')
+        raise TrainingSkip('没有副本直达按钮，未前往或追踪')
 
     def mark(name, x, y, r, b, threshold=.90):
         return hit('training_'+name, x, y, r, b, threshold)
@@ -118,6 +145,9 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
         return unknown
     if key and mark('start', 1021,505,1223,630,.86):
         return Scene('open_prompt')
+    if mark('fee',1553,877,1808,964):
+        enter = mark('enter',1525,950,1817,1035,.83)
+        return _difficulty(frame,task,hit,target,enter) if enter else unknown
     if target != EXERCISE:
         return training_targets.recognize(frame, task, hit, target)
     if mark('heading', 560,182,784,290):
@@ -132,11 +162,6 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
     if mark('map',1362,14,1646,114) and mark('travel_cost',1482,851,1779,962,.86):
         point = training_targets.direct(frame, hit)
         return Scene('travel', point) if point else unknown
-    if mark('detail',55,19,272,118) and mark('level',1406,74,1720,175):
-        point = mark('enter',1525,950,1817,1035,.83)
-        if point and mark('fee',1553,877,1808,964):
-            return Scene('enter', point, _balance(task,frame,1623))
-        return unknown
     if not key and any(mark(k,641,221,1055,473,.76)
                        for k in ('gate','gate_med','gate_mid','gate_walk','gate_near','portal1','portal2')):
         return Scene('gate_walk')
@@ -161,12 +186,19 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 return view
             last = view
             task.sleep(.08)
+        if direct_only and not receipt.entered:
+            raise TrainingSkip(reason)
         raise RuntimeError(reason)
 
     def check_budget():
         guard()
         if not authorized(task):
             raise RuntimeError('未授权 60 精力，已停止')
+
+    def skip(reason):
+        if direct_only:
+            raise TrainingSkip(reason)
+        return reason
 
     def send(view, paid=False):
         check = check_budget if paid else guard
@@ -193,43 +225,55 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         raise RuntimeError('接近目标未完成，未继续移动')
 
     journal.assert_clear()
-    view = wait({'prep','list','travel','gate_walk','open_prompt','enter','battle'}, 6)
+    view = wait({'prep','list','travel','gate_walk','open_prompt','difficulty','enter','battle'}, 6)
     if direct_only and view.page not in ('prep', 'list'):
-        raise RuntimeError('一键日常需从历练列表核对直达传送，未接管现场')
+        raise TrainingSkip('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = view.energy
     if view.page == 'prep':
         if baseline is None or baseline < COST or not authorized(task):
-            return '精力或授权不足，未切换历练分类'
+            return skip('精力或授权不足，未切换历练分类')
         send(view, True)
         view = wait({'list'})
         if view.energy != baseline:
-            return '切换历练分类时精力读数变化，未前往'
+            return skip('切换历练分类时精力读数变化，未前往')
     if view.page == 'list':
         if baseline is None or baseline < COST or not authorized(task):
-            return '精力或授权不足，未从历练列表出发'
+            return skip('精力或授权不足，未从历练列表出发')
         send(view, True)
         if direct_only:
             view = wait({'travel'}, reason='未确认所选历练支持直接快速移动，未执行跑图或追踪')
         else:
-            view = wait({'travel','open_prompt','enter'})
+            view = wait({'travel','open_prompt','difficulty','enter'})
     if view.page == 'travel':
         if not authorized(task):
             return '未授权精力，未确认快速移动'
         send(view, True)
-        view = wait({'gate_walk','open_prompt','enter'}, 32)
+        view = wait({'gate_walk','open_prompt','difficulty','enter'}, 32)
     view = approach(view, 'gate_walk', 'open_prompt')
     if view.page == 'open_prompt':
         send(view)
-        view = wait({'enter'})
+        view = wait({'difficulty','enter'}, 5, reason='未确认最高已解锁难度或标价')
+    if view.page == 'difficulty':
+        if (view.energy is None or view.energy < COST or not authorized(task)
+                or (baseline is not None and view.energy != baseline)):
+            return skip('切换难度前精力或授权不足')
+        wanted, baseline = view.level, view.energy
+        send(view, True)
+        view = wait({'enter'}, 5, reason='最高档选择后未确认难度')
+        if view.level != wanted:
+            return skip('选中难度与最高已解锁档不符')
     if view.page == 'enter':
         if (not authorized(task) or view.energy is None or view.energy < COST
                 or (baseline is not None and baseline != view.energy)):
-            return '入场前未确认精力与授权，未进入'
+            return skip('入场前未确认精力与授权，未进入')
         baseline = view.energy
+        task.info_set('最高已解锁难度', f'第 {view.level} 阶')
+        receipt.entered = True
         send(view, True)
         view = wait({'battle'}, 32)
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
+    receipt.entered = True
     task.info_set('历练', combat.run_combat(task, native, lease, journal))
     if not authorized(task) or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
@@ -296,9 +340,10 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('历练窗口或客户区变化')
         if not checked:
+            from src.daily_flow.modules.training_level import NEEDS as LEVEL_NEEDS
             if not features.check_size(frame) or not all(
-                    features.feature_exists('sp_auto_'+k) for k in (*NEEDS,*combat.NEEDS)):
-                raise RuntimeError('本地历练或战斗模板不完整')
+                    features.feature_exists('sp_auto_'+k) for k in (*NEEDS,*combat.NEEDS,*LEVEL_NEEDS)):
+                raise TrainingSkip('本地历练或战斗模板不完整')
             checked = True
 
         def hit(name,x,y,r,b,threshold=.90):

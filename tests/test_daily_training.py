@@ -43,8 +43,9 @@ class DailyTrainingTests(TestCase):
         self.task.config.update({tr.TARGET: tr.EXERCISE})
         for allow, budget in ((False,60), (True,0), (True,59), (True,61), ('true',60)):
             self.task.config.update({tr.ALLOW:allow, tr.BUDGET:budget})
-            with self.assertRaisesRegex(RuntimeError, '60'):
-                self.task.prepare_daily(Mock(), NoPendingJournal())
+            modules = [m.module_id for m in self.task.build_modules()]
+            self.assertNotIn('training', modules)
+            self.assertIn('roam', modules)
         self.task.executor.interaction.estate_input.assert_not_called()
 
     def test_one_receipt_then_home_before_roam(self):
@@ -98,6 +99,24 @@ class DailyTrainingTests(TestCase):
                 self.assertFalse(result.returned_home)
                 self.assertEqual(result.status, ModuleStatus.NOT_RETURNED if confirmed else ModuleStatus.UNCERTAIN)
 
+    def test_unreadable_training_level_skips_to_roam_after_safe_return(self):
+        from src.daily_flow.modules import training_return
+        self.task.config.update({tr.TARGET:tr.EXERCISE, tr.ALLOW:True, tr.BUDGET:60})
+        trainer = daily_training.DailyTraining(tr.EXERCISE)
+        follower = SimpleNamespace(module_id='roam',title='漫游',order=40, supports_menu=True,
+                                   evidence_level=EvidenceLevel.PC_TEST, run=Mock(return_value=ModuleResult(
+                                       'roam', ModuleStatus.COMPLETED, returned_home=True)))
+        mode = self.task.prepare_daily.__globals__['battle_mode']
+        with patch.object(mode,'available',return_value=True), patch.object(mode,'ensure_simple'), \
+                patch.object(tr,'run_training',side_effect=tr.TrainingSkip('未确认最高难度')), \
+                patch.object(training_return,'back',return_value='menu') as back:
+            report = DailyOrchestrator(self.task,[trainer,follower],self.gateway).run()
+        self.assertTrue(back.call_args.kwargs['keep_menu'])
+        self.assertEqual(report.modules[0].status,ModuleStatus.SKIPPED_NO_WORK)
+        self.assertTrue(report.modules[0].returned_menu)
+        self.assertEqual(report.verified_count,0)
+        follower.run.assert_called_once()
+
     def test_only_single_direct_button_accepts_selected_map(self):
         import numpy as np
         frame = np.full((1080,1920,3), 228, np.uint8)
@@ -106,12 +125,12 @@ class DailyTrainingTests(TestCase):
         hit = lambda name,*a,**kw: (1624,986) if name in names else None
         for target in tr.TARGETS:
             scene = tr.recognize(frame, self.task, hit, target=target)
-            self.assertEqual(scene.page, 'travel' if target == '燃烧实验·三阶' else 'unknown')
+            self.assertEqual(scene.page, 'travel' if target == '燃烧实验' else 'unknown')
         names.remove('training_direct_left')
         self.assertIsNone(tr.training_targets.direct(frame, hit))
         names.update({'training_direct_left','training_track','training_nearby'})
         with self.assertRaisesRegex(RuntimeError, '没有副本直达按钮'):
-            tr.recognize(frame, self.task, hit, target='燃烧实验·三阶')
+            tr.recognize(frame, self.task, hit, target='燃烧实验')
 
     def test_wrong_target_never_falls_back_to_exercise_or_nearby_pin(self):
         def hit(name,*args,**kwargs):

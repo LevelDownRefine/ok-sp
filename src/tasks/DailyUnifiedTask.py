@@ -51,6 +51,9 @@ class DailyUnifiedTask(BaseTask):
             profiles = {}
         config = getattr(self, 'config', None) or self.default_config
         target = config.get(training_run.TARGET, training_run.OFF)
+        if target != training_run.OFF and (target not in training_run.TARGETS or not training_run.authorized(self)):
+            self.info_set('历练', '已跳过，请选择副本并授权 60 精力')
+            target = training_run.OFF
         return [
             EstateModule(),
             SignInModule(profiles.get('signin')),
@@ -77,15 +80,7 @@ class DailyUnifiedTask(BaseTask):
 
     def prepare_daily(self, lease, journal):
         self._daily_simple_confirmed = False
-        target = self.config.get(training_run.TARGET, training_run.OFF)
-        if target != training_run.OFF:
-            if target not in training_run.TARGETS:
-                raise RuntimeError('历练目标未核验，请重新选择目标或设为“不刷”')
-            if not training_run.authorized(self):
-                raise RuntimeError('所选历练需授权一次双倍领奖并设置精力上限 60，或选择“不刷”')
         if not battle_mode.available():
-            if target != training_run.OFF:
-                raise RuntimeError('缺少简化模式模板，未启动历练')
             self.info_set('操作模式', '缺少设置模板，未切换')
             return
         self.check_runtime()

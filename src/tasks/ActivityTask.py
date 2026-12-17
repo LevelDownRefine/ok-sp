@@ -57,7 +57,9 @@ class VineTask(_ActivityTask):
         self.description = '从大世界、主菜单或红蔷薇牌局启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
 
     def run(self):
+        from ok import og
         from src.daily_flow.modules import vine_reward
+        self.vine_retry = og.global_config.get_config('高级')
         self.templates = ['sp_auto_'+key for key in vine.NEEDS + (
             vine_reward.NEEDS if self.config['领取次数'] else ())]
         super().run()

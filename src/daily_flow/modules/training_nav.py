@@ -3,7 +3,7 @@ from time import monotonic
 
 from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
-from src.daily_flow.modules.training_run import Scene, authorized
+from src.daily_flow.modules.training_run import Scene, TrainingSkip, authorized
 
 
 def navigation_scene(frame, task, features, hit):
@@ -42,9 +42,9 @@ def prepare(task, native, lease, journal, sample, guard):
                 return view
             prior = view
             task.sleep(.1)
-        raise RuntimeError('未确认历练入口或下一页，已停止')
+        raise TrainingSkip('未确认历练入口或下一页')
 
-    view = wait({'world','menu','roam','prep','list','travel','gate_walk','open_prompt','enter','battle'})
+    view = wait({'world','menu','roam','prep','list','travel','gate_walk','open_prompt','difficulty','enter','battle'})
     from src.daily_flow import battle_mode
     if (view.page in ('world', 'menu') and not getattr(task, '_daily_simple_confirmed', False)
             and battle_mode.available()):

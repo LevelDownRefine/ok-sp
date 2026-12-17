@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.daily_flow.activities import (
     check_key_runtime, continuation, hold_keys, point_allowed, result_route, run_activity,
@@ -64,7 +64,7 @@ class ActivityCases(unittest.TestCase):
         self.assertIsNone(result_route(dict(end, last=False), 'vine', hit, True, 2, True))
         self.assertIsNone(result_route(dict(end, next=(410,90)), 'vine', hit, True, 2, False))
 
-    def simulate(self, views, mode='coffee'):
+    def simulate(self, views, mode='coffee', *, options=None):
         window = SimpleNamespace(hwnd=5)
         native = SimpleNamespace(hwnd_window=window, target=5, size=(1920,1080), check=Mock(),
                                  click_client=Mock(), activity_keys=Mock())
@@ -75,7 +75,7 @@ class ActivityCases(unittest.TestCase):
             return SimpleNamespace(shape=(1080,1920,3))
         config = {'总超时（秒）': 120, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False}
         task = SimpleNamespace(executor=executor, next_frame=next_frame, config=config,
-                               info_set=Mock(), sleep=Mock())
+                               info_set=Mock(), sleep=Mock(), vine_retry=options or {})
         player = SimpleNamespace(step=Mock(side_effect=views))
         with acquire_window_lease() as lease:
             result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
@@ -100,6 +100,23 @@ class ActivityCases(unittest.TestCase):
         native, _ = self.simulate([challenge]*5+[done], 'vine')
         native.click_client.assert_called_once()
         self.assertEqual(native.click_client.call_args.args[:2], ('activity_challenge', (1681,940)))
+
+    def test_vine_retry_only_same_unselected_card_and_never_submit(self):
+        cards = ('9B','9G','7B','6R','5B','5G','4R','3B')
+        pick = dict(page='hand', label='选择第3张', click=(801,965), cards=cards,
+                    selected=(), plays=4, discards=3, action='play')
+        done = dict(page='stuck',label='结束')
+        for options,limit in [({},3), ({'红藤重试次数':0},3), ({'红藤重试次数':1},1)]:
+            # 模拟稳定画面停留，每次读钟推进 0.1 秒。
+            with patch('src.daily_flow.activities.monotonic',side_effect=(n/10 for n in range(500))):
+                native,_ = self.simulate([pick]*24+[done],'vine',options=options)
+            self.assertEqual([c.args[1] for c in native.click_client.call_args_list],
+                             [(801,965)]+[(801,938)]*limit)
+        for action,point in [('play',(1117,692)),('discard',(601,692))]:
+            submit = dict(pick,label=action,action=action,selected=(2,),click=point)
+            with patch('src.daily_flow.activities.monotonic',side_effect=(n/10 for n in range(500))):
+                native,_ = self.simulate([submit]*18+[done], 'vine')
+            native.click_client.assert_called_once()
 
     def test_machine_and_business_tab_cannot_activate_unrelated_keys(self):
         self.assertTrue(point_allowed('coffee','stage',(178,123)))

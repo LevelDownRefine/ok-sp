@@ -1,0 +1,110 @@
+"""历练开战前的有界返回。只取消图钉提示或退出已确认的页面。"""
+from time import monotonic
+
+from src.daily_flow.activities import check_key_runtime
+from src.daily_flow.estate_runner import FrameGate
+from src.daily_flow.modules import training_nav, training_run, training_targets
+from src.daily_flow.modules.reward_ui import Feature, unique_hit
+
+NEEDS = ('training_return_cancel', 'training_return_enemy', 'training_return_preview')
+_END = {'menu', 'world'}
+_AFTER = {'pin': _END | {'map', 'list'}, 'map': _END | {'list'},
+          'detail': _END | {'map', 'list'}, 'list': _END, 'menu': {'world'}}
+
+
+def recognize(frame, task, features, hit):
+    # 即使背景仍有可识别的地图或菜单，也不在战斗或奖励页发送返回。
+    if (hit('combat_clock', 870, 140, 999, 214, .74)
+            or hit('training_payout', 438, 246, 701, 351)
+            or hit('training_done', 838, 185, 1090, 296, .84)
+            or hit('training_take', 1021, 505, 1223, 630, .84)):
+        return None
+    notice = hit('training_notice', 878, 360, 1046, 476, .86)
+    pin = hit('training_indirect', 655, 463, 1265, 591, .86)
+    if notice or pin:
+        cancel = hit('training_return_cancel', 709, 596, 864, 684)
+        if (notice and pin and cancel and 750 <= cancel[0] <= 826 and 619 <= cancel[1] <= 664
+                and (frame[615:665, 746:830, :3].min(axis=2) > 150).sum() >= 90):
+            return 'pin', cancel
+        return None
+
+    # 地图要有三十精力的完整价格栏，且两种互斥的底栏只允许出现一种。
+    if hit('training_travel_cost', 1482, 851, 1779, 962, .86):
+        nearby = hit('training_nearby', 1396, 940, 1595, 1032, .85)
+        track = hit('training_track', 1664, 940, 1842, 1032, .85)
+        if nearby or track:
+            if nearby and track and not hit('training_travel', 1490, 932, 1793, 1035, .84):
+                return 'map', None
+            return None
+        return ('map', None) if training_targets.direct(frame, hit) else None
+
+    if hit('training_fee', 1553, 877, 1808, 964):
+        if (hit('training_enter', 1525, 950, 1817, 1035, .83)
+                or (hit('training_return_enemy', 1415, 306, 1614, 405)
+                    and hit('training_return_preview', 1415, 742, 1607, 828))):
+            return 'detail', None
+        return None
+    if hit('training_heading', 560, 182, 784, 290):
+        if (hit('todo_training', 26, 24, 222, 110)
+                and frame[225:255, 540:600, :3].mean() > 135):
+            return 'list', None
+        return None
+    page = training_nav.navigation_scene(frame, task, features, hit).page
+    if page == 'roam':
+        return 'list', None
+    return (page, None) if page in _END else None
+
+
+def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=False):
+    gate = FrameGate()
+    deadline = monotonic() + 8
+    features = task.executor.feature_set
+
+    def guard():
+        lease.assert_valid()
+        check_key_runtime(task)
+        task.check_exit_policy()
+        gateway.journal.assert_clear()
+        native.check()  # 包括 F10、窗口身份、前台及 WGC 目标检查
+        if monotonic() >= deadline or gateway.expired():
+            raise RuntimeError('历练返回超时')
+        if task.config.get(training_run.TARGET) != target or not training_run.authorized(task):
+            raise RuntimeError('历练目标或授权已变化')
+        if (native.size != (1920, 1080) or task.executor.method.hwnd_window is not native.hwnd_window
+                or native.hwnd_window.hwnd != native.target):
+            raise RuntimeError('历练返回时窗口或客户区变化')
+
+    def sample():
+        guard()
+        frame = gate.accept(task.next_frame(), task.executor)
+        if frame.shape[:2] != (1080, 1920):
+            raise RuntimeError('历练返回时画面尺寸变化')
+
+        def hit(name, x, y, r, b, threshold=.90):
+            spec = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
+            return unique_hit(frame, features, spec, threshold)
+
+        view = recognize(frame, task, features, hit)
+        guard()
+        return view
+
+    allowed = _END if home_only else set(_AFTER) | _END
+    previous = None
+    for _ in range(48):
+        current = sample()
+        if current and current == previous and current[0] in allowed:
+            page, point = current
+            if page == 'world' or (page == 'menu' and keep_menu):
+                return page
+            if sample() != current:
+                return None
+            if page == 'pin':
+                native.click_client('training_cancel', point, guard)
+            else:
+                native.send_reward_esc(guard)
+            allowed = _AFTER[page]  # 同一页面只发一次，未切页不补按。
+            previous = None
+        else:
+            previous = current
+        task.sleep(.12)
+    return None
