@@ -26,6 +26,10 @@ def _suit(frame, x, y):
 
 def _one(hit, keys, prefix, region, threshold):
     found = [v for v in keys if hit(prefix+str(v), *region, threshold=threshold)]
+    # 未选牌的最后一次出牌。旧模板有光标重叠，另用同格无遮挡的“1”复核。
+    # 新旧模板命中同一数字只计一次；与 2～4 同时命中仍拒绝该帧。
+    if prefix == 'p' and 1 not in found and hit('p1_clear', 1235, 673, 1265, 710, threshold=.94):
+        found.append(1)
     return found[0] if len(found) == 1 else None
 
 
@@ -144,7 +148,7 @@ class Player:
             return unknown
         data = read_hand(frame, match)
         if not data:
-            return unknown
+            return {'page': 'unknown', 'reason': '手牌未读全'}
         cards, raised = data
         active = bool(raised)
         if not match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.84):
@@ -152,7 +156,7 @@ class Player:
         discards = _one(match, range(5), 'd', (693, 657, 734, 726), .84)
         plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .84)
         if discards is None or plays is None:
-            return unknown
+            return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
         key = cards, discards, plays
         if key != self._key:
             scores = _text(frame, task, (1496, 137, 1882, 181))
