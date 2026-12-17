@@ -123,6 +123,21 @@ class CombatReadTests(unittest.TestCase):
         shifted = {'combat_parry_icon': (960, 705), 'combat_parry_text': (970, 735)}
         self.assertFalse(center_parry(lambda name, *a, **kw: shifted.get(name)))
 
+    def test_bright_sky_objective_and_parry_over_flash(self):
+        from src.daily_flow.modules.combat import OPTIONAL,training_visible
+        self.markers.difference_update(('objective','shift'))
+        self.markers.update(('objective_light','shift_key'))
+        def hit(name,*a,**kw):
+            return (1,1) if name.removeprefix('combat_') in self.markers else None
+        self.assertTrue(training_visible(self.image,hit))
+        self.assertEqual(self.detect()['page'],'combat')
+        self.markers.remove('shift_key')
+        self.markers.update(('parry_icon','parry_text'))
+        self.assertTrue(self.detect({OPTIONAL['parry']:True})['parry'])
+        self.markers.remove('clock')
+        self.assertFalse(training_visible(self.image,hit))
+        self.assertFalse(self.detect({OPTIONAL['parry']:True})['parry'])
+
     def test_center_parry_requires_enabled_option_combat_and_combined_marker(self):
         from src.daily_flow.modules.combat import OPTIONAL, PARRY_MARKS
         self.markers.update(('guard_hint','lock_hint'))

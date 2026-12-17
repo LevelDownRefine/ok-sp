@@ -51,6 +51,19 @@ class TrainingScrollTests(unittest.TestCase):
             self.native.training_scroll(self.point, self.guard)
         self.mouse.scroll.assert_called_once()
 
+    def test_training_turn_is_relative_bounded_and_foreground_only(self):
+        self.mouse.position = (1210,665)
+        with patch.object(live.win32gui,'ScreenToClient',return_value=(960,540)), \
+             patch.object(live.win32api,'mouse_event') as send:
+            self.native.training_turn('right', self.guard)
+            self.native.training_turn('left_small', self.guard)
+            self.assertEqual([call.args for call in send.call_args_list],
+                             [(1,100,0,0,0),(1,-25,0,0,0)])
+            self.focus.return_value = 93
+            with self.assertRaises(RuntimeError):
+                self.native.training_turn('right', self.guard)
+            self.assertEqual(send.call_count,2)
+
     def test_rejects_card_action_area_other_sizes_and_wgc_mismatch(self):
         for point in ((1240, 672), (800, 812), (1160., 672), None):
             with self.assertRaises(RuntimeError):

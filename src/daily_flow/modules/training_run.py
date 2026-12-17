@@ -300,10 +300,14 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 continue
             if view.page == walk and moves < 18:
                 native.activity_keys(('w',), .12, check)
+                if moves == 0:
+                    task.info_set('历练导航', '走向奖励' if reward else '走向历练入口')
                 moves += 1
             elif reward and view.page in TURNS and turns < 12:
                 native.training_turn(TURNS[view.page], check)
                 turns += 1
+                direction = '右' if 'right' in TURNS[view.page] else '左'
+                task.info_set('历练导航', f'奖励在{direction}侧，调整视角 {turns}/12')
             else:
                 break
             task.sleep(.06)

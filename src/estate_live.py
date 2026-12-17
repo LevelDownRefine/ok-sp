@@ -264,6 +264,27 @@ class LiveInput(PynputInteraction):
         self.clickable()
         self.click(name=action, down_time=.06)
 
+    def training_turn(self, direction, guard):
+        # 仅在战后看到目标方向时由历练调用。一次短水平移动，不点击、不抓取鼠标。
+        step = {'left': -100, 'right': 100, 'left_small': -25, 'right_small': 25}.get(direction)
+        if step is None or self.size != (1920, 1080):
+            raise RuntimeError('历练视角方向或尺寸不明')
+        guard()
+        self.point = None
+        self.clickable()
+        pos = win32gui.GetCursorPos()
+        x,y = win32gui.ScreenToClient(self.target, pos)
+        if (not (0 <= x < 1920 and 0 <= x+step < 1920 and 0 <= y < 1080)
+                or win32gui.WindowFromPoint(pos) != self.target
+                or win32gui.WindowFromPoint((pos[0]+step,pos[1])) != self.target):
+            raise RuntimeError('鼠标位置或目标被遮挡，未调整视角')
+        # OK 的 move 会设置绝对光标位置，锁定视角的游戏需要相对位移。
+        import win32con
+        guard()
+        self.clickable()
+        win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, step, 0, 0, 0)
+        guard()
+
     def training_scroll(self, point, guard):
         """仅下翻一次潜质探索列表。调用方重新识别卡片，本操作不点选。"""
         if self._training_scrolled:
