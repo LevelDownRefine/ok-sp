@@ -210,6 +210,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     waiting_animation = True
                 task.sleep(.20)
                 continue
+            if awaiting_vine and pending_hand and not state.get('reason'):
+                return '出牌或弃牌后画面未恢复，停止操作'
             partial_hand = mode == 'vine' and bool(state.get('reason'))
             if partial_hand:
                 # 桌面标志仍在，但一张牌或次数不清。重新读整帧，不沿用残缺状态。
@@ -248,12 +250,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         if mode == 'vine' and page == 'hand' and pending_hand:
             # 结算动画中已选牌会先落下。只有对应次数扣减才是本手提交回执。
             counter, before = pending_hand
-            if state.get(counter) != before - 1:
+            counted = state.get(counter) == before - 1
+            # 数字可能先更新，原来的选牌和按钮仍在。此时不能把变化的计数
+            # 当成可再次提交的目标，等新手牌的选牌动作或回合结束页面。
+            if not counted or (point is not None and point[1] == 692):
                 previous = None
                 if now-changed > 18:
+                    if counted:
+                        return '次数已减少，但新手牌未恢复，停止操作'
                     return '未确认出牌或弃牌次数减少，停止操作'
                 if not waiting_animation:
-                    task.info_set('牌局状态', '等待出牌或弃牌结算，期间不点击')
+                    task.info_set('牌局状态', '等待结算与新手牌恢复，期间不点击')
                     waiting_animation = True
                 task.sleep(.08)
                 continue

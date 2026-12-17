@@ -231,3 +231,33 @@ class ActivityCases(unittest.TestCase):
                 self.assertLess(clock.now, 22)
                 self.assertIn('停止', result)
                 native.click_client.assert_called_once()
+
+    def test_vine_early_counter_change_does_not_resubmit_old_selection(self):
+        cards = ('aR','kG','qY','9B','8G','6Y','4R','2B')
+        for action, point, counter in (
+                ('play', (1117,692), 'plays'), ('discard', (601,692), 'discards')):
+            with self.subTest(action=action):
+                before = dict(page='hand', action=action, cards=cards, selected=(0,),
+                              label=action, click=point, plays=4, discards=3)
+                old_selection = dict(before, **{counter: before[counter]-1})
+                next_hand = dict(old_selection, selected=(), label='选择第1张', click=(581,965))
+                clock = SimpleNamespace(now=0.)
+                with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now):
+                    native, result = self.simulate(
+                        [before]*2+[old_selection]*40+[next_hand]*2+
+                        [dict(page='stuck', label='已继续')], 'vine', clock=clock)
+                self.assertEqual(result, '已继续')
+                self.assertEqual([call.args[1] for call in native.click_client.call_args_list],
+                                 [point, (581,965)])
+
+    def test_vine_stale_hand_cannot_extend_unknown_animation_deadline(self):
+        before = dict(page='hand', action='play', label='出牌', click=(1117,692), plays=4)
+        clock = SimpleNamespace(now=0.)
+        # 接近 18 秒时，仍完整的旧手切换成控件全消失的动画页。
+        views = [before]*2+[before]*205+[dict(page='unknown')]*150
+        with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now):
+            native, result = self.simulate(views, 'vine', clock=clock)
+        self.assertIn('画面未恢复', result)
+        self.assertGreaterEqual(clock.now, 18)
+        self.assertLess(clock.now, 18.3)
+        native.click_client.assert_called_once()
