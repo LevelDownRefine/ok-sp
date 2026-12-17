@@ -63,8 +63,9 @@ def training_visible(frame, hit):
 
 
 class Player:
-    def __init__(self, prompts=None, *, extra_objective=None):
+    def __init__(self, prompts=None, *, extra_objective=None, timed_only=False):
         self.extra_objective = extra_objective
+        self.timed_only = timed_only
         # 只接受另行确认过的短时预警模板及其局部搜索区，不把常驻操作说明当成时机。
         self.prompts = {}
         for name, box in (prompts or {}).items():
@@ -103,7 +104,7 @@ class Player:
                     or (self.extra_objective and self.extra_objective(frame))):
                 return unknown
         else:
-            if getattr(task, 'config', {}).get(SINGLE) is not True:
+            if self.timed_only or getattr(task, 'config', {}).get(SINGLE) is not True:
                 return unknown
             def count_mark(keys):
                 return any(find(k, 200, 243, 291, 298, .89) for k in keys)
@@ -192,11 +193,14 @@ class Decision:
         if flag in SkillEvidence.FLAGS:
             self.locked_until[flag] = now + RECEIPT_WINDOW
 
+    def interrupt(self):
+        self.previous = None
+        # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
+        self.consumed = dict.fromkeys(self.consumed, 0)
+
     def next_action(self, state, config, now):
         if state['page'] != 'combat':
-            self.previous = None
-            # Missing HUD is not part of a continuous dark streak.
-            self.consumed = dict.fromkeys(self.consumed, 0)
+            self.interrupt()
             return None
         previous, self.previous = self.previous, state
         if previous and any(state.get(k) != previous.get(k) for k in ('layout', 'timed')):
@@ -412,7 +416,24 @@ class AttackHold:
                 raise RuntimeError('普攻释放失败，停止战斗任务') from self.error
 
 
-def run_combat(task, native, lease, journal, *, training=False, extra_objective=None, allow_manual_skills=True):
+def _hotel_handoff(frame, task):
+    """仅提示外层重新采样。战斗横幅、选卡标题都不能证明整趟旅馆已通关。"""
+    from src.daily_flow.modules.coffee_reward import _read
+    from src.daily_flow.modules.hotel_special import BATTLE_TITLE
+    if not callable(getattr(task, 'ocr', None)):
+        return None
+    if _read(frame, task, 790, 225, 1160, 373) == ('战斗胜利',):
+        return '看到战斗胜利横幅'
+    if _read(frame, task, *BATTLE_TITLE) == ('战斗失败',):
+        return '看到战斗失败提示'
+    if _read(frame, task, 1345, 29, 1479, 87) in (('查看催化剂',), ('查看礼宾卡',)):
+        return '看到战后选卡标题'
+    return None
+
+
+def run_combat(task, native, lease, journal, *, training=False, extra_objective=None,
+               allow_manual_skills=True, hotel=False):
+    """旅馆由外层先核实简化模式；此处仅处理本房限时战斗，不操作战后页面。"""
     from time import monotonic
     from src.daily_flow.activities import check_key_runtime
     from src.daily_flow.estate_runner import FrameGate
@@ -421,7 +442,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     features = task.executor.feature_set
     player = None
     deadline = monotonic() + min(900, max(10, int(task.config['总超时（秒）'])))
-    last_seen = monotonic()
+    last_seen = last_clock = monotonic()
+    next_handoff_check = 0
     entered = False
     first_mode = None
     total = 0
@@ -448,10 +470,12 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
         while True:
             guard()
             attack_hold.check()
-            frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
-            if frame is previous_frame:
+            raw = task.next_frame()
+            if raw is not None and raw is previous_frame:
                 raise RuntimeError('重复的画面对象，停止输入')
-            previous_frame = frame
+            previous_frame = raw
+            frame = gate.accept(raw, task.executor, client_size=native.size)
+            guard()
             if (frame.shape[:2] != (1080, 1920) or not supported_size(native.size)
                     or task.executor.method.hwnd_window is not native.hwnd_window
                     or native.hwnd_window.hwnd != native.target):
@@ -459,11 +483,11 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             if player is None:
                 if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in NEEDS):
                     raise RuntimeError('缺少本地限时战斗模板')
-                if task.config.get(SINGLE) is True and not all(
+                if not hotel and task.config.get(SINGLE) is True and not all(
                         features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
                     raise RuntimeError('单目标战斗模板不完整')
                 prompts_config = prompt_regions(features, task.config)
-                player = Player(prompts_config, extra_objective=extra_objective)
+                player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel)
 
             def hit(name, x, y, r, b, threshold=.90):
                 feature = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
@@ -481,8 +505,11 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     task.info_set('化解提示段数', prompts)
                 previous_prompt = state['parry']
             options = task.config
-            if not allow_manual_skills:
+            if hotel or not allow_manual_skills:
                 options = dict(options, **{'大招 Q': False, '技能 E': False})
+            # OK 的 sleep/next_frame 可能等到恢复后才返回。长时间断帧前的识别不能作第二帧依据。
+            if hotel and entered and now - last_seen > .5:
+                decision.interrupt()
             action = decision.next_action(state, options, now)
             if action != 'attack':
                 attack_hold.stop()
@@ -493,10 +520,25 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 elif first_mode != state.get('timed'):
                     return '战斗目标类型发生变化，停止当前场次'
                 entered = True
-                last_seen = now
+                last_seen = last_clock = now
                 if lost:
                     task.info_set('战斗识别', '已恢复')
                     lost = False
+            elif hotel:
+                # 外层已确认过本房战斗；进入子循环时也可能恰好在演出或已切到战后页。
+                if hit('combat_clock', 870, 140, 999, 214, .74):
+                    last_clock = now
+                elif now >= next_handoff_check:
+                    next_handoff_check = now + .4
+                    reason = _hotel_handoff(frame, task)
+                    guard()
+                    if reason:
+                        return reason + '，已松键，交回旅馆复核'
+                if now - last_seen > 25 or now - last_clock > 12:
+                    return '旅馆战斗画面未恢复，已松键，未确认战斗结果'
+                if not lost:
+                    task.info_set('战斗识别', '已松键，等待旅馆战斗恢复或战后画面')
+                    lost = True
             elif training and entered and hit('combat_clock', 870, 140, 999, 214, .74):
                 # 此帧没有足够信息操作，但倒计时仍在，不可提前去找奖励。
                 last_seen = now
