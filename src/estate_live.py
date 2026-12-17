@@ -104,6 +104,7 @@ class LiveInput(PynputInteraction):
         self.identity = _selected
         self.target = _selected.hwnd
         self.size = _selected.size
+        self._training_scrolled = False
         self.pending = None
         self.check_window(capture.hwnd_window)
         try:
@@ -262,6 +263,37 @@ class LiveInput(PynputInteraction):
         guard()
         self.clickable()
         self.click(name=action, down_time=.06)
+
+    def training_scroll(self, point, guard):
+        """仅下翻一次潜质探索列表。调用方重新识别卡片，本操作不点选。"""
+        if self._training_scrolled:
+            raise RuntimeError('本次已下翻历练列表，不重复滚动')
+        if (self.size != (1920, 1080) or not isinstance(point, tuple) or len(point) != 2
+                or not all(type(n) is int for n in point)
+                or not (1120 <= point[0] < 1190 and 650 <= point[1] < 690)):
+            raise RuntimeError('历练滚动位置超出已确认区域')
+
+        def check():
+            guard()
+            self.clickable()
+            pos = win32gui.ClientToScreen(self.target, point)
+            if (self.capture.hwnd_window is not self.hwnd_window
+                    or tuple(self.capture.get_abs_cords(*point)) != pos
+                    or win32gui.WindowFromPoint(pos) != self.target):
+                raise RuntimeError('历练滚动窗口、坐标或遮挡状态变化')
+
+        self.point = None
+        check()
+        self.move(*point)
+        self.point = point
+        try:
+            time.sleep(.09)
+            check()
+            # 即使后端在发出滚轮事件后报错，也不能向同一列表补发。
+            self._training_scrolled = True
+            self.scroll(*point, -1)
+        finally:
+            self.point = None
 
     def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ('space',):
