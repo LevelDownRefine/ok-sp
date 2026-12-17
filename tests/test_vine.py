@@ -4,6 +4,47 @@ from src.daily_flow.modules import vine
 
 
 class VineTests(unittest.TestCase):
+    def test_tutorial_ignores_illustration_but_requires_frame_title_and_confirm(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        gold = (105, 192, 226)
+        frame[202:207, 522:1401] = frame[702:707, 522:1401] = gold
+        frame[206:705, 520:525] = frame[206:705, 1395:1400] = gold
+        frame[985:1035, 810:1110] = gold
+        task = type('Task', (), {'ocr': None})()
+        def read(title='红藤秘弈-内幕交换', button='确定', notice=False):
+            def text(frame, task, box):
+                return {537:title, 896:button}.get(box[0], '')
+            with patch.object(vine, '_text', side_effect=text):
+                return vine.Player().step(frame, task, lambda key,*a,**kw: notice and key == 'vine_notice')
+        for color in (0, 255):
+            frame[214:696, 534:1388] = color
+            self.assertEqual(read()['click'], (960,1010))
+        for state in (read('其他活动'), read(button='购买'), read(notice=True)):
+            self.assertNotIn('click', state)
+        frame[202:207] = 0
+        with patch.object(vine, '_text', return_value=''):
+            self.assertFalse(vine.tutorial_title(frame, task))
+
+    def test_final_choice_requires_victory_and_both_recorded_buttons(self):
+        frame = type('Frame', (), {'shape': (1080,1920,3)})()
+        seen = {'vine_win_banner', 'vine_win_clue'}
+        def read(left, right):
+            with patch.object(vine, '_text', side_effect=[left, right]):
+                return vine.Player().step(frame, None, lambda key,*a,**kw: key in seen)
+        self.assertEqual(read('结算', '红藤尽头')['click'], (700,970))
+        self.assertNotIn('click', read('结算', '继续游戏'))
+        self.assertNotIn('click', read('退出', '红藤尽头'))
+        seen.remove('vine_win_clue')
+        self.assertNotIn('click', read('结算', '红藤尽头'))
+
+    def test_success_with_multiple_rewards_never_uses_default_quantity(self):
+        with patch.object(vine, '_text', side_effect=['竞秘成功','15/15','领取奖励']):
+            state = vine._result(None, None, lambda *a,**kw: None)
+        self.assertEqual(state['page'], 'stuck')
+        self.assertIn('15 份', state['label'])
+        self.assertNotIn('click', state)
+
     def test_ninth_card_can_complete_best_hand_without_selecting_more_than_five(self):
         cards = 'aR kR qR jR tG 8B 6Y 4B tR'.split()
         action, chosen, kind, points = vine.choose(cards, 0, 1)

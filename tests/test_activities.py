@@ -106,6 +106,18 @@ class ActivityCases(unittest.TestCase):
         native.click_client.assert_called_once()
         self.assertEqual(native.click_client.call_args.args[:2], ('activity_challenge', (1681,940)))
 
+    def test_tutorial_dismissed_once_and_win_stops_before_reward(self):
+        tutorial = dict(page='tutorial', click=(960,1010), label='红藤秘弈-内幕交换 · 确定')
+        settle = dict(page='win_settle', click=(700,970), label='竞秘成功 · 结算')
+        summary = dict(page='win_summary', click=(960,1004), label='竞秘成功 · 点击空白继续')
+        reward = dict(page='result', won=True, again=None)
+        native,status = self.simulate([tutorial]*4+[settle]*3+[summary]*3+[reward], 'vine')
+        self.assertIn('结算',status)
+        self.assertEqual([c.args[1] for c in native.click_client.call_args_list],
+                         [(960,1010), (700,970), (960,1004)])
+        native,_ = self.simulate([tutorial, reward], 'vine')
+        native.click_client.assert_not_called()
+
     def test_vine_retry_only_same_unselected_card_and_never_submit(self):
         cards = ('9B','9G','7B','6R','5B','5G','4R','3B')
         pick = dict(page='hand', label='选择第3张', click=(801,965), cards=cards,

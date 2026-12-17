@@ -62,11 +62,37 @@ def _text(frame, task, box):
     return ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
 
 
+def tutorial_title(frame, task):
+    """只识别红藤教学页的外框、标题和单个确认键，忽略框内演示内容。"""
+    if task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__'):
+        return ''
+    def gold(x, y, r, b):
+        patch = frame[y:b, x:r, :3].astype('int16')
+        blue, green, red = (patch[:, :, i] for i in range(3))
+        return (red > 165) & (green > 125) & (red-blue > 22)
+
+    if (gold(825, 990, 1095, 1030).mean() < .55
+            or gold(534, 199, 1386, 211).any(axis=0).mean() < .78
+            or gold(535, 698, 1385, 710).any(axis=0).mean() < .78
+            or gold(515, 226, 530, 684).any(axis=1).mean() < .78
+            or gold(1390, 222, 1406, 682).any(axis=1).mean() < .78):
+        return ''
+    title = _text(frame, task, (537, 148, 1010, 203))
+    if title.startswith('红藤秘弈') and _text(frame, task, (896, 976, 1025, 1048)) == '确定':
+        return title
+    return ''
+
+
 def _result(frame, task, hit):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
     if not lost and _text(frame, task, (798, 146, 1122, 259)) not in ('竞秘胜利', '竞秘成功'):
         return {'page': 'unknown'}
+    if not lost:
+        amount = re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
+        if (amount and int(amount[1]) > 1
+                and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
+            return {'page': 'stuck', 'label': f'竞秘成功，当前选中 {amount[1]} 份奖励，请手动选择领取或跳过'}
     again = None
     if hit('exit', 536, 946, 714, 1031) and hit('cost', 1200, 891, 1410, 967):
         again = hit('again', 848, 948, 1090, 1025, threshold=.84)
@@ -121,17 +147,23 @@ class Player:
 
         if match('notice', 870, 355, 1050, 469, threshold=.86):
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
+        title = tutorial_title(frame, task)
+        if title:
+            return {'page': 'tutorial', 'click': (960, 1010), 'label': title+' · 确定'}
         if match('items', 837, 353, 1082, 465, threshold=.84):
             return _result(frame, task, match)
-        if match('failed', 806, 140, 1114, 251, threshold=.85):
+        failed = match('failed', 806, 140, 1114, 251, threshold=.85)
+        if failed or match('summary_score', 610, 467, 860, 586, threshold=.84):
             # 先显示统计页，待底部提示完全出现后再继续。下一屏有独立的领奖和重试。
             prompt = match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
             if (match('summary_score', 610, 467, 860, 586, threshold=.84)
                     and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
                     and prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021
-                    and not match('cost', 1200, 891, 1410, 967)):
+                    and not match('cost', 1200, 891, 1410, 967)
+                    and (failed or _text(frame, task, (880, 164, 1048, 234)) == '竞秘成功')):
                 self._key = None
-                return {'page':'loss_summary', 'click':prompt, 'label':'竞秘失败 · 点击空白继续'}
+                return {'page': 'loss_summary' if failed else 'win_summary', 'click': prompt,
+                        'label': ('竞秘失败' if failed else '竞秘成功')+' · 点击空白继续'}
             return unknown
         if match('stage_title', 62, 13, 284, 131):
             return _stage(frame, match)
@@ -139,10 +171,16 @@ class Player:
             # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
             # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
             prompt = match('blank', 800, 911, 1143, 1012, threshold=.81)
-            if (match('win_clue', 1233, 397, 1540, 502, threshold=.85)
-                    and prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986):
+            if not match('win_clue', 1233, 397, 1540, 502, threshold=.85):
+                return unknown
+            if prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986:
                 self._key = None
                 return {'page': 'round_win', 'click': prompt, 'label': '回合胜利继续'}
+            # 末回合显示两个去向。只选桌边左侧结算，避开关卡选择页的提前结算。
+            if (not prompt and _text(frame, task, (602, 930, 804, 1005)) == '结算'
+                    and _text(frame, task, (1100, 935, 1340, 1007)) == '红藤尽头'):
+                self._key = None
+                return {'page': 'win_settle', 'click': (700, 970), 'label': '竞秘成功 · 结算'}
             return unknown
         if match('title', 56, 24, 318, 111) and match('rose', 211, 312, 517, 470):
             point = match('challenge', 1535, 871, 1810, 1012, threshold=.84)
