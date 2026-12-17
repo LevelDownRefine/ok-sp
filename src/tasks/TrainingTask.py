@@ -1,4 +1,4 @@
-"""一场已验证布局的历练，复用战斗入口的窗口检查与配置。"""
+"""已验证布局的单场历练与实验性连续挑战，复用战斗入口的窗口检查与配置。"""
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import training_run, combat
@@ -10,7 +10,7 @@ class TrainingTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动历练（最高已解锁）'
-        self.description = '从大世界、主菜单或历练页开始。自动打最高已解锁难度一场，单倍 30 精力，双倍 60 精力。战斗中接手不领奖。'
+        self.description = '从大世界、主菜单或历练页开始。自动打最高已解锁难度，单倍 30 精力，双倍 60 精力。默认一场；实验性连打须设置场数和预算。战斗中接手不领奖。'
         self.default_config.pop(combat.SINGLE, None)
         self.default_config[combat.ATTACK] = True
         training_run.configure(self)

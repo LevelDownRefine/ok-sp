@@ -27,13 +27,16 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
-    def play(self, start, outcome=None, *, initial='single', energy=240):
+    def play(self, start, outcome=None, *, initial='single', energy=240, policy=None):
         state = [start]
-        one = tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy,alternate=(1314,611))
-        two = tr.Scene('double',(1132,762),energy,alternate=(1314,477))
+        def one():
+            return tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy,alternate=(1314,611))
+        def two():
+            return tr.Scene('double',(1132,762),energy,alternate=(1314,477))
         badge = (self.task.config.get(tr.RATE) == tr.DOUBLE and outcome != 'no_badge') or outcome == 'conflict'
 
         def send(name, point, guard):
+            nonlocal energy
             guard()
             self.moves.append(name)
             self.clicks.append((name, point))
@@ -41,12 +44,14 @@ class TrainingRunTest(unittest.TestCase):
                 self.assertTrue(self.journal.has_pending())
                 if outcome == 'interrupt':
                     raise RuntimeError('interrupted')
+            if name == 'training_result' and policy:
+                energy -= (0 if outcome == 'wrong_deduction' else policy.cost)
             state[0] = {'training_list': tr.Scene('travel',(1624,986)),
                         'training_difficulty': self.first,
                         'training_travel': tr.Scene('gate_walk'),
                         'training_enter': tr.Scene('battle'),
-                        'training_single': two,
-                        'training_double': one,
+                        'training_single': two(),
+                        'training_double': one(),
                         'training_confirm': tr.Scene('result',(708,988),double_badge=badge),
                         'training_result': tr.Scene('open_prompt')}[name]
 
@@ -54,14 +59,17 @@ class TrainingRunTest(unittest.TestCase):
             guard()
             self.moves.append(buttons[0])
             state[0] = {'gate_walk': tr.Scene('open_prompt'),
-                        'open_prompt': self.first,
+                        'open_prompt': tr.replace(self.first, energy=energy),
                         'reward_walk': tr.Scene('reward_prompt'),
-                        'reward_prompt': one if initial == 'single' else two
+                        'reward_prompt': one() if initial == 'single' else two()
                         }[state[0].page]
 
-        def combat(*args, training):
+        def combat(*args, training, runtime_guard):
             self.assertTrue(training)
+            runtime_guard()
             self.moves.append('combat')
+            if outcome == 'combat_error':
+                raise RuntimeError('战斗异常页')
             if outcome == 'switch_rate':
                 self.task.config[tr.RATE] = tr.DOUBLE
             state[0] = tr.Scene('reward_right' if outcome == 'turn' else 'reward_walk')
@@ -90,6 +98,9 @@ class TrainingRunTest(unittest.TestCase):
 
         driver = SimpleNamespace(click_client=send, activity_keys=keys, training_turn=turn)
         with patch.object(tr.combat,'run_combat',side_effect=combat):
+            if policy is not None:
+                return tr.run_rounds(policy, self.task, driver, Mock(), self.journal, sample,
+                                     lambda: None, target=tr.EXERCISE)
             return tr.execute(self.task,driver,Mock(),self.journal,sample,lambda: None)
 
     def test_one_round_only_and_no_second_payment(self):
@@ -266,3 +277,38 @@ class TrainingRunTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.play(self.first)
         self.assertEqual(self.moves.count('training_confirm'),1)
+
+
+    def test_opt_in_repeat_confirms_new_balance_and_stops_at_budget(self):
+        result = self.play(self.first, policy=tr.RunPolicy(60, 4, 120))
+        self.assertIn('第 2 场', result)
+        self.assertIn('预算或剩余精力不足', result)
+        for move in ('training_enter', 'training_confirm', 'training_result'):
+            self.assertEqual(self.moves.count(move), 2)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_repeat_refuses_unproven_deduction(self):
+        result = self.play(self.first, 'wrong_deduction', policy=tr.RunPolicy(60, 2, 120))
+        self.assertIn('精力读数和上场扣减不符（应剩 180）', result)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(self.moves.count('training_enter'), 1)
+
+    def test_repeat_stops_on_unknown_claim_or_explicit_combat_error(self):
+        policy = tr.RunPolicy(60, 2, 120)
+        with self.assertRaisesRegex(RuntimeError, '战斗异常页'):
+            self.play(self.first, 'combat_error', policy=policy)
+        self.assertEqual(self.moves, ['training_enter','combat'])
+        self.moves.clear()
+        with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+            self.play(self.first, 'interrupt', policy=policy)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(self.moves.count('training_enter'), 1)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_repeat_requires_explicit_budget_and_daily_stays_one_round(self):
+        self.task.config[tr.RUNS] = 2
+        with self.assertRaisesRegex(tr.TrainingSkip, '总精力预算'):
+            tr.RunPolicy.read(self.task)
+        self.task.config[tr.BUDGET] = 120
+        self.assertEqual(tr.RunPolicy.read(self.task), tr.RunPolicy(60, 2, 120))
+        self.assertEqual(tr.RunPolicy.read(self.task, daily=True), tr.RunPolicy(60, 1, 60))

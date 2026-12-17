@@ -1,4 +1,4 @@
-"""国服历练。每次仅处理所选关卡一场，按明确授权的倍率结算一次。"""
+"""国服历练。独立入口可按明确授权和精力预算连续挑战所选关卡。"""
 from dataclasses import dataclass, replace
 from time import monotonic
 
@@ -14,6 +14,8 @@ from src.daily_flow.modules.reward_ui import Feature, unique_hit
 
 ALLOW = '允许消耗精力领奖'
 RATE = '领取倍率'
+RUNS = '连续挑战上限（场）'
+BUDGET = '本轮精力预算（0仅单场）'
 SINGLE = '单倍（30精力）'
 DOUBLE = '双倍（60精力）'
 NEEDS = tuple('training_'+key for key in (
@@ -47,14 +49,46 @@ class TrainingReceipt:
     submitted: bool = False
     verified: bool = False
     exited: bool = False
+    energy_before: int | None = None
 
 
 def configure(task, *, daily=False):
     training_options.configure(task, daily=daily)
     task.default_config.update({ALLOW: False, RATE: SINGLE})
     task.config_type[RATE] = {'type': 'drop_down', 'options': [SINGLE, DOUBLE]}
+    if not daily:
+        task.default_config.update({RUNS: 1, BUDGET: 0})
+        task.config_type[RUNS] = {'min': 1, 'max': 8}
+        task.config_type[BUDGET] = {'min': 0, 'max': 480}
     if hasattr(task, 'config_description'):
-        task.config_description[ALLOW] = '每次运行只领取一次，消耗上限由所选倍率决定。'
+        task.config_description[ALLOW] = ('每次日常最多领取一次。' if daily else
+                                          '单场按所选倍率收费；连打须填写本轮总预算。')
+        if not daily:
+            task.config_description[BUDGET] = '包含首场消费。上一场核对结算且下一场精力扣减一致才继续。'
+
+
+@dataclass(frozen=True)
+class RunPolicy:
+    cost: int | None
+    runs: int
+    budget: int | None
+
+    @classmethod
+    def read(cls, task, *, daily=False):
+        fee = cost(task)
+        if daily:
+            return cls(fee, 1, fee)
+        runs, budget = task.config.get(RUNS, 1), task.config.get(BUDGET, 0)
+        if type(runs) is not int or not 1 <= runs <= 8 or type(budget) is not int or not 0 <= budget <= 480:
+            raise TrainingSkip('连续挑战场数或精力预算设置无效')
+        if not budget:
+            if runs != 1:
+                raise TrainingSkip('连续挑战须填写本轮总精力预算')
+            budget = fee
+        return cls(fee, runs, budget)
+
+    def allows(self, paid_rounds):
+        return self.cost is not None and self.budget is not None and (paid_rounds+1)*self.cost <= self.budget
 
 
 def cost(task):
@@ -209,7 +243,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE):
     return unknown if key else training_targets.recognize(frame, task, hit, target)
 
 
-def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, receipt=None, direct_only=False):
+def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, receipt=None, direct_only=False, expected_energy=None):
     if target not in TARGETS:
         raise RuntimeError('未选择可执行的历练目标')
     if receipt is None:
@@ -319,6 +353,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if direct_only and view.page not in ('prep', 'scroll', 'list'):
         raise TrainingSkip('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = view.energy
+    if expected_energy is not None and view.page not in ('open_prompt', 'difficulty', 'enter'):
+        return skip('连续挑战未回到本副本入口，不重新传送或接管战斗')
+    if expected_energy is not None and view.page in ('difficulty', 'enter') and baseline != expected_energy:
+        return skip(f'精力读数和上场扣减不符（应剩 {expected_energy}），不继续挑战')
     if view.page == 'prep':
         if not can_pay() or baseline is None or baseline < limit:
             return skip('精力或授权不足，未切换历练分类')
@@ -350,6 +388,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if view.page == 'open_prompt':
         send(view)
         view = wait({'difficulty','enter'}, 5, reason='未确认最高已解锁难度或标价')
+    if expected_energy is not None and view.page in ('difficulty', 'enter') and view.energy != expected_energy:
+        return skip(f'精力读数和上场扣减不符（应剩 {expected_energy}），不继续挑战')
     if view.page == 'difficulty':
         if (not can_pay() or view.energy is None or view.energy < limit
                 or (baseline is not None and view.energy != baseline)):
@@ -365,13 +405,14 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return skip('入场前未确认精力与授权，未进入')
         baseline = view.energy
         task.info_set('最高已解锁难度', f'第 {view.level} 阶')
+        receipt.energy_before = baseline
         receipt.entered = True
         send(view, True)
         view = wait({'battle'}, 32)
     if view.page != 'battle':
         raise RuntimeError('未确认限时战斗')
     receipt.entered = True
-    task.info_set('历练', combat.run_combat(task, native, lease, journal, training=True))
+    task.info_set('历练', combat.run_combat(task, native, lease, journal, training=True, runtime_guard=guard))
     if not can_pay() or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
     reward = True
@@ -425,6 +466,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     original_rate = cost(task)
     original_allow = authorized(task)
     checked = False
+    policy = RunPolicy.read(task, daily=direct_only)
 
     def guard():
         lease.assert_valid()
@@ -434,6 +476,8 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
             raise RuntimeError('历练目标已变化，本轮停止')
         if cost(task) != original_rate or authorized(task) != original_allow:
             raise RuntimeError('历练倍率或授权变化，本轮停止')
+        if RunPolicy.read(task, daily=direct_only) != policy:
+            raise RuntimeError('历练场数或预算变化，本轮停止')
         native.check()
         if monotonic() >= deadline:
             raise RuntimeError('历练任务达到总超时')
@@ -463,7 +507,33 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         guard()
         return view
 
+    if original_allow and not policy.allows(0):
+        raise TrainingSkip('本轮精力预算低于单场费用，未入场')
     if prepare:
         prepare(task, native, lease, journal, sample, guard)
-    return execute(task, native, lease, journal, sample, guard, target=target, receipt=receipt,
-                   direct_only=direct_only)
+    return run_rounds(policy, task, native, lease, journal, sample, guard,
+                      target=target, receipt=receipt, direct_only=direct_only)
+
+
+def run_rounds(policy, task, native, lease, journal, sample, guard, *,
+               target, receipt=None, direct_only=False):
+    # 一键日常继续以原单场回执为准；独立入口才允许连续挑战。
+    results = []
+    expected = None
+    for index in range(policy.runs):
+        guard()
+        journal.assert_clear()
+        if index and (not policy.allows(index) or expected < policy.cost):
+            results.append('预算或剩余精力不足以领取下一场，已停止')
+            break
+        current = receipt if index == 0 and receipt is not None else TrainingReceipt()
+        message = execute(task, native, lease, journal, sample, guard, target=target, receipt=current,
+                          direct_only=direct_only, expected_energy=expected)
+        if policy.runs == 1:
+            return message
+        results.append(f'第 {index+1} 场：{message}')
+        if not (current.submitted and current.verified and current.exited and current.energy_before is not None):
+            break
+        expected = current.energy_before - policy.cost
+        task.info_set('本轮核对场数', index+1)
+    return '\n'.join(results)
