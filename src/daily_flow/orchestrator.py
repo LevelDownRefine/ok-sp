@@ -62,7 +62,7 @@ class DailyOrchestrator:
         report = DailyReport.create()
         enabled = [module for module in self.modules if self._enabled(module)]
 
-        if not self.config.get('自动执行授权', False):
+        if self.config.get('自动执行授权') is not True:
             for module in enabled:
                 report.modules.append(self._result(
                     module, ModuleStatus.NOT_AUTHORIZED,

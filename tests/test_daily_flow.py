@@ -85,6 +85,16 @@ class DailyFlowTests(unittest.TestCase):
             SimpleNamespace(), modules, self.gateway, config=config,
             lease_manager=self.manager, propagate_exceptions=(Stop,)).run()
 
+    def test_daily_authorization_requires_a_real_boolean_true(self):
+        for invalid in ('false', 'true', 1, None, False):
+            with self.subTest(invalid=invalid):
+                estate = FakeModule('estate', '城市地产')
+                report = self.orchestrate([estate], {'自动执行授权': invalid})
+                self.assertEqual(report.overall_status, 'not_authorized')
+                self.assertEqual(report.modules[0].status, ModuleStatus.NOT_AUTHORIZED)
+                self.assertEqual(estate.calls, 0)
+                self.assertFalse(self.journal.has_pending())
+
     def test_resume_runs_enabled_suffix_only(self):
         modules = [FakeModule('estate', '城市地产', 10), FakeModule('signin', '活动签到', 20),
                    FakeModule('mail', '邮件', 30), FakeModule('detective', '侦探行令', 50)]
