@@ -1,4 +1,4 @@
-"""独立活动任务。仅在用户明确开启并设置行程上限后才允许咖啡结算。"""
+"""独立活动任务。付费领奖均需用户开启并设置行程上限。"""
 from contextlib import ExitStack
 from time import monotonic, sleep
 
@@ -83,15 +83,23 @@ def result_route(state, mode, hit, advance, repeats, marked_last):
 
 
 def run_activity(task, native, lease, journal, mode, player_cls, templates):
+    with ExitStack() as controls:
+        return _play(task, native, lease, journal, mode, player_cls, templates, controls)
+
+
+def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     from src.daily_flow.modules import activity_nav
     deadline = monotonic() + int(task.config['总超时（秒）'])
     repeats = int(task.config['末关额外次数'])
     marked_last = task.config['当前关为末关'] is True
     advance = task.config['通关后进入下一关'] is True
-    budget = task.config.get('本轮空闲行程上限', 0) if mode == 'coffee' else 0
+    budget = task.config.get('本轮空闲行程上限', 0)
     rounds = task.config.get('本轮最多局数', 1) if mode == 'coffee' else None
     reward_checked = False
     entered_coffee = False
+    race = None
+    accelerating = False
+    raced = False
     result_before = None
     spent = completed = 0
     features = task.executor.feature_set
@@ -106,7 +114,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
 
     def guard(holding=False):
         lease.assert_valid()
-        if holding:
+        if holding or race is not None:
             check_key_runtime(task)
         else:
             check_task_runtime(task)
@@ -129,6 +137,17 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                               (x/1920, y/1080, r/1920, b/1080)), threshold)
         return hit
 
+    if mode == 'riding':
+        from src.daily_flow.modules.riding_input import RaceKeys
+        race = controls.enter_context(RaceKeys(native, lambda: guard(holding=True)))
+        if task.config.get('自动领取骑术奖励') is True:
+            if task.config.get('仅测试首圈') is not False:
+                return '自动领奖需要关闭「仅测试首圈」'
+            if type(budget) is not int or budget != 25:
+                return '自动领取骑术奖励需将本轮空闲行程上限设为 25'
+    if mode == 'vine' and task.config.get('自动领取红藤奖励') is True:
+        if type(budget) is not int or budget != 5:
+            return '自动领取红藤奖励需将本轮空闲行程上限设为 5'
     while True:
         frame = read_frame()
         if not checked:
@@ -139,6 +158,9 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
         hit = matcher(frame)
         state = player.step(frame, task, hit)
         page = state['page']
+        if race is not None and (page != 'race' or not state.get('keys')):
+            race.release()
+            accelerating = False
         if starting and page == 'unknown':
             first = activity_nav.observe(mode, frame, task, hit)
             if first:
@@ -180,6 +202,33 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                     return '当前停在结算页，不重复提交'
                 task.sleep(.15)
                 continue
+            claim_ride = (mode == 'riding' and raced and state.get('skip')
+                          and task.config.get('自动领取骑术奖励') is True and budget == 25)
+            claim_vine = (mode == 'vine' and task.config.get('自动领取红藤奖励') is True
+                          and budget == 5)
+            if claim_ride or claim_vine:
+                if result_before != state:
+                    result_before = state
+                    task.sleep(.12 if claim_ride else .45)
+                    continue
+                if claim_ride:
+                    from src.daily_flow.modules import riding_reward as reward
+                    name = '骑术'
+                else:
+                    from src.daily_flow.modules import vine_reward as reward
+                    name = '红藤'
+
+                def reward_frame(**kwargs):
+                    sample = read_frame()
+                    return reward.read_reward(sample, task, matcher(sample), **kwargs)
+
+                cost = reward.claim_once(task, native, lease, journal, reward_frame, guard, budget)
+                if not cost:
+                    return f'{name}费用或奖励未确认，未领取'
+                budget -= cost
+                spent += cost
+                task.info_set('本轮已核验行程消耗', spent)
+                return f'{name}结算，已核验 {cost} 点行程扣减和 {reward.AMOUNT} 道具回执'
             if mode == 'coffee' and not reward_checked:
                 if type(rounds) is not int or not 1 <= rounds <= 31:
                     return '咖啡局数设置无效'
@@ -278,7 +327,19 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
             elif (mode, page) in {('coffee', 'brew'), ('coffee', 'foam')}:
                 if state['keys'] != ('space',):
                     return '咖啡按键与制作阶段不匹配'
-            elif (mode, page) != ('riding', 'race') or state['keys'][:1] != ('w',):
+            elif race is not None and page == 'race':
+                journal.assert_clear()
+                race.update(state['keys'], state['seconds'])
+                raced = True
+                boost = 'shift' in state['keys']
+                if boost != accelerating:
+                    task.info_set('骑术加速指令', '按住 Shift' if boost else '松开 Shift')
+                    accelerating = boost
+                last_click = previous = None
+                changed = now
+                sleep(.015)
+                continue
+            else:
                 return '按键与活动不匹配'
             journal.assert_clear()
             if page == 'brew' and state.get('target_y'):
