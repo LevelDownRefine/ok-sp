@@ -8,14 +8,17 @@ ACTIVITIES = (
 )
 COMBAT = ('src.tasks.CombatTask', 'CombatTask')
 TRAINING = ('src.tasks.TrainingTask', 'TrainingTask')
+PHASE = ('src.tasks.PhaseTask', 'PhaseTask')
 
 
 def assets_for_entries(folder='assets/templates'):
     folder = Path(folder)
     def has(prefix):
         return any(path.is_file() for path in folder.glob(f'sp_auto_{prefix}_*.png'))
+    common = (folder / 'sp_auto_hud_h.png').is_file()
     return {label: has(prefix) for label, prefix, _ in ACTIVITIES} | {
         '自动战斗': has('combat_clock'), '自动历练': has('combat_clock') and has('training_level'),
+        '阶段计划领取（实验）': common,
     }
 
 
@@ -32,6 +35,8 @@ def extend_entries(entries, *, folder='assets/templates', combat=False, activiti
         result.append(list(COMBAT))
         if ready['自动历练']:
             result.append(list(TRAINING))
+    if not activities and ready['阶段计划领取（实验）']:
+        result.append(list(PHASE))
     return result
 
 

@@ -23,5 +23,7 @@ class LaunchTasksTests(TestCase):
             self.assertEqual([name for _, name in extend_entries(base, folder=assets)],
                              ['GameEstateTask', 'RidingTask', 'CombatTask', 'TrainingTask'])
             self.assertIn('自动历练：检测到入口模板', asset_report(assets))
+            (assets / 'sp_auto_hud_h.png').touch()
+            self.assertEqual(extend_entries(base, folder=assets)[-1], ['src.tasks.PhaseTask', 'PhaseTask'])
             self.assertEqual([name for _, name in extend_entries(base, folder=assets, activities=True)],
                              ['CoffeeTask', 'VineTask', 'RidingTask'])
