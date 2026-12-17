@@ -1,5 +1,8 @@
 """List the native entries supported by files in this installation; no input."""
 from pathlib import Path
+import re
+
+from src.daily_flow.modules.pc_ui import templates
 
 ACTIVITIES = (
     ('咖啡工坊', 'coffee', 'CoffeeTask'),
@@ -15,10 +18,17 @@ def assets_for_entries(folder='assets/templates'):
     folder = Path(folder)
     def has(prefix):
         return any(path.is_file() for path in folder.glob(f'sp_auto_{prefix}_*.png'))
-    common = (folder / 'sp_auto_hud_h.png').is_file()
+    def has_named_template(name):
+        # OK 裁剪模板可能保存为「特征名_参考分辨率_x_y.png」。
+        qualified = re.compile(rf'{re.escape(name)}_[1-9][0-9]*x[1-9][0-9]*_[0-9]+_[0-9]+[.]png')
+        return ((folder / f'{name}.png').is_file()
+                or any(path.is_file() and qualified.fullmatch(path.name)
+                       for path in folder.glob(f'{name}_*.png')))
+
+    phase_ready = all(has_named_template(name) for name in templates('phase', required_only=True))
     return {label: has(prefix) for label, prefix, _ in ACTIVITIES} | {
         '自动战斗': has('combat_clock'), '自动历练': has('combat_clock') and has('training_level'),
-        '阶段计划领取（实验）': common,
+        '阶段计划领取（实验）': phase_ready,
     }
 
 

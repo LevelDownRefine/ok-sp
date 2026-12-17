@@ -3,6 +3,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 from src.launch_tasks import extend_entries, asset_report
+from src.daily_flow.modules.pc_ui import templates
 
 
 class LaunchTasksTests(TestCase):
@@ -23,7 +24,13 @@ class LaunchTasksTests(TestCase):
             self.assertEqual([name for _, name in extend_entries(base, folder=assets)],
                              ['GameEstateTask', 'RidingTask', 'CombatTask', 'TrainingTask'])
             self.assertIn('自动历练：检测到入口模板', asset_report(assets))
-            (assets / 'sp_auto_hud_h.png').touch()
+            names = templates('phase', required_only=True)
+            for name in names[:-1]:
+                (assets / f'{name}_1920x1080_322_41.png').touch()
+            (assets / 'sp_auto_hud_tab_unrelated.png').touch()
+            self.assertNotIn(['src.tasks.PhaseTask', 'PhaseTask'], extend_entries(base, folder=assets))
+            self.assertIn('阶段计划领取（实验）：缺少入口模板', asset_report(assets))
+            (assets / f'{names[-1]}.png').touch()
             self.assertEqual(extend_entries(base, folder=assets)[-1], ['src.tasks.PhaseTask', 'PhaseTask'])
             self.assertEqual([name for _, name in extend_entries(base, folder=assets, activities=True)],
                              ['CoffeeTask', 'VineTask', 'RidingTask'])
