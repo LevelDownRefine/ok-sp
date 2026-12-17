@@ -2,6 +2,7 @@ from collections import Counter
 from itertools import combinations
 
 RANKS = '23456789tjqka'
+MASKED = '??'  # 仅由画面层确认的灰纹遮蔽牌；普通识别失败不能使用。
 # 国服《红藤》录像 270 秒，1 级「传闻 × 可信度」，不含知情者等加成。
 VALUES = {
     '族中秘闻': (100, 10), '四家族': (80, 8), '三二互证': (60, 6),
@@ -85,9 +86,20 @@ def _remainder(cards, ranks, play):
 
 
 def choose(cards, discards, plays, needed=None, levels=None):
-    """只用当前八或九张牌、可见次数和差分做确定性决策，不假设未知的补牌。"""
-    if len(cards) not in (8, 9) or len(set(cards)) != len(cards) or not 1 <= plays <= 4 or not 0 <= discards <= 4:
+    """八或九个原牌位中只使用可见牌，不选择或猜测灰纹遮蔽牌。"""
+    if len(cards) not in (8, 9) or not 1 <= plays <= 4 or not 0 <= discards <= 4:
         raise ValueError('手牌或剩余次数异常')
+    visible = tuple(i for i, card in enumerate(cards) if card != MASKED)
+    known = tuple(cards[i] for i in visible)
+    if (len(known) < 5 or any(not isinstance(c, str) or len(c) != 2
+                            or c[0] not in RANKS or c[1] not in 'RYGB' for c in known)
+            or len(set(known)) != len(known)):
+        raise ValueError('可见手牌不足、重复或未识别')
+    action, selected, kind, value = _choose_visible(known, discards, plays, needed, levels)
+    return action, tuple(visible[i] for i in selected), kind, value
+
+
+def _choose_visible(cards, discards, plays, needed, levels):
     options = []
     for ix in combinations(range(len(cards)), 5):
         kind, value, counted = score([cards[i] for i in ix], levels)
@@ -108,4 +120,8 @@ def choose(cards, discards, plays, needed=None, levels=None):
         return 'play', keep, kind, value
     keep = _draw_keep(cards, ranks, keep)
     toss = sorted((i for i in range(len(cards)) if i not in keep), key=ranks.__getitem__)[:5]
+    if not toss:
+        # 恰好五张可见牌且策略全保留时，正常出牌，不返回空弃牌动作。
+        _, _, counted, _ = max(options, key=lambda a: a[0])
+        return 'play', counted, kind, value
     return 'discard', tuple(sorted(toss)), kind, value
