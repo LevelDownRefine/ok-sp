@@ -43,6 +43,9 @@ def _clues(frame, task):
 def _offer(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(hit):
         return None
+    clues = _clues(frame, task)
+    if clues is None or clues < COST:
+        return None
     for key, name, kind, base, multiplier in UPGRADES:
         for x, y in ((0, 0), (540, 0), (0, 222), (540, 222)):
             if not hit('vine_shop_'+key, 582+x, 270+y, 941+x, 370+y):
@@ -51,16 +54,13 @@ def _offer(frame, task, hit):
             buy = hit('vine_shop_buy', 851+x, 450+y, 938+x, 500+y)
             if not (price and buy and abs(buy[0]-894-x) <= 5 and abs(buy[1]-475-y) <= 5
                     and abs(price[1]-buy[1]) <= 3 and 66 <= buy[0]-price[0] <= 76):
-                return None
+                continue
             if _read(frame, task, 821+x, 460+y, 937+x, 496+y) != ('3', '购买'):
-                return None
+                continue
             label = _read(frame, task, 589+x, 285+y, 945+x, 376+y)
             if label != (name, f'提升{kind}等级,+{base}传闻+{multiplier}可信度'):
-                return None
-            clues = _clues(frame, task)
-            if clues is not None and clues >= COST:
-                return Offer(kind, (base, multiplier), clues, (x, y), buy)
-            return None
+                continue
+            return Offer(kind, (base, multiplier), clues, (x, y), buy)
     return None
 
 

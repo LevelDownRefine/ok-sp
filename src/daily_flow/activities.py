@@ -198,6 +198,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         if page in ('unknown', 'transition'):
             previous = None
             partial_hand = mode == 'vine' and bool(state.get('reason'))
+            if mode == 'vine' and pending_hand:
+                # 允许补牌、次数短时消失。用正常阈值继续取新帧，不能沿用上一手状态点击。
+                if now-changed > 7:
+                    return '未确认出牌或弃牌次数减少，也未确认回合过渡，停止操作'
+                starting = False
+                task.sleep(.12)
+                continue
             if partial_hand:
                 # 桌面标志仍在，但一张牌或次数不清。重新读整帧，不沿用残缺状态。
                 starting = False
@@ -298,7 +305,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             # 仅在原页原目标仍清晰可见时重试。牌序、已选、弃牌和出牌次数均在签名中。
             card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
                     and len(state.get('cards', ())) == 8 and state.get('selected') is not None)
-            safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary')))
+            safe_retry = card or (mode == 'vine' and page in ('challenge', 'loss_summary', 'round_win'))
             retry = (safe_retry and same and signature == previous
                      and retried < retry_limit and now-changed >= retry_delay)
             if signature != previous or (same and not retry):
@@ -369,6 +376,24 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                             and live('vine_summary_type',1082,469,1306,572,.84)):
                         raise RuntimeError('统计页已切换，停止本次点击')
                 native.click_client('activity_'+page, point, still_stats)
+            elif mode == 'vine' and page == 'round_win':
+                from src.daily_flow.modules.vine import round_win_prompt
+
+                class PromptChanged(RuntimeError):
+                    pass
+
+                def still_round_win():
+                    guard()
+                    if (getattr(native, 'point', None) == point
+                            and not round_win_prompt(matcher(read_frame()))):
+                        raise PromptChanged
+
+                try:
+                    native.click_client('activity_round_win', point, still_round_win)
+                except PromptChanged:
+                    previous = None
+                    task.sleep(.12)
+                    continue
             else:
                 native.click_client('activity_'+page, point, guard)
             read_pass = 0

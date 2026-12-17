@@ -33,3 +33,14 @@ class VineStrategyTests(unittest.TestCase):
         self.assertEqual(choose(hand, 2, 1, 700)[0], 'discard')
         self.assertEqual(score('aR aY aG aB'.split(), {'四家族': (120, 12)})[1], 1968)
         self.assertEqual(score('aR kR qR jR tR'.split(), {'族中秘闻': (140, 15)})[1], 2865)
+
+    def test_keep_near_straight_flush_instead_of_higher_off_sequence_card(self):
+        hand = '2Y 3Y 4Y 5Y kY aG qB 9R'.split()
+        self.assertEqual(choose(hand, 1, 1, 600), ('discard', (4, 5, 6, 7), '同族', 444))
+
+    def test_confirmed_level_can_make_a_smaller_hand_the_best_legal_choice(self):
+        hand = 'aR aY aG aB kR kY kG kB'.split()
+        # 此用例验证通用已核实分值接口，不代表商店可买到成对升级。
+        levels = {'成对': (120, 12)}
+        self.assertEqual(choose(hand, 0, 1, 1400, levels=levels),
+                         ('play', (0, 1), '成对', 1704))

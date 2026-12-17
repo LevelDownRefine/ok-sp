@@ -64,10 +64,12 @@ class ActivityCases(unittest.TestCase):
         self.assertIsNone(result_route(dict(end, last=False), 'vine', hit, True, 2, True))
         self.assertIsNone(result_route(dict(end, next=(410,90)), 'vine', hit, True, 2, False))
 
-    def simulate(self, views, mode='coffee', *, options=None):
+    def simulate(self, views, mode='coffee', *, options=None, probe_click=None):
         window = SimpleNamespace(hwnd=5)
         native = SimpleNamespace(hwnd_window=window, target=5, size=(1920,1080), check=Mock(),
                                  click_client=Mock(), activity_keys=Mock())
+        if probe_click:
+            native.click_client.side_effect = lambda action, point, guard: probe_click(native, action, point, guard)
         executor = SimpleNamespace(method=SimpleNamespace(hwnd_window=window),
                                    feature_set=Mock(), _last_frame_time=0)
         def next_frame():
@@ -170,6 +172,43 @@ class ActivityCases(unittest.TestCase):
                                      options={'红藤重试次数':1})
         self.assertEqual([c.args[:2] for c in native.click_client.call_args_list],
                          [('activity_loss_summary',(960,1004))]*2)
+
+    def test_vine_round_win_retries_only_same_prompt_and_rechecks_after_hover(self):
+        win = dict(page='round_win', click=(960,969), label='回合胜利继续')
+        next_round = dict(page='round', click=(959,970), label='回合开始')
+        stop = dict(page='stuck', label='停止')
+        committed = []
+
+        def click(native, action, point, guard):
+            native.point = point
+            guard()
+            committed.append((action, point))
+
+        with (patch('src.daily_flow.activities.monotonic', side_effect=(n/10 for n in range(500))),
+              patch('src.daily_flow.modules.vine.round_win_prompt',
+                    side_effect=lambda hit: not committed)):
+            native, _ = self.simulate([win]*13+[next_round]*2+[stop], 'vine',
+                                      options={'红藤重试次数':1}, probe_click=click)
+        self.assertGreaterEqual(native.click_client.call_count, 3)
+        self.assertEqual(committed, [('activity_round_win',(960,969)), ('activity_round',(959,970))])
+
+    def test_vine_delayed_replacement_does_not_stop_or_submit_again(self):
+        before = dict(page='hand', label='弃牌', action='discard', click=(601,692),
+                      discards=3, plays=4)
+        after = dict(page='hand', label='选择第1张', action='play', click=(581,965),
+                     discards=2, plays=4, cards=tuple('aR aY aG aB kR kY kG kB'.split()),
+                     selected=())
+        blurry = dict(page='unknown', reason='手牌未读全')
+        stop = dict(page='stuck', label='测试结束')
+        with patch('src.daily_flow.activities.monotonic', side_effect=(n/10 for n in range(200))):
+            native, status = self.simulate([before]*2+[blurry]*5+[after]*2+[stop], 'vine')
+        self.assertEqual(status, '测试结束')
+        self.assertEqual([x.args[1] for x in native.click_client.call_args_list],
+                         [(601,692),(581,965)])
+        with patch('src.daily_flow.activities.monotonic', side_effect=(n/10 for n in range(200))):
+            native, status = self.simulate([before]*2+[blurry]*50, 'vine')
+        self.assertIn('未确认出牌或弃牌次数减少', status)
+        native.click_client.assert_called_once()
 
     def test_vine_reset_selection_is_not_an_action_receipt(self):
         for action, label, point, count in [('play', '出牌·散证', (1117,692), 'plays'),

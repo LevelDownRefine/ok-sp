@@ -83,6 +83,19 @@ class VineShopTest(unittest.TestCase):
         self.native.click_client.assert_not_called()
         self.assertFalse(self.journal.has_pending())
 
+    def test_unverified_first_slot_does_not_hide_a_verified_second_slot(self):
+        self.phase = 'offer'
+
+        def hit(name, x, y, r, b, threshold=.9):
+            if (name, x, y) == ('vine_shop_flush', 582, 270):
+                return (740, 320)  # 悬停时仅商品模板相似，未核对到购买与价格
+            return self.hit(name, x, y, r, b, threshold)
+
+        offer = self.shop._offer(self.frame, self.task, hit)
+        self.assertEqual(offer.point, (894,697))
+        self.assertEqual(offer.slot, (0,222))
+        self.native.click_client.assert_not_called()
+
     def test_wrong_card_animation_blocks_retry(self):
         with self.assertRaisesRegex(RuntimeError, '不重试'):
             self.run_shop(('offer',30),('offer',30),('banner',('四家族2级','120','12')))

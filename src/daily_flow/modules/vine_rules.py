@@ -53,6 +53,17 @@ def _draw_keep(cards, ranks, counted):
     """弃牌时优先留四张同族、三张同点，再考虑三张同族、双发、近顺。"""
     suits = [tuple(i for i, card in enumerate(cards) if card[1] == suit) for suit in 'RYGB']
     suit = max(suits, key=lambda group: (len(group), sum(ranks[i] for i in group)))
+    # 已有四张同族且只差一张就能组成族中秘闻，不要因保留较大的点数把这四张拆掉。
+    # 只根据可见点数检测一张缺口，不假设牌堆剩余张数或补牌顺序。
+    near = []
+    for group in suits:
+        for keep in combinations(group, 4):
+            nums = [ranks[i] for i in keep]
+            if max(nums) - min(nums) <= 4:
+                both_ends = max(nums)-min(nums) == 3 and min(nums) > 2 and max(nums) < 14
+                near.append((both_ends, sum(nums), keep))
+    if near:
+        return max(near)[2]
     if len(suit) >= 4:
         return sorted(suit, key=ranks.__getitem__, reverse=True)[:4]
     freq = Counter(ranks)
@@ -89,9 +100,10 @@ def choose(cards, discards, plays, needed=None, levels=None):
     if len(cards) != 8 or len(set(cards)) != 8 or not 1 <= plays <= 4 or not 0 <= discards <= 4:
         raise ValueError('手牌或剩余次数异常')
     options = []
-    for ix in combinations(range(8), 5):
-        kind, value, counted = score([cards[i] for i in ix], levels)
-        options.append((value, kind, tuple(ix[i] for i in counted), ix))
+    for size in (5, 4, 3, 2, 1):
+        for ix in combinations(range(8), size):
+            kind, value, counted = score([cards[i] for i in ix], levels)
+            options.append((value, kind, tuple(ix[i] for i in counted), ix))
     value, kind, keep, _ = max(options, key=lambda a: a[0])
     # 平分未证实能过关。已能超过目标时只打计分牌。
     if needed is not None and value > needed:
@@ -103,8 +115,9 @@ def choose(cards, discards, plays, needed=None, levels=None):
     if not discards or (value >= threshold and (plays > 1 or needed is None)):
         if plays > 1 and needed is not None and len(keep) < 5:
             # 帮助页允许随打不计分牌。只选重新计分后仍是同一牌型、同分的组合。
-            choices = (ix for v, k, _, ix in options if v == value and k == kind)
-            keep = max(choices, key=lambda ix: _remainder(cards, ranks, ix))
+            choices = [ix for v, k, _, ix in options if len(ix) == 5 and v == value and k == kind]
+            if choices:
+                keep = max(choices, key=lambda ix: _remainder(cards, ranks, ix))
         return 'play', keep, kind, value
     keep = _draw_keep(cards, ranks, keep)
     toss = sorted((i for i in range(8) if i not in keep), key=ranks.__getitem__)[:5]

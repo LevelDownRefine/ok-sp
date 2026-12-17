@@ -97,6 +97,17 @@ def _stage(frame, match):
     return {'page': 'stage', 'click': point, 'label': label}
 
 
+def round_win_prompt(hit, prefix='vine_'):
+    """胜利横幅、回合文字、线索与继续提示必须同帧成立。"""
+    return (not hit(prefix+'notice', 870, 355, 1050, 469, threshold=.86)
+            and not hit(prefix+'items', 837, 353, 1082, 465, threshold=.84)
+            and hit(prefix+'win_banner', 301, 454, 597, 562, threshold=.83)
+            and hit(prefix+'win_round', 345, 546, 486, 619, threshold=.84)
+            and hit(prefix+'win_ten', 433, 546, 560, 619, threshold=.84)
+            and hit(prefix+'win_clue', 1233, 397, 1540, 502, threshold=.85)
+            and hit(prefix+'blank', 800, 911, 1143, 1012, threshold=.81))
+
+
 class Player:
     def __init__(self):
         self._key = self._choice = None
@@ -135,10 +146,7 @@ class Player:
             return _stage(frame, match)
         if match('win_banner', 301, 454, 597, 562, threshold=.83):
             # 桌边回合胜利和整局结算不同。继续提示未出现时等待，不能点击中央弹窗。
-            if (match('win_round', 345, 546, 486, 619, threshold=.84)
-                    and match('win_ten', 433, 546, 560, 619, threshold=.84)
-                    and match('win_clue', 1233, 397, 1540, 502, threshold=.85)
-                    and match('blank', 800, 911, 1143, 1012, threshold=.81)):
+            if round_win_prompt(match, prefix=''):
                 self._key = None
                 return {'page': 'round_win', 'click': (960, 969), 'label': '回合胜利继续'}
             return unknown
