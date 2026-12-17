@@ -74,24 +74,32 @@ def _banner(frame, task, offer):
         return int(level[1]), int(words[1]), int(words[2])
 
 
-def _refusal(frame, task):
+def _refusal_texts(frame, task):
     """识别明确拒购语义，不能把余额不变、普通提示或询问当作拒购回执。
 
     不依赖未知弹窗坐标；只在本次购买后读取。通用文案仍需真实买满画面验证。
     """
     ocr = getattr(task, 'ocr', None)
     if not callable(ocr):
-        return ''
+        return set()
     words = ocr(frame=frame, threshold=.80, log=False, screenshot=False)
+    result = set()
     for word in words or ():
-        text = ''.join(normalize('NFKC', word.name).split())
+        name = getattr(word, 'name', None)
+        if not isinstance(name, str):
+            continue
+        text = ''.join(normalize('NFKC', name).split())
         if any(w in text for w in ('是否', '确认', '?', '未达', '尚未')):
             continue
         if re.search(r'(?:无法购买|不能购买|不可购买|已售罄|'
                      r'(?:购买次数|升级次数|等级)(?:已)?(?:达到|达|至)(?:最大|最高)?上限|'
                      r'(?:已达到|已达)(?:最大|最高)等级|等级已满)', text):
-            return text
-    return ''
+            result.add(text)
+    return result
+
+
+def _refusal(frame, task, baseline=()):
+    return next(iter(sorted(_refusal_texts(frame, task).difference(baseline))), '')
 
 
 def handle_shop(task, native, lease, journal, read, guard):
@@ -113,9 +121,11 @@ def handle_shop(task, native, lease, journal, read, guard):
     offer = _offer(frame, task, hit)
     if not offer:
         return {}
+    refusal_baseline = _refusal_texts(frame, task)
     frame, hit = sample()
     if _offer(frame, task, hit) != offer or task.config.get(OPTION) is not True:
         return {}
+    refusal_baseline.update(_refusal_texts(frame, task))
     check()
     expected = offer.clues-COST
     plan = ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade',
@@ -147,7 +157,7 @@ def handle_shop(task, native, lease, journal, read, guard):
             debit_seen = debit_seen or (clues is not None and clues != offer.clues)
             notice = hit('vine_notice', 870, 355, 1050, 469, threshold=.86)
             if notice:
-                refused = refused or _refusal(frame, task)
+                refused = refused or _refusal(frame, task, refusal_baseline)
                 if not refused:
                     raise RuntimeError('出现额外确认提示')
                 rejected_settled = False
@@ -165,7 +175,7 @@ def handle_shop(task, native, lease, journal, read, guard):
                 if value == (old[0]+1, old[1]+offer.delta[0], old[2]+offer.delta[1]):
                     confirmed = value[1:]
                 continue
-            current_refusal = _refusal(frame, task) if old is None else ''
+            current_refusal = _refusal(frame, task, refusal_baseline) if old is None else ''
             refused = refused or current_refusal
             if refused and old is None and not debit_seen:
                 # 拒购提示后回到同一商品且余额未动，连续两帧核对后才结束记录。

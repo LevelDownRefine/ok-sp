@@ -25,6 +25,7 @@ class VineShopTest(unittest.TestCase):
         self.price = ('3','购买')
         self.label = ('同心拉格','提升同族等级,+15传闻+3可信度')
         self.refusal = ''
+        self.static_refusal = ''
         self.enterContext(patch.object(vine_shop, '_read', side_effect=self.ocr))
 
     def ocr(self, frame, task, x, y, r, b):
@@ -54,6 +55,8 @@ class VineShopTest(unittest.TestCase):
             self.phase, value = next(stream, ('empty', 27))
             self.task.ocr.return_value = ([SimpleNamespace(name=self.refusal)]
                                           if self.phase in ('notice','toast') else [])
+            if self.static_refusal:
+                self.task.ocr.return_value.append(SimpleNamespace(name=self.static_refusal))
             if self.phase=='banner':
                 self.banner = value
             else:
@@ -145,6 +148,24 @@ class VineShopTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '不重试'):
             self.run_shop(('offer',30),('offer',30),*([('offer',30)]*60))
         self.assertTrue(self.journal.has_pending())
+
+    def test_preexisting_refusal_text_is_not_new_purchase_receipt(self):
+        self.static_refusal = '无法购买'
+        with self.assertRaisesRegex(RuntimeError, '不重试'):
+            self.run_shop(('offer',30),('offer',30),*([('offer',30)]*60))
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_new_refusal_is_distinct_from_static_other_product_text(self):
+        self.static_refusal = '无法购买'
+        self.refusal = '购买次数已达上限'
+        self.assertEqual(self.run_shop(('offer',30),('offer',30),('notice',30),
+                                       ('offer',30),('offer',30)), {})
+        self.assertFalse(self.journal.has_pending())
+
+    def test_missing_ocr_name_is_ignored(self):
+        self.task.ocr.return_value = [SimpleNamespace(name=None), SimpleNamespace(), None]
+        self.assertEqual(self.shop._refusal(self.frame,self.task), '')
 
     def test_generic_prompt_or_question_is_not_refusal(self):
         for text in ('提示', '购买成功', '是否确认购买？', '是否无法购买', '等级尚未达到上限'):
