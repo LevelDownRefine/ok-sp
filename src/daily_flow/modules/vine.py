@@ -5,7 +5,9 @@ from src.daily_flow.modules.vine_rules import RANKS, VALUES, choose, score
 
 KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
-        'size', 'order', 'play', 'play_off', 'discard', 'rule')
+        'size', 'order', 'play', 'play_off', 'discard', 'rule', 'notice',
+        'stage_title', 'stage_rose', 'stage_rules', 'stage_progress', 'stage_finish',
+        'stage_resume', 'stage_begin', 'win_banner', 'win_round', 'win_ten', 'win_clue')
 NEEDS = tuple('vine_' + k for k in (
     *KEYS, *(p+r for p in 'rs' for r in RANKS),
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
@@ -67,6 +69,30 @@ def _result(frame, task, hit):
     return {'page': 'result', 'won': not bool(lost), 'again': again, 'next': None, 'last': None}
 
 
+def _stage(frame, match):
+    """只用最下方免费开始/继续按钮。左侧结算、进度和侧栏奖励均不交给动作层。"""
+    unknown = {'page': 'unknown'}
+    if not (match('stage_rose', 445, 793, 737, 944, threshold=.83)
+            and match('stage_rules', 1428, 154, 1608, 227)):
+        return unknown
+    progress = match('stage_progress', 1570, 886, 1748, 949)
+    finish = match('stage_finish', 1491, 946, 1627, 1030, threshold=.86)
+    resume = match('stage_resume', 1692, 950, 1861, 1031, threshold=.86)
+    begin = match('stage_begin', 1587, 950, 1750, 1031, threshold=.86)
+    if resume and progress and finish and not begin:
+        label, point = '继续游戏', resume
+    elif begin and not (resume or progress or finish):
+        label, point = '开始竞秘', begin
+    else:
+        return unknown
+    x, y = point
+    if not (975 <= y <= 1003 and abs(x-(1777 if resume else 1668)) <= 22):
+        return unknown
+    if frame[y-16:y+16, x-74:x-51, :3].mean() < 165:
+        return unknown
+    return {'page': 'stage', 'click': point, 'label': label}
+
+
 class Player:
     def __init__(self):
         self._key = self._choice = None
@@ -79,8 +105,21 @@ class Player:
         def match(name, *box, threshold=.90):
             return hit('vine_'+name, *box, threshold=threshold)
 
+        if match('notice', 870, 355, 1050, 469, threshold=.86):
+            return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
         if match('items', 837, 353, 1082, 465, threshold=.84):
             return _result(frame, task, match)
+        if match('stage_title', 62, 13, 284, 131):
+            return _stage(frame, match)
+        if match('win_banner', 301, 454, 597, 562, threshold=.83):
+            # 桌边回合胜利和整局结算不同。继续提示未出现时等待，不能点击中央弹窗。
+            if (match('win_round', 345, 546, 486, 619, threshold=.84)
+                    and match('win_ten', 433, 546, 560, 619, threshold=.84)
+                    and match('win_clue', 1233, 397, 1540, 502, threshold=.85)
+                    and match('blank', 800, 911, 1143, 1012, threshold=.81)):
+                self._key = None
+                return {'page': 'round_win', 'click': (960, 969), 'label': '回合胜利继续'}
+            return unknown
         if match('title', 56, 24, 318, 111) and match('rose', 211, 312, 517, 470):
             point = match('challenge', 1535, 871, 1810, 1012, threshold=.84)
             if point:

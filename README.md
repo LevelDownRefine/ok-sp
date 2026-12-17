@@ -14,12 +14,12 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.20 测试版" src="https://img.shields.io/badge/beta-v0.0.20-917334">
+  <img alt="v0.0.21 测试版" src="https://img.shields.io/badge/beta-v0.0.21-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
-  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.20">测试版下载</a> ·
+  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.21">测试版下载</a> ·
   <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">常规版下载</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·
@@ -39,6 +39,8 @@
 - **便携版** 下载文件名含 `-full-` 的 ZIP，完整解压并双击 `ok-sp.exe`。不要重命名启动器或拆开 data 目录。
 
 具备本地授权模板时，可以在任务页单独测试[单场自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。实验功能尚未通过实机验收，不加入一键日常。按住 **F10** 可停止当前任务输入。
+
+**v0.0.21 测试重点**　三个小游戏可以从大世界、主菜单或活动现场启动。红藤秘弈在已有进度时只选「继续游戏」，新局选「开始竞秘」，识别回合胜利后继续。战斗格挡改为同时核对中央右键图标和「化解」文字。新增流程已用实录画面回放，仍需实机验证。
 
 ## 一键日常
 

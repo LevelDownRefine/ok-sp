@@ -113,27 +113,57 @@ class LiveInput(PynputInteraction):
             if error.winerror == 87:
                 raise RuntimeError('游戏已重启，请等窗口重新连接后再启动任务') from error
             raise
-        super().__init__(capture, capture.hwnd_window, keep_on_top=False)
-        self.point = None
+        window = capture.hwnd_window
+        try:
+            super().__init__(capture, window, keep_on_top=False)
+            self.point = None
+            if refresh:
+                self._wait_initial_foreground()
+            self.check()
+        except BaseException:
+            # 构造未成功时，调用方拿不到实例来撤销注册。
+            monitors = getattr(window, 'visible_monitors', ())
+            if self in monitors:
+                monitors.remove(self)
+            raise
+
+    def _wait_initial_foreground(self):
+        # 只有新任务的首次绑定允许请求一次前台。后续模块与执行中失焦均直接停止。
+        self._check_binding()
+        deadline = time.monotonic() + 1.5
         if win32gui.GetForegroundWindow() != self.target:
             try:
                 win32gui.SetForegroundWindow(self.target)
             except pywintypes.error as exc:
                 raise RuntimeError('Windows 未允许切到前台。请从助手窗口手动启动任务。') from exc
-            time.sleep(.35)
-        self.check()
+        since = None
+        while True:
+            self._check_binding()
+            now = time.monotonic()
+            if now >= deadline:
+                raise RuntimeError('等待游戏窗口切换到前台超时，未发送输入。')
+            if win32gui.GetForegroundWindow() != self.target:
+                since = None
+            elif since is None:
+                since = now
+            elif now - since >= .1:
+                return
+            time.sleep(min(.025, deadline-now))
 
     def check_window(self, window):
         if (window.hwnd != self.target or (window.top_hwnd or window.hwnd) != self.target
                 or window.top_offset_x or window.top_offset_y or Window.identify(self.target) != self.identity):
             raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
 
-    def check(self):
+    def _check_binding(self):
         if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
             raise RuntimeError('按下 F10，停止本次前台操作')
         self.check_window(self.hwnd_window)
         if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
             raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
+
+    def check(self):
+        self._check_binding()
         if win32gui.GetForegroundWindow() != self.target:
             raise RuntimeError('所选窗口不在前台，已停止输入。')
 

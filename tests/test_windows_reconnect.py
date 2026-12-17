@@ -31,6 +31,83 @@ class ReconnectTests(unittest.TestCase):
         self.enterContext(patch.object(live.win32process, 'GetWindowThreadProcessId',return_value=(1,202)))
         self.enterContext(patch.object(live.Window, 'identify',return_value=self.current))
 
+    def simulate_focus(self, foreground):
+        self.now = 0.
+        self.win.visible_monitors = []
+        def initialize(driver, capture, window, keep_on_top):
+            self.assertFalse(keep_on_top)
+            driver.capture, driver.hwnd_window = capture, window
+            window.visible_monitors.append(driver)
+        def wait(seconds):
+            self.now += seconds
+            self.assertLess(self.now, 1.6)
+        self.enterContext(patch.object(live, 'WindowsGraphicsCaptureMethod', SimpleNamespace))
+        self.enterContext(patch.object(live.PynputInteraction, '__init__', initialize))
+        self.enterContext(patch.object(live, 'integrity', return_value=0))
+        self.enterContext(patch.object(live, 'LOCK', SimpleNamespace(exists=lambda: False)))
+        self.enterContext(patch.object(live, 'time', SimpleNamespace(monotonic=lambda: self.now, sleep=wait)))
+        self.enterContext(patch.object(live.win32gui, 'GetForegroundWindow', side_effect=foreground))
+        self.activate = self.enterContext(patch.object(live.win32gui, 'SetForegroundWindow'))
+        self.key = self.enterContext(patch.object(live.win32api, 'GetAsyncKeyState', return_value=0))
+
+    def test_slow_or_flickering_focus_only_requested_once(self):
+        self.simulate_focus(lambda: 20 if .2 <= self.now < .25 or self.now >= .65 else 7)
+        driver = live.LiveInput(self.capture, refresh=True)
+        self.activate.assert_called_once_with(20)
+        self.assertGreaterEqual(self.now, .75)
+        self.assertLess(self.now, 1.5)
+        with patch.object(live.win32gui, 'GetForegroundWindow', return_value=7):
+            with self.assertRaisesRegex(RuntimeError, '不在前台'):
+                driver.check()
+            with self.assertRaisesRegex(RuntimeError, '不在前台'):
+                live.LiveInput(self.capture, refresh=False)
+        self.activate.assert_called_once_with(20)
+        self.assertEqual(self.win.visible_monitors, [driver])
+
+    def test_start_timeout_removes_monitor_and_f10_aborts(self):
+        self.simulate_focus(lambda: 7)
+        with self.assertRaisesRegex(RuntimeError, '前台超时'):
+            live.LiveInput(self.capture, refresh=True)
+        self.assertAlmostEqual(self.now, 1.5)
+        self.assertFalse(self.win.visible_monitors)
+        self.key.return_value = 0x8000
+        with self.assertRaisesRegex(RuntimeError, 'F10'):
+            live.LiveInput(self.capture, refresh=True)
+        self.assertFalse(self.win.visible_monitors)
+        self.activate.assert_called_once_with(20)
+
+    def test_active_window_no_request_and_wgc_switch_interrupts_wait(self):
+        self.simulate_focus(lambda: 20)
+        driver = live.LiveInput(self.capture, refresh=True)
+        self.activate.assert_not_called()
+        self.assertGreaterEqual(self.now, .1)
+        self.key.side_effect = lambda _: setattr(self.capture, 'capture_hwnd', 10) or 0
+        with self.assertRaisesRegex(RuntimeError, 'WGC'):
+            live.LiveInput(self.capture, refresh=True)
+        self.assertEqual(self.win.visible_monitors, [driver])
+        self.activate.assert_not_called()
+
+    def test_foreground_refusal_does_not_retry_or_leak(self):
+        self.simulate_focus(lambda: 7)
+        self.activate.side_effect = live.pywintypes.error(5, 'SetForegroundWindow', 'denied')
+        with self.assertRaisesRegex(RuntimeError, 'Windows 未允许'):
+            live.LiveInput(self.capture, refresh=True)
+        self.activate.assert_called_once_with(20)
+        self.assertFalse(self.win.visible_monitors)
+        self.assertEqual(self.now, 0.)
+
+    def test_stable_foreground_still_rejects_cursor_drift_or_occlusion(self):
+        self.simulate_focus(lambda: 20)
+        driver = live.LiveInput(self.capture, refresh=True)
+        driver.point = (100, 100)
+        with patch.object(live.win32gui, 'ClientToScreen', return_value=(300, 300)), \
+             patch.object(live.win32gui, 'GetCursorPos', side_effect=[(299, 300), (300, 300)]), \
+             patch.object(live.win32gui, 'WindowFromPoint', return_value=7):
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, '光标偏移或目标被遮挡'):
+                    driver.clickable()
+        self.activate.assert_not_called()
+
     def test_reconnect_only_before_first_module(self):
         adapter = windows.地产前台键鼠(self.capture,self.win)
         with patch.object(og,'executor',SimpleNamespace(is_executor_thread=lambda: True)), \

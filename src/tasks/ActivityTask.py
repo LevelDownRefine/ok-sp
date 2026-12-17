@@ -1,4 +1,4 @@
-"""独立活动入口。只从已打开的目标活动开始。"""
+"""独立活动入口。支持大世界、主菜单或现场接手。"""
 from ok import BaseTask
 from ok.ui.qt.kit import icon
 
@@ -13,7 +13,7 @@ class _ActivityTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.name = self.title
         self.icon = icon('scan')
-        self.description = f'从{self.start_page}启动。结算不领取消耗空闲行程的奖励。'
+        self.description = f'从大世界、主菜单、{self.start_page}启动。结算不领取消耗空闲行程的奖励。'
         self.default_config.update({'通关后进入下一关': True, '当前关为末关': False,
                                     '末关额外次数': 0, '总超时（秒）': 900})
         self.config_type['末关额外次数'] = {'min': 0, 'max': 30}
@@ -42,7 +42,7 @@ class CoffeeTask(_ActivityTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = '在咖啡机 F 提示、「理论与实践」或营业中启动。默认只做一局。领奖须开启并设置行程上限，每次 20。'
+        self.description = '从大世界、主菜单、咖啡机或营业中启动。默认只做一局。领奖须开启并设置行程上限，每次 20。'
         self.default_config.update({'本轮最多局数': 1, '自动领取咖啡奖励': False, '本轮空闲行程上限': 0})
         self.config_type['本轮最多局数'] = {'min': 1, 'max': 31}
         self.config_type['本轮空闲行程上限'] = {'min': 0, 'max': 300}
@@ -50,7 +50,7 @@ class CoffeeTask(_ActivityTask):
 
 class VineTask(_ActivityTask):
     title, mode, player = '红藤秘弈', 'vine', vine.Player
-    start_page = '「红蔷薇」挑战页或牌局中'
+    start_page = '「红蔷薇」关卡选择或牌局中'
     templates = ['sp_auto_'+key for key in vine.NEEDS]
 
 
@@ -62,7 +62,7 @@ class RidingTask(_ActivityTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.default_config['仅测试首圈'] = True
-        self.description = '从已选白日大道教堂北区或首圈启动。默认过首圈后停手，请及时接管。'
+        self.description = '从大世界、主菜单或白日大道教堂北区赛前及首圈启动。默认过首圈后停手，请及时接管。'
 
     def run(self):
         self.templates = ['sp_auto_'+key for key in riding.NEEDS + (

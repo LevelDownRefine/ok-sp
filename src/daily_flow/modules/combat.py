@@ -33,6 +33,19 @@ def _ultimate_lit(frame, dx, dy):
 SINGLE = '允许无计时单目标（0/1）'
 SINGLE_MARKS = ('single_active', 'single_active_alt', 'single_done', 'single_done_alt')
 PARRY_MARKS = ('combat_parry_bright', 'combat_parry_dark')
+PARRY_PARTS = ('combat_parry_icon', 'combat_parry_text')
+
+
+def center_parry(hit):
+    # 仅匹配固定的鼠标右键图标和下方文字，避开两者之间的角色衣服或火光。
+    icon = hit(PARRY_PARTS[0], 947, 689, 973, 721, threshold=.90)
+    if icon:
+        text = hit(PARRY_PARTS[1], 940, 723, 981, 751, threshold=.75)
+        if text and abs(icon[0]-text[0]) <= 5 and 22 <= text[1]-icon[1] <= 37:
+            return True
+    # 保留旧包中已确认的、同时包含图标和文字的亮底和暗底模板。
+    return any(hit(name, 920, 668, 1001, 770, threshold=threshold)
+               for name, threshold in zip(PARRY_MARKS, (.94, .88)))
 
 
 class Player:
@@ -103,8 +116,7 @@ class Player:
                          for name in ('parry', 'dodge'))
         # 简化模式时缓：必须是居中鼠标右键图案和「化解」提示。背景闪光不参与判断。
         if getattr(task, 'config', {}).get(OPTIONAL['parry']) is True:
-            parry |= any(hit(name, 920, 668, 1001, 770, threshold=threshold)
-                         for name, threshold in zip(PARRY_MARKS, (.94, .88)))
+            parry |= center_parry(hit)
         if parry and dodge:
             return unknown
         e = right('e_lit', (1775, 834, 1844, 909), .77)
@@ -136,7 +148,8 @@ def prompt_regions(features, config):
         key = 'sp_auto_combat_'+name+'_prompt'
         if config.get(option) is not True:
             continue
-        if name == 'parry' and all(features.feature_exists('sp_auto_'+k) for k in PARRY_MARKS):
+        if name == 'parry' and any(all(features.feature_exists('sp_auto_'+k) for k in group)
+                                   for group in (PARRY_PARTS, PARRY_MARKS)):
             continue
         if not features.feature_exists(key):
             raise RuntimeError('缺少已核验的预警模板：'+key)
@@ -395,6 +408,9 @@ def run_combat(task, native, lease, journal):
     entered = False
     first_mode = None
     total = 0
+    parries = 0
+    prompts = 0
+    previous_prompt = False
 
     def guard():
         exit_policy = getattr(task, 'check_exit_policy', None)
@@ -439,6 +455,11 @@ def run_combat(task, native, lease, journal):
             evidence.observe(state, now)
             if state['page'] in ('settlement', 'error'):
                 return state['label'] + '，已停止单场任务'
+            if state['page'] == 'combat':
+                if state['parry'] and not previous_prompt:
+                    prompts += 1
+                    task.info_set('化解提示段数', prompts)
+                previous_prompt = state['parry']
             action = decision.next_action(state, task.config, now)
             if action != 'attack':
                 attack_hold.stop()
@@ -454,8 +475,10 @@ def run_combat(task, native, lease, journal):
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
+                started = False
                 if action == 'attack':
-                    total += int(attack_hold.start(native, guard))
+                    started = attack_hold.start(native, guard)
+                    total += int(started)
                 else:
                     def attempted():
                         stamp = monotonic()
@@ -463,7 +486,10 @@ def run_combat(task, native, lease, journal):
                         decision.attempted(action, stamp)
                     send_action(native, action, guard, on_attempt=attempted)
                     total += 1
-                if action != 'attack' or total == 1:
+                    if action == 'parry':
+                        parries += 1
+                        task.info_set('右键派发次数', parries)
+                if action != 'attack' or (total == 1 and started):
                     task.info_set('上次操作意图', {'lock': '中键锁敌', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
                                              'ultimate_ready': '大招 Q', 'skill_ready': '技能 E'}[action])
             report = evidence.report()
@@ -482,3 +508,4 @@ def run_combat(task, native, lease, journal):
         finally:
             evidence.finish()
             task.info_set('技能回执', evidence.report())
+            task.info_set('格挡统计', f'提示 {prompts} 段，右键派发 {parries} 次，格挡结果未核验')

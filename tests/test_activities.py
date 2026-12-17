@@ -102,6 +102,20 @@ class ActivityCases(unittest.TestCase):
         fake, _ = self.simulate([dict(prompt, keys=('space',))])
         fake.activity_keys.assert_not_called()
 
+    def test_vine_resume_and_round_confirmation_are_distinct(self):
+        self.assertFalse(point_allowed('vine', 'stage', (1558, 989)))  # 未完成局的「结算」
+        for label, x in [('继续游戏', 1777), ('开始竞秘', 1668)]:
+            stage = dict(page='stage', label=label, click=(x, 988))
+            start = dict(page='round', label='回合开始', click=(960,969))
+            play = dict(page='hand', label='出牌·同族', action='play', plays=4, click=(1117,692))
+            win = dict(page='round_win', label='回合胜利继续', click=(960,969))
+            shop = dict(page='shop', label='下一回合', click=(1209,968))
+            done = dict(page='stuck', label='停止')
+            native,_ = self.simulate([stage]*3+[start]*2+[play]*2+[win]*4+[shop]*2+
+                                     [start]*2+[play]*2+[done], 'vine')
+            self.assertEqual([c.args[0] for c in native.click_client.call_args_list],
+                             ['activity_'+k for k in ('stage','round','hand','round_win','shop','round','hand')])
+
     def test_vine_reset_selection_is_not_an_action_receipt(self):
         for action, label, point, count in [('play', '出牌·散证', (1117,692), 'plays'),
                                             ('discard', '弃牌', (601,692), 'discards')]:

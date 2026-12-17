@@ -12,6 +12,8 @@ AREAS = {
                'beans': [(1490,260,1815,524), (1590,953,1742,1023)],
                'extras': [(1490,260,1815,750), (1590,953,1742,1023)]},
     'vine': {'challenge': [(1535,871,1810,1012)], 'round': [(800,911,1143,1012)],
+             'stage': [(1745,975,1810,1004),(1638,975,1698,1004)],
+             'round_win': [(940,953,981,986)],
              'hand': [(576,672,621,711),(1099,672,1143,711)],
              'shop': [(1175,942,1248,996)]},
     'riding': {'setup': [(1421,905,1605,1001)], 'score': [(935,1001,990,1040)]},
@@ -81,6 +83,7 @@ def result_route(state, mode, hit, advance, repeats, marked_last):
 
 
 def run_activity(task, native, lease, journal, mode, player_cls, templates):
+    from src.daily_flow.modules import activity_nav
     deadline = monotonic() + int(task.config['总超时（秒）'])
     repeats = int(task.config['末关额外次数'])
     marked_last = task.config['当前关为末关'] is True
@@ -95,6 +98,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
     gate = FrameGate()
     player = player_cls()
     previous = last_click = None
+    starting = True
     pending_hand = None
     played = False
     checked = False
@@ -135,6 +139,17 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
         hit = matcher(frame)
         state = player.step(frame, task, hit)
         page = state['page']
+        if starting and page == 'unknown':
+            first = activity_nav.observe(mode, frame, task, hit)
+            if first:
+                status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, matcher)
+                if status:
+                    return status
+                starting = False
+                changed = last_seen = monotonic()
+                continue
+        elif page not in ('unknown', 'transition'):
+            starting = False
         if page != 'result':
             result_before = None
         guard()
@@ -142,7 +157,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
         if page in ('unknown', 'transition'):
             previous = None
             if now - last_seen > 18:
-                return '未确认活动画面，停止操作'
+                return '未确认活动画面，停止操作' if not last_click else f'「{last_click[1]}」后未确认活动画面，已停止'
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):
@@ -199,7 +214,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
             if not route:
                 return f'到达结算页，已停止。本轮核验消耗 {spent} 点空闲行程'
             label, point = route
-        if page in ('race','hand','beans','extras','brew','foam','round','shop','finish','score'):
+        if page in ('race','hand','beans','extras','brew','foam','round','round_win','shop','finish','score'):
             played = True
         signature = (page, label, point, state.get('cards'), state.get('selected'),
                      state.get('plays'), state.get('discards'))
@@ -210,7 +225,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                 if identity == last_click and now-changed > 7:
                     return '点击后界面未变化，已停止'
                 previous = signature
-                task.sleep(.06)
+                task.sleep(.25 if mode == 'vine' and page == 'stage' else .06)
                 continue
             if page != 'result' and not point_allowed(mode, page, point):
                 return '操作目标超出已确认区域'
@@ -239,7 +254,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
                 if page == 'hand' and point[1] == 692:
                     counter = 'plays' if state['action'] == 'play' else 'discards'
                     pending_hand = (counter, state[counter])
-                elif page in ('round', 'shop', 'result'):
+                elif page in ('round', 'round_win', 'shop', 'result'):
                     pending_hand = None
             task.info_set('当前操作', label)
             last_click, changed = identity, now
