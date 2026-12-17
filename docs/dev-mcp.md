@@ -15,4 +15,4 @@ python tools/dev_mcp.py
 3. 只改了注册任务所在文件时，可调用 `reload_tasks` 并传入 `list_tasks` 给出的 ID，例如 `src.tasks.HotelTask.HotelTask`。等状态为 `succeeded` 后再运行验证。重载本身不会执行游戏任务。
 4. 修改 `src/daily_flow/modules/` 等被导入的辅助模块、新增任务注册或修改启动配置后，先停止任务，等清理完成，再退出本次开发进程并重新启动、连接。仅重载入口任务不会刷新这些缓存。
 
-关闭时使用 Ctrl+C，或只对本次开发实例调用 `exit_process`。默认的 `logs/mcp/connection.json` 可能是历史记录，以活动实例发现结果为准。
+关闭前先断开客户端的长连接，再在开发终端按 Ctrl+C，或只对本次开发实例调用 `exit_process`。若客户端仍在连接，服务退出可能需要约 5 秒。默认的 `logs/mcp/connection.json` 可能是历史记录，以活动实例发现结果为准。

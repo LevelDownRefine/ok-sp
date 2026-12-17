@@ -19,6 +19,12 @@ def main():
     sys.path.insert(0, str(root))
     os.environ['OK_DISABLE_PYAPPIFY'] = '1'
 
+    # 子进程可能继承终端的“忽略 Ctrl+C”标志。只恢复当前开发进程的响应。
+    import win32api
+    import win32console
+    if win32console.GetConsoleWindow():
+        win32api.SetConsoleCtrlHandler(None, False)
+
     from main import create_app, register_tasks
     from src.windows import connect_game
     from ok.ui.qt.common.config import cfg
@@ -33,10 +39,14 @@ def main():
     runtime = create_app(config)
     try:
         runtime.start_mcp_server()
-        runtime.start()
+        # 3.0.26 的无界面 start() 在主线程无限期 join，Windows Python 3.12
+        # 可能一直无法处理 Ctrl+C。直接在主线程使用同一等待逻辑，不启动任务。
+        runtime.wait_task()
     finally:
-        runtime.stop_mcp_server()
-        runtime.quit()
+        try:
+            runtime.stop_mcp_server()
+        finally:
+            runtime.quit()
 
 
 if __name__ == '__main__':
