@@ -80,6 +80,8 @@ class TrainingScrollTests(unittest.TestCase):
         self.native._key_controller = lambda key: (keyboard, key)
         with self.assertRaises(RuntimeError):
             self.native.activity_keys(('w',), 2.1, self.guard)
+        with self.assertRaises(RuntimeError):
+            self.native.activity_keys(('w',), 6.1, self.guard, release_when=lambda:False)
         keyboard.press.assert_not_called()
         frame = np.zeros((1080,1920,3),np.uint8)
         track = Mock()
@@ -90,7 +92,7 @@ class TrainingScrollTests(unittest.TestCase):
                 keyboard.reset_mock()
                 self.native.capture.get_frame_for_probe = Mock(side_effect=[frame, second])
                 if second is None:
-                    _walk(self.native, self.guard, track, action, 2.1)
+                    self.assertEqual(_walk(self.native, self.guard, track, action, 6.),'取帧超时')
                 else:
                     with self.assertRaises(RuntimeError):
                         _walk(self.native, self.guard, track, action, 2.1)

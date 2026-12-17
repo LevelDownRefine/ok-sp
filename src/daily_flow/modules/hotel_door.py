@@ -1,6 +1,7 @@
 """旅馆选门只读导航；只靠近明确可见的战斗门或补给门，不操作钩索或随机事件。"""
 import re
 from math import isfinite
+from time import monotonic
 from unicodedata import normalize
 
 from src.daily_flow.modules.coffee_reward import _read
@@ -149,9 +150,35 @@ def _direction(x, kind):
     return '对准'+kind, side+'_small' if abs(offset) <= 300 else side
 
 
+def _portal(frame, x, top):
+    """只在已确认的近门下方找发光横沿、暗色门洞及两侧木框。"""
+    import numpy as np
+    area = frame[:440,x-320:x+320,:3]
+    line = area[:,280:360,1].mean(axis=1)
+    lo, hi = max(0,top-64), top+32
+    rise = line[lo+12:hi+12] - line[lo:hi]
+    y = int(rise.argmax())+lo+6
+    if rise.max() < 35 or line[y+80:y+110].mean() > 65:
+        return None
+    band = area[y+65:y+125].mean(axis=0)
+    wood = band[:,2]-band[:,0] > 42
+    edges = np.flatnonzero(np.convolve(wood.astype('int16'), np.ones(10), 'same') >= 9)
+    left, right = edges[edges<320], edges[edges>=320]
+    if not left.size or not right.size:
+        return None
+    l, r = int(left[-1]), int(right[0])
+    if l > 265 or r < 375 or not 170 <= r-l <= 500:
+        return None
+    glow = area[y+6:y+20,l+35:r-35].mean(axis=(0,1))
+    if glow[1] < 60 or glow[2]-glow[0] < 32:
+        return None
+    return x+(l+r)//2-320, y, r-l
+
+
 class DoorTrack:
     """沿用刚确认的房号、选门提示和门标。持键时只比对局部画面，不等待 OCR。"""
     kind = None
+    reason = ''
 
     @staticmethod
     def _hud(frame):
@@ -167,30 +194,86 @@ class DoorTrack:
         self.hud = tuple(line[4:-4,4:-4] for line in self._hud(frame))
         self.x, self.y = x, y
         self.mark = cv2.cvtColor(frame[y-54:y+25,x-34:x+34,:3], cv2.COLOR_BGR2GRAY)
+        # 远处战斗门逐渐放大，钩索光圈会独立移动。只缩放初次 OCR 确认的字样，
+        # 图标的颜色另作核验。补给门和字样不清晰的画面仍要求整块门标匹配。
+        text = cv2.GaussianBlur(self.mark, (5,5), 1)[54:78,11:-11]
+        self.labels = []
+        if kind == '战斗门' and text.std() >= 15:
+            for i in range(-1, 14):
+                scale = 1 + i*.08
+                self.labels.append(cv2.resize(text, None, fx=scale, fy=scale))
+        self.scale = 1
+        self.portal = None
 
-    def follow(self, frame, *, turning=False):
+    def _locate(self, frame, reach):
         import cv2
+        # 相邻帧只在当前尺寸附近搜索，不允许另一个相似目标接管跟踪。
+        labels = self.labels[max(0,self.scale-1):self.scale+2]
+        width = 50 if labels else 34
+        left, right = max(320, self.x-reach-width), min(1880, self.x+reach+width)
+        top = max(0, self.y-(80 if labels else 134))
+        bottom = min(500, self.y+(130 if labels else 105))
+        area = cv2.cvtColor(frame[top:bottom,left:right,:3], cv2.COLOR_BGR2GRAY)
+        if labels:
+            area = cv2.GaussianBlur(area, (5,5), 1)
+        threshold = .82 if labels else .72
+        found = None
+        for index, template in enumerate(labels or [self.mark], max(0,self.scale-1)):
+            scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED)
+            _, best, _, (u,v) = cv2.minMaxLoc(scores)
+            if best < threshold:
+                continue
+            scores[max(0,v-16):v+17,max(0,u-16):u+17] = 0
+            x = left+u+template.shape[1]//2
+            y = top+v+(0 if labels else 54)
+            if scores.max() >= threshold or (found and (abs(x-found[1]) > 16 or abs(y-found[2]) > 16)):
+                self.reason = '门标不唯一'
+                return None
+            if not found or best > found[0]:
+                found = best, x, y, index
+        return found
+
+    def follow(self, frame, *, turning=False, walking=False):
+        import cv2
+        self.reason = '画面无效'
         if not self.kind or frame is None or frame.shape[:2] != (1080,1920):
             return None
+        self.reason = '房号、难度或选门提示变化'
         for original, current in zip(self.hud, self._hud(frame)):
             if original.std() < 10 or cv2.matchTemplate(current, original, cv2.TM_CCOEFF_NORMED).max() < .82:
                 return None
-        # 转向后目标可横移；步行中只接受连续的小幅位移。匹配原图，不逐帧换模板。
+        # 近门字样会从顶部移出。仅持键中可延续同一门洞，不能用门框起步或转向。
+        if walking and self.portal:
+            self.reason = '近门不再可见'
+            x, top, width = self.portal
+            current = _portal(frame, x, top)
+            if not current or monotonic() > self.portal_until:
+                return None
+            cx, cy, size = current
+            if (abs(cx-960) > 90 or abs(cx-x) > 55 or cy > top+10
+                    or not width-18 <= size <= width+90):
+                return None
+            self.portal = current
+            self.reason = ''
+            return '靠近'+self.kind, 'w'
         reach = 420 if turning else 80
-        left, right = max(320, self.x-reach-34), min(1880, self.x+reach+34)
-        top, bottom = max(65, self.y-134), min(500, self.y+105)
-        area = cv2.cvtColor(frame[top:bottom,left:right,:3], cv2.COLOR_BGR2GRAY)
-        scores = cv2.matchTemplate(area, self.mark, cv2.TM_CCOEFF_NORMED)
-        _, best, _, (u,v) = cv2.minMaxLoc(scores)
-        if best < .72:
+        self.reason = '门标失配'
+        found = self._locate(frame, reach)
+        if not found:
             return None
-        scores[max(0,v-16):v+17,max(0,u-16):u+17] = 0
-        if scores.max() >= .72:
+        _, x, y, index = found
+        if abs(x-self.x) > reach or abs(y-self.y) > 80:
             return None
-        x, y = left+u+34, top+v+54
         marker = _battle_marker if self.kind == '战斗门' else _supply_marker
-        minimum_y = 170 if self.kind == '战斗门' else 145
+        minimum_y = 55 if self.kind == '战斗门' else 145
+        self.reason = '门标图案未确认'
         if not (400 <= x <= 1780 and minimum_y <= y <= 440 and marker(frame, x, y)):
             return None
-        self.x, self.y = x, y
+        self.x, self.y, self.scale = x, y, index
+        if walking and self.labels and y <= 110 and abs(x-960) <= 90:
+            portal = _portal(frame, x, y+110)
+            if portal and abs(portal[0]-960) <= 90 and abs(portal[0]-x) <= 55:
+                self.portal = portal
+                self.portal_until = monotonic()+.8
+        self.reason = ''
         return _direction(x, self.kind)

@@ -34,7 +34,7 @@ class HotelFlowTests(unittest.TestCase):
         def keys(keys, seconds, check, release_when=None):
             if keys == ('w',):
                 self.assertTrue(callable(release_when))
-                self.assertLessEqual(seconds, 2.1)
+                self.assertLessEqual(seconds, 6.)
                 task.sleep(seconds)
             record(keys[0], check)
 
@@ -111,6 +111,20 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions,['w','w'])
         _, actions = self.simulate([scene('door',(1,10),'I'),scene('door',(2,10),'I')],count=7)
         self.assertEqual(actions,['w']*4)
+
+    def test_resume_requires_two_new_matches_and_rejects_changed_prompt_or_direction(self):
+        action = ('靠近战斗门','w')
+        now = [0.]
+        task = SimpleNamespace(sleep=lambda n: now.__setitem__(0,now[0]+n))
+        def resume(frames, reason='取帧超时'):
+            track = SimpleNamespace(portal=None,reason='房号、难度或选门提示变化',
+                                    follow=Mock(side_effect=frames))
+            with patch.object(hotel,'monotonic',side_effect=lambda:now[0]):
+                return hotel._reacquire(task, lambda:(object(),None), track, action, reason)
+        self.assertTrue(resume([action,action]))
+        self.assertFalse(resume([action,None]))
+        self.assertFalse(resume([action,('对准战斗门','left_small')]))
+        self.assertFalse(resume([], '门标不唯一'))
 
     def test_highest_carries_verified_tier_across_rooms_and_blocks_conflict(self):
         mode = {'旅馆难度':'最高'}

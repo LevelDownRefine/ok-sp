@@ -66,11 +66,14 @@ class HotelDoorTest(unittest.TestCase):
         self.task.ocr.return_value = [self.marker(958)]
         self.assertEqual(hotel_door.door_action(self.frame,self.task), ('靠近战斗门','w'))
 
-    def test_tracker_requires_same_room_prompt_and_unique_centered_marker(self):
-        self.task.ocr.return_value = [self.marker(958)]
+    def tracking_hud(self):
         self.frame[150:180,60:90:4] = 220
         self.frame[245:270,60:260:5] = 205
         self.frame[295:320,80:300:6] = 215
+
+    def test_tracker_requires_same_room_prompt_and_unique_centered_marker(self):
+        self.task.ocr.return_value = [self.marker(958)]
+        self.tracking_hud()
         track = hotel_door.DoorTrack()
         action = hotel_door.door_action(self.frame,self.task,track=track)
         self.assertEqual(track.follow(self.frame), action)
@@ -87,6 +90,47 @@ class HotelDoorTest(unittest.TestCase):
         moved[:,320:] = 0
         self.assertIsNone(track.follow(moved))
         self.assertEqual(self.task.ocr.call_count,1)
+
+    def test_walk_scales_original_text_and_stops_on_hidden_or_duplicate_marker(self):
+        import cv2
+        self.tracking_hud()
+        self.task.ocr.return_value = [self.marker(960)]
+        cv2.putText(self.frame, 'AB', (943,268), cv2.FONT_HERSHEY_SIMPLEX, .65, (255,255,255), 2)
+        track = hotel_door.DoorTrack()
+        action = hotel_door.door_action(self.frame,self.task,track=track)
+        for scale in (1., 1.08, 1.16, 1.24, 1.32, 1.4):
+            fresh = self.frame.copy()
+            fresh[:,320:] = 0
+            text = cv2.resize(self.frame[250:274,937:983], None, fx=scale, fy=scale)
+            start = 960-text.shape[1]//2
+            fresh[250:250+text.shape[0],start:start+text.shape[1]] = text
+            self.assertIsNone(track.follow(fresh,walking=True))
+            fresh[200:220,940:980] = self.frame[200:220,940:980]
+            self.assertEqual(track.follow(fresh,walking=True),action)
+        fresh[:,1000:1070] = fresh[:,925:995]
+        self.assertIsNone(track.follow(fresh,walking=True))
+        self.assertEqual(track.reason, '门标不唯一')
+
+    def test_close_portal_needs_hud_both_sides_and_short_deadline(self):
+        self.tracking_hud()
+        self.frame[181:202,850:1070] = (60,95,126)
+        self.frame[220:320,820:850] = self.frame[220:320,1070:1100] = (20,35,100)
+        track = hotel_door.DoorTrack()
+        track.lock(self.frame,960,200,'战斗门')
+        self.assertIsNone(track.follow(self.frame,walking=True))
+        track.portal = hotel_door._portal(self.frame,960,180)
+        self.assertIsNotNone(track.portal)
+        track.portal_until = 5
+        with patch.object(hotel_door,'monotonic',return_value=4.9):
+            self.assertIsNone(track.follow(self.frame))
+            self.assertEqual(track.follow(self.frame,walking=True),('靠近战斗门','w'))
+            for region in ((220,320,820,850),(180,205,850,1070),(290,325,0,320)):
+                t,b,l,r = region
+                changed = self.frame.copy()
+                changed[t:b,l:r] = 0
+                self.assertIsNone(track.follow(changed,walking=True))
+        with patch.object(hotel_door,'monotonic',return_value=5.1):
+            self.assertIsNone(track.follow(self.frame,walking=True))
 
     def test_split_prompt_requires_exact_text_and_a_remaining_room(self):
         self.words[(20,280,510,335)] = ('选择一扇门', '进入下一房间')

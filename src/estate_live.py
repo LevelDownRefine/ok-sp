@@ -341,7 +341,7 @@ class LiveInput(PynputInteraction):
         elif keys == ('f',):
             allowed = seconds == .06 and release_when is None
         elif keys == ('w',) and release_when is not None:
-            allowed = callable(release_when) and 0 < seconds <= 2.1
+            allowed = callable(release_when) and 0 < seconds <= 6.
         else:
             allowed = keys in (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift')) and 0 < seconds <= .12
         if not allowed:

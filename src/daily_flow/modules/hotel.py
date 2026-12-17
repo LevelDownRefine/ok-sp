@@ -10,6 +10,9 @@ from src.daily_flow.modules.coffee_reward import _read
 from src.daily_flow.modules.reward_ui import Feature, unique_hit
 from src.vision import private_screenshot
 
+ROOM_WALK_SECONDS = 8.
+WALK_SECONDS = 6.
+
 
 class _ChangedBeforeClick(Exception):
     """鼠标移到目标后画面改变，尚未点击。"""
@@ -18,15 +21,43 @@ class _ChangedBeforeClick(Exception):
 def _walk(native, guard, track, action, seconds):
     """按住 W 时只取有时限的新帧；任何异常都由 hold_keys 的退出栈松键。"""
     gate = FrameGate()
+    reason = '达到本段时限'
 
     def release():
-        live = native.capture.get_frame_for_probe(.045)
+        nonlocal reason
+        live = native.capture.get_frame_for_probe(.080)
         if live is None:
+            reason = '取帧超时'
             return True
         frame = gate.accept(live, client_size=native.size)
-        return track.follow(frame) != action
+        if track.follow(frame, walking=True) != action:
+            reason = track.reason or '门标偏离'
+            return True
+        return False
 
     native.activity_keys(('w',), seconds, guard, release_when=release)
+    return reason
+
+
+def _reacquire(task, sample, track, action, reason):
+    """松键后短暂等待特效消退；只有连续两帧重新确认原目标才能恢复。"""
+    transient = ('门标失配', '门标图案未确认')
+    if reason not in (*transient, '取帧超时') or track.portal:
+        return False
+    start = monotonic()
+    matched = False
+    while monotonic()-start < .65:
+        task.sleep(.03)
+        current = track.follow(sample()[0])
+        if current == action:
+            if matched and (reason == '取帧超时' or monotonic()-start >= .32):
+                return monotonic()-start < .7
+            matched = True
+        elif current or track.reason not in transient:
+            return False
+        else:
+            matched = False
+    return False
 
 
 def _same_step(old, new):
@@ -97,7 +128,7 @@ def run_hotel(task, native, lease, journal):
     last_tier_room = None
     previous = last_entry = last_problem = None
     turns = seeks = steps = scrolls = misses = 0
-    remaining_walk = 4.2  # 沿用原先每房 35 × 0.12 秒的前进上限。
+    remaining_walk = ROOM_WALK_SECONDS
     retries = {}
     last_sent = {}
     missing_mode = False
@@ -166,7 +197,7 @@ def run_hotel(task, native, lease, journal):
         last_tier_room = raw if expected and tier == expected else None
         if run.observe(raw):
             turns = seeks = steps = 0
-            remaining_walk = 4.2
+            remaining_walk = ROOM_WALK_SECONDS
             if not run.sent:
                 retries.clear()
                 last_sent.clear()
@@ -302,12 +333,15 @@ def run_hotel(task, native, lease, journal):
                     label, target = action
                     if target == 'w':
                         started = monotonic()
-                        _walk(native, guard, track, action, min(2.1, remaining_walk))
+                        why = _walk(native, guard, track, action, min(WALK_SECONDS, remaining_walk))
                         elapsed = monotonic()-started
                         remaining_walk -= max(.12, elapsed)
                         run.door_walked = True
                         steps += 1
-                        task.info_set('旅馆连续前进', f'{elapsed:.2f} 秒')
+                        task.info_set('旅馆连续前进', f'{elapsed:.2f} 秒，{why}，本房剩余 {max(0,remaining_walk):.2f} 秒')
+                        if (attempt < 3 and remaining_walk > 0 and steps < 35
+                                and _reacquire(task, sample, track, action, why)):
+                            continue
                         break
                     native.training_turn(target, guard)
                     turns += 1
