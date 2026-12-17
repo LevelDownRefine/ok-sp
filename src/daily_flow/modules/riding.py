@@ -1,4 +1,4 @@
-"""白日大道教堂北区。根据当前客户区返回短按建议，本文件不操作输入设备。"""
+"""白日大道教堂北区。按当前客户区返回本帧需保持的按键，不操作输入设备。"""
 import cv2 as cv
 import numpy as np
 
@@ -65,19 +65,22 @@ def _course(frame):
     return _arrow(red > 0), _arrow(gold > 0), _rails(hsv)
 
 
-def _cruising(frame):
-    # 速度表的小数点在个位数和两位数时位置不同。只用已观察到的区间做加速判断。
-    speed = frame[971:1002, 805:873, :3]
-    bright = cv.inRange(speed, (210, 210, 210), (255, 255, 255))
-    stats = cv.connectedComponentsWithStats(bright)[2][1:]
-    dots = [int(x) + 805 for x, y, w, h, area in stats
-            if 3 <= w <= 6 and 3 <= h <= 6 and 19 <= y <= 23 and area >= 10]
-    return len(dots) == 1 and 840 <= dots[0] <= 849
-
-
 def _energy(frame):
-    bar = frame[1034:1041, 793:1126, :3].astype(np.int16)
-    return ((bar[:, :, 1] > 142) & (bar[:, :, 1] - bar[:, :, 2] > 8)).mean() > .38
+    """估计底部绿条剩余百分比。右端是白色渐变，不能只数绿色像素。"""
+    blue, green, red = frame[1034:1041, 787:1134, :3].mean(axis=0).T
+    filled = (green > 169) & (blue > 113) & (red > 90)
+    # 跳过压缩噪点，连续三列变暗才算终点。后方大片亮斑视为遮挡。
+    dark = ~filled
+    breaks = np.flatnonzero(dark[:-2] & dark[1:-1] & dark[2:])
+    end = int(breaks[0]) if len(breaks) else len(filled)
+    if filled[end+4:].sum() > 8:
+        return None
+    if end <= 5:
+        return 0 if (green < 110).mean() > .90 else None
+    left = min(62, end)
+    if (green[:left] - red[:left] > 22).mean() < .58:
+        return None
+    return round(100*end/len(filled))
 
 
 def _menu(frame, find):
@@ -124,6 +127,7 @@ class Player:
         self.last = None
         self.turn = 0
         self.stopped = 0
+        self.boosting = False
         self.first_frames = 0
         self.crossing = False
         self.missed_lap = 0
@@ -161,6 +165,7 @@ class Player:
             return self.lap_result
         if frame is None or frame.shape[:2] != (1080, 1920):
             self.turn = 0
+            self.boosting = False
             return {'page': 'unknown'}
 
         def find(key, x, y, r, b, threshold=.90):
@@ -175,12 +180,14 @@ class Player:
             if single:
                 gate = self._lap(find)
                 if gate is not None:
+                    self.boosting = False
                     if gate['page'] != 'transition':
                         self.lap_result = gate
                     return gate
             return self._ride(frame, find)
         self.turn = 0
         self.stopped = 0
+        self.boosting = False
         if single and (self.first_frames or self.crossing):
             self.missed_lap += 1
             if self.missed_lap < 3 and not self.crossing:
@@ -208,7 +215,6 @@ class Player:
         sign = red if red[0] >= yellow[0] else yellow
         strong = sign[0] >= 19
         turn = 0
-        straight = False
         label = '前行'
         if strong or (sign[0] >= 10 and sign[1] == self.turn):
             turn = sign[1]
@@ -218,8 +224,6 @@ class Player:
             if abs(delta) > 26:
                 turn = 1 if delta > 0 else -1
                 label = '护栏纠偏'
-            else:
-                straight = abs(delta) < 19 and sign[0] < 6
         elif left > 164 and right < 0:
             turn, label = 1, '避开左护栏'
         elif 0 <= right < 316 and left < 0:
@@ -228,6 +232,12 @@ class Player:
             turn, label = 0, '回正'
         self.turn = turn
         zero = find('zero', 802, 964, 870, 1009, .93)
+        energy = _energy(frame)
+        # 满条再起按，消耗期间保持，余量低、碰停或读数丢失时立即松开。
+        # 转向只更换方向键，不打断已经开始的加速。
+        self.boosting = bool(energy is not None and not zero
+                             and (energy >= 99 or (self.boosting and energy > 8))
+                             and find('ms', 859, 966, 931, 1018, .83))
         self.stopped = self.stopped + 1 if zero else 0
         if self.stopped >= 12:
             return {'page': 'stuck', 'label': '速度持续为零，请人工接管'}
@@ -235,7 +245,8 @@ class Player:
         if turn:
             keys.append('a' if turn < 0 else 'd')
             label += '左转' if turn < 0 else '右转'
-        elif straight and _energy(frame) and _cruising(frame) and find('ms', 859, 966, 931, 1018, .83):
+        if self.boosting:
             keys.append('shift')
-            label = '直道加速'
-        return {'page': 'race', 'keys': tuple(keys), 'seconds': .12 if strong else .08, 'label': label}
+            label = label + '加速' if turn else '前行加速'
+        return {'page': 'race', 'keys': tuple(keys), 'seconds': .12 if strong else .08,
+                'label': label, 'energy': energy}

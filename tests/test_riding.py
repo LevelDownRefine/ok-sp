@@ -1,8 +1,9 @@
 import unittest
+from unittest.mock import patch
 
 try:
     import numpy as np
-    from src.daily_flow.modules.riding import Player, _arrow
+    from src.daily_flow.modules.riding import Player, _arrow, _energy
 except ModuleNotFoundError as error:
     if error.name not in ('numpy', 'cv2'):
         raise
@@ -48,6 +49,47 @@ class RidingTests(unittest.TestCase):
             last = self.step('laps', 'time', 'hoof', 'shift', 'zero')
         self.assertEqual(last['page'], 'stuck')
         self.assertNotIn('keys', last)
+
+    def energy_bar(self, percent):
+        bar = self.frame[1034:1041, 787:1134]
+        bar[:] = (44, 42, 40)
+        end = round(bar.shape[1]*percent/100)
+        bar[:, :end] = (165, 220, 144)
+        bar[:, 265:end] = (248, 252, 250)
+
+    def test_boost_until_low_then_wait_for_full_bar(self):
+        race = ('laps', 'time', 'hoof', 'shift', 'ms')
+        for percent, boost in ((65, False), (100, True), (74, True), (21, True),
+                               (8, False), (90, False), (100, True), (0, False)):
+            self.energy_bar(percent)
+            result = self.step(*race)
+            self.assertEqual(result['energy'], percent)
+            self.assertEqual('shift' in result['keys'], boost)
+
+    def test_steering_does_not_reset_shift_but_interruption_does(self):
+        race = ('laps', 'time', 'hoof', 'shift', 'ms')
+        self.energy_bar(100)
+        self.assertEqual(self.step(*race)['keys'], ('w', 'shift'))
+        self.energy_bar(60)
+        with patch('src.daily_flow.modules.riding._course', return_value=((36, -1), (0, 0), (-1, -1))):
+            self.assertEqual(self.step(*race)['keys'], ('w', 'a', 'shift'))
+        self.assertNotIn('keys', self.step('finish'))
+        self.assertEqual(self.step(*race)['keys'], ('w',))
+        self.energy_bar(100)
+        self.assertIn('shift', self.step(*race)['keys'])
+        self.assertNotIn('shift', self.step(*race, 'zero')['keys'])
+        self.assertNotIn('shift', self.step(*race[:-1])['keys'])
+
+    def test_obscured_or_plain_white_bar_cannot_boost(self):
+        race = ('laps', 'time', 'hoof', 'shift', 'ms')
+        self.energy_bar(100)
+        self.assertIn('shift', self.step(*race)['keys'])
+        self.frame[1034:1041, 905:965] = 30
+        self.assertIsNone(_energy(self.frame))
+        self.assertNotIn('shift', self.step(*race)['keys'])
+        self.frame[1034:1041, 787:1134] = 250
+        self.assertIsNone(_energy(self.frame))
+        self.assertNotIn('shift', self.step(*race)['keys'])
 
     def test_result_never_exposes_paid_button_or_guesses_last_stage(self):
         self.assertEqual(self.step('success', 'best', 'cost', 'again')['page'], 'unknown')
