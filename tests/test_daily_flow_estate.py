@@ -14,6 +14,7 @@ from src.daily_flow.contracts import ActionPlan, ModuleStatus
 from src.daily_flow.estate_runner import EstateCycleResult, FrameGate, run_estate_cycle
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules.estate import ESTATE_ALLOWED_ACTIONS, EstateModule
+from src.daily_flow.modules.estate_dispatch import RunningDispatch
 from src.estate import CITY, ESTATE, HOME, MENU, View
 from src.estate_run import BONUS, ESC, INCOME, EstateRun, button
 
@@ -323,6 +324,21 @@ class DailyUnifiedEstateTests(unittest.TestCase):
                    return_value=(View(ESTATE), income_boxes(), [])):
             task.run()
         self.assertEqual(driver.sent, [])
+
+    def test_resuming_on_running_dispatch_does_not_recall_or_reassign(self):
+        task, emit = load_task()
+        task.ocr = Mock()
+        driver = FakeDriver()
+        task.executor = FakeExecutor(driver)
+        configure_estate_only(task)
+        with patch('src.daily_flow.modules.estate._read_estate', return_value=(View(), [], [])), \
+                patch('src.daily_flow.modules.estate.read_running_dispatch',
+                      side_effect=(RunningDispatch('公园', 43200), RunningDispatch('公园', 43198))):
+            task.run()
+        self.assertEqual(driver.sent, [])
+        item = emit.call_args.args[1].items[0]
+        self.assertEqual(item.value, 'skipped_no_work')
+        self.assertIn('未召回、未重派', str(item))
 
     def test_city_start_does_not_send_input(self):
         task, emit = load_task()

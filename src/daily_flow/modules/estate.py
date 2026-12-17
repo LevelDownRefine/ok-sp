@@ -2,6 +2,7 @@
 from time import monotonic
 
 from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.modules.estate_dispatch import RunningDispatch, read_running_dispatch
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.estate_runner import (
     EstateCycleResult,
@@ -32,7 +33,7 @@ class EstateModule:
     def _next_image(task, driver):
         gate = FrameGate()
 
-        def next_image():
+        def next_image(*, check_dispatch=False):
             driver.check()
             frame = task.next_frame()
             gate.accept(frame, task.executor)
@@ -40,16 +41,33 @@ class EstateModule:
                     or task.executor.method.hwnd_window is not driver.hwnd_window
                     or driver.hwnd_window.hwnd != driver.target):
                 raise RuntimeError('截图或绑定发生变化。')
-            return _read_estate(task, frame, .75)
+            view, boxes, logs = _read_estate(task, frame, .75)
+            if check_dispatch and view.page not in (HOME, MENU, CITY, ESTATE) and hasattr(task, 'ocr'):
+                busy = read_running_dispatch(frame, task)
+                if busy:
+                    return busy, boxes, logs
+            return view, boxes, logs
         return next_image
 
     @staticmethod
-    def _initial_page(task, next_image, lease) -> str | None:
+    def _initial_page(task, next_image, lease) -> str | RunningDispatch | None:
         previous = None
         for _ in range(2):
             lease.assert_valid()
-            view, boxes, _ = next_image()
+            view, boxes, _ = next_image(check_dispatch=True)
             check_task_runtime(task)
+            if isinstance(view, RunningDispatch):
+                if isinstance(previous, RunningDispatch):
+                    if view.name == previous.name and 0 <= previous.seconds-view.seconds <= 5:
+                        return view
+                    return None
+                if previous is not None:
+                    return None
+                previous = view
+                task.sleep(.2)
+                continue
+            if isinstance(previous, RunningDispatch):
+                return None
             if view.page not in (HOME, MENU, ESTATE) or (previous and previous.page != view.page):
                 return None
             if view.page == MENU and button(CITY, boxes) is None:
@@ -111,6 +129,12 @@ class EstateModule:
             driver = task.executor.interaction.estate_input()
             next_image = self._next_image(task, driver)
             start = self._initial_page(task, next_image, lease)
+            if isinstance(start, RunningDispatch):
+                return ModuleResult(
+                    module_id=self.module_id, title=self.title, status=ModuleStatus.SKIPPED_NO_WORK,
+                    evidence_level=self.evidence_level, returned_home=False,
+                    note=f'{start.name} 协助队伍正在执行，剩余约 {start.seconds // 60} 分钟，未召回、未重派。')
+
             if start is None:
                 return ModuleResult(
                     module_id=self.module_id,
