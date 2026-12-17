@@ -122,8 +122,11 @@ class Player:
             return unknown
         if match('title', 56, 24, 318, 111) and match('rose', 211, 312, 517, 470):
             point = match('challenge', 1535, 871, 1810, 1012, threshold=.84)
-            if point:
+            # 字样比入场动画更早可见，按下后暗底仍可匹配。排除滑入和已按下画面。
+            if (point and 1668 <= point[0] <= 1695 and 938 <= point[1] <= 941
+                    and (frame[916:965, 1521:1828, :3].min(axis=2) > 167).sum() >= 11000):
                 return {'page': 'challenge', 'click': point, 'label': '挑战红蔷薇'}
+            return unknown
         if match('start', 312, 442, 623, 581) and match('goal', 1190, 467, 1460, 605):
             point = match('blank', 800, 911, 1143, 1012, threshold=.81)
             if point:
