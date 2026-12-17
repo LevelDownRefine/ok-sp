@@ -9,7 +9,7 @@ VALUES = {
     '双发': (40, 2), '成对': (30, 2), '散证': (10, 1),
 }
 
-def score(cards):
+def score(cards, levels=None):
     """返回牌型、估分和参与计分的牌索引。A 只按高位参与顺子。"""
     if (not 1 <= len(cards) <= 5 or len(set(cards)) != len(cards)
             or any(len(c) != 2 or c[0] not in RANKS or c[1] not in 'RYGB' for c in cards)):
@@ -42,38 +42,70 @@ def score(cards):
         indices = tuple(i for i, n in enumerate(ranks) if freq[n] > 1)
     else:
         indices = tuple(range(len(cards)))
-    base, multiplier = VALUES[kind]
+    # 仅覆盖调用方已核实的本局升级，不修改下一局共用的基础表。
+    base, multiplier = levels.get(kind, VALUES[kind]) if levels else VALUES[kind]
     # 录像 56.8、88、164、250 秒的 210、356、240、21 与此估算一致。
     return kind, (base + sum(11 if ranks[i] == 14 else min(ranks[i], 10)
                              for i in indices))*multiplier, indices
 
 
-def choose(cards, discards, plays, needed=None):
-    """8 选 5 覆盖所有可附带不计分牌的组合，优先刚好够分时直接打出。"""
+def _draw_keep(cards, ranks, counted):
+    """弃牌时优先留四张同族、三张同点，再考虑三张同族、双发、近顺。"""
+    suits = [tuple(i for i, card in enumerate(cards) if card[1] == suit) for suit in 'RYGB']
+    suit = max(suits, key=lambda group: (len(group), sum(ranks[i] for i in group)))
+    if len(suit) >= 4:
+        return sorted(suit, key=ranks.__getitem__, reverse=True)[:4]
+    freq = Counter(ranks)
+    triple = max((n for n in freq if freq[n] >= 3), default=None)
+    if triple is not None:
+        return [i for i, n in enumerate(ranks) if n == triple][:3]
+    if len(suit) == 3:
+        return suit
+    pairs = sorted((n for n in freq if freq[n] == 2), reverse=True)
+    if len(pairs) >= 2:
+        return [i for i, n in enumerate(ranks) if n in pairs[:2]]
+    # 四张连续且两端都有补牌空间时，优先于只差中间一张。
+    runs = []
+    for high in range(14, 5, -1):
+        nums = [n for n in range(high-4, high+1) if n in freq]
+        if len(nums) == 4:
+            both_ends = nums[-1]-nums[0] == 3 and nums[0] > 2 and nums[-1] < 14
+            runs.append((both_ends, nums))
+    if runs:
+        return [ranks.index(n) for n in max(runs)[1]]
+    return counted
+
+
+def _remainder(cards, ranks, play):
+    # 同分组合才比较余下三张。优先留下三方、三张同族或对子。
+    rest = [i for i in range(8) if i not in play]
+    distinct = len({ranks[i] for i in rest})
+    return (distinct == 1, len({cards[i][1] for i in rest}) == 1, distinct == 2,
+            sum(ranks[i] for i in rest))
+
+
+def choose(cards, discards, plays, needed=None, levels=None):
+    """只用当前八张牌、可见次数和差分做确定性决策，不假设未知的补牌。"""
     if len(cards) != 8 or len(set(cards)) != 8 or not 1 <= plays <= 4 or not 0 <= discards <= 4:
         raise ValueError('手牌或剩余次数异常')
     options = []
     for ix in combinations(range(8), 5):
-        kind, value, counted = score([cards[i] for i in ix])
-        options.append((value, kind, tuple(ix[i] for i in counted)))
-    value, kind, keep = max(options, key=lambda a: a[0])
-    if not discards or value >= 180 or (needed is not None and value > needed):
+        kind, value, counted = score([cards[i] for i in ix], levels)
+        options.append((value, kind, tuple(ix[i] for i in counted), ix))
+    value, kind, keep, _ = max(options, key=lambda a: a[0])
+    # 平分未证实能过关。已能超过目标时只打计分牌。
+    if needed is not None and value > needed:
         return 'play', keep, kind, value
-    # 小牌先留四张同花或四张近顺，剩余留对子、高牌。永不购买或刷新。
-    groups = []
-    for suit in {c[1] for c in cards}:
-        same = tuple(i for i, c in enumerate(cards) if c[1] == suit)
-        if len(same) == 4:
-            groups.append((2, same))
-    for high in range(14, 5, -1):
-        run = {}
-        for i, c in enumerate(cards):
-            rank = RANKS.index(c[0])+2
-            if high-4 <= rank <= high:
-                run.setdefault(rank, i)
-        if len(run) == 4:
-            groups.append((1, tuple(run.values())))
-    if groups and kind != '三方':
-        keep = max(groups, key=lambda g: g[0])[1]
-    toss = sorted((i for i in range(8) if i not in keep), key=lambda i: RANKS.index(cards[i][0]))[:5]
+    ranks = [RANKS.index(c[0])+2 for c in cards]
+    # 剩余每手需超过的均分。多手时至少沿用原 180 门槛，达到最低连环 240
+    # 即可先兑现，避免为追高分把有限弃牌全部耗尽。末手不够则继续找牌。
+    threshold = max(180, min(240, (needed or 0)//plays + 1))
+    if not discards or (value >= threshold and (plays > 1 or needed is None)):
+        if plays > 1 and needed is not None and len(keep) < 5:
+            # 帮助页允许随打不计分牌。只选重新计分后仍是同一牌型、同分的组合。
+            choices = (ix for v, k, _, ix in options if v == value and k == kind)
+            keep = max(choices, key=lambda ix: _remainder(cards, ranks, ix))
+        return 'play', keep, kind, value
+    keep = _draw_keep(cards, ranks, keep)
+    toss = sorted((i for i in range(8) if i not in keep), key=ranks.__getitem__)[:5]
     return 'discard', tuple(sorted(toss)), kind, value
