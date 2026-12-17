@@ -82,7 +82,6 @@ class CoffeeExtraTest(unittest.TestCase):
         self.assertFalse(self.reward.verified(after,after))
 
 
-@unittest.skipIf(np is None, '需要本地 OpenCV 与 NumPy')
 class CoffeeClaimTest(unittest.TestCase):
     def setUp(self):
         from src.daily_flow.modules.coffee_reward import Reward, claim_once
@@ -92,7 +91,7 @@ class CoffeeClaimTest(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.journal = ActionJournal(Path(temp.name)/'daily.json', Path(temp.name)/'estate.txt')
-        self.task = SimpleNamespace(config={'自动领取咖啡奖励': True}, sleep=Mock())
+        self.task = SimpleNamespace(config={'领取次数': 1}, sleep=Mock())
         self.lease, self.guard = SimpleNamespace(assert_valid=Mock()), Mock()
         self.native = Mock()
 
@@ -102,11 +101,13 @@ class CoffeeClaimTest(unittest.TestCase):
                           lambda: next(stream, None), self.guard, budget)
 
     def test_approval_budget_and_three_fresh_observations(self):
-        for value in (None, False, 1, 'true'):
-            self.task.config['自动领取咖啡奖励'] = value
+        self.task.config = {'自动领取咖啡奖励': True, '本轮空闲行程上限': 300}
+        self.assertEqual(self.run_claim(), 0)
+        for value in (None, False, True, 0, -1, 11, 1.0, '1'):
+            self.task.config['领取次数'] = value
             self.assertEqual(self.run_claim(), 0)
-        self.task.config['自动领取咖啡奖励'] = True
-        for value in (0, 19, 20.0, True):
+        self.task.config['领取次数'] = 2
+        for value in (0, -20, 19, 21, 39, 60, 20.0, True):
             self.assertEqual(self.run_claim(budget=value), 0)
         self.guard.assert_not_called()
         for invalid in (None, self.paid, replace(self.ready, point=(960, 990)),
@@ -115,6 +116,17 @@ class CoffeeClaimTest(unittest.TestCase):
             self.assertEqual(self.run_claim(self.ready, invalid), 0)
             self.assertEqual(self.run_claim(self.ready, self.ready, invalid), 0)
         self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_multiple_claims_need_a_new_ready_screen_and_budget(self):
+        self.task.config = {'领取次数': 2, '自动领取咖啡奖励': False, '本轮空闲行程上限': 0}
+        self.assertEqual(self.run_claim(*([self.ready]*3), self.paid, self.paid, budget=40), 20)
+        self.assertEqual(self.run_claim(self.paid, budget=20), 0)
+        before = replace(self.ready, energy=240)
+        after = replace(self.paid, energy=220)
+        self.assertEqual(self.run_claim(*([before]*3), after, after, budget=20), 20)
+        self.assertEqual(self.run_claim(before, budget=0), 0)
+        self.assertEqual(self.native.click_client.call_count, 2)
         self.assertFalse(self.journal.has_pending())
 
     def test_reserved_before_single_click_and_contiguous_receipts(self):

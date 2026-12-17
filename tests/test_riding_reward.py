@@ -17,8 +17,7 @@ class RidingRewardTest(TestCase):
         root = Path(directory.name)
         self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
         self.lease = SimpleNamespace(assert_valid=Mock())
-        self.task = SimpleNamespace(config={'自动领取骑术奖励': True, '仅测试首圈': False,
-                                            '本轮空闲行程上限': 25}, sleep=Mock())
+        self.task = SimpleNamespace(config={'领取次数': 1, '仅测试首圈': False}, sleep=Mock())
         self.ready = Reward('ready', 235, (1212, 988), 25000)
         self.balance = Reward('balance', 210)
         self.paid = Reward('paid', amount=25000)
@@ -34,15 +33,27 @@ class RidingRewardTest(TestCase):
         return claim_once(self.task, self.native, self.lease, self.journal, read, self.guard, budget)
 
     def test_disabled_no_budget_and_lap_only(self):
-        for budget in (0, 24, 26, 25., True):
+        with patch.dict(self.task.config, {'自动领取骑术奖励': True, '仅测试首圈': False,
+                                          '本轮空闲行程上限': 25}, clear=True):
+            self.assertEqual(self.attempt(), 0)
+        for budget in (0, 24, 26, 25., True, 50):
             self.assertEqual(self.attempt(budget=budget), 0)
-        for name, bad in [('自动领取骑术奖励', 1), ('仅测试首圈', True), ('本轮空闲行程上限', 24)]:
+        for name, bad in [('领取次数', 0), ('领取次数', True), ('领取次数', 11), ('仅测试首圈', True)]:
             old = self.task.config[name]
             self.task.config[name] = bad
             self.assertEqual(self.attempt(), 0)
             self.task.config[name] = old
         self.guard.assert_not_called()
         self.native.click_client.assert_not_called()
+
+    def test_ten_allowed_one_per_result(self):
+        self.task.config['领取次数'] = 10
+        frames = [self.ready]*3 + [self.paid]*2
+        for invalid in (249, 251, 275, 250.0):
+            self.assertEqual(self.attempt(frames, [self.balance], budget=invalid), 0)
+        self.assertEqual(self.attempt(frames, [self.balance], budget=250), 25)
+        self.assertEqual(self.attempt([self.paid], budget=225), 0)
+        self.native.click_client.assert_called_once()
 
     def test_same_button_position_changes_from_claim_to_retry(self):
         try:
@@ -116,7 +127,7 @@ class RidingRewardTest(TestCase):
 
     def test_guard_fails_after_reservation(self):
         def cancel(name, point, guard):
-            self.task.config['自动领取骑术奖励'] = False
+            self.task.config['领取次数'] = 0
             guard()
         self.native.click_client.side_effect = cancel
         with self.assertRaisesRegex(RuntimeError, '结果不明'):
