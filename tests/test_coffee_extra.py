@@ -68,8 +68,9 @@ class CoffeeExtraTest(unittest.TestCase):
             return self.reward.read_reward(self.frame,SimpleNamespace(ocr=ocr),self.hit)
         self.keys={'complete','stars','claim','skip','again'}
         self.assertIsNone(read(('19/300',)))
-        self.assertIsNone(read(('260/300',),('消耗：','40','领取奖励')))
-        before=read(('260/300',),('消耗：','20','领取奖励'),('1/1','耗费空闲行程'),('20000',))
+        self.assertIsNone(read(('260/300',),('消耗：','40')))
+        self.assertIsNone(read(('260/300',),('消耗：','20'),('重新挑战',)))
+        before=read(('260/300',),('消耗：','20'),('领取奖励',),('1/1','耗费空闲行程'),('20000',))
         self.assertEqual(before.state,'ready')
         self.keys.add('paid')
         self.assertIsNone(read())
