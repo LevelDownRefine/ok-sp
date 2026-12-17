@@ -95,6 +95,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     advance = task.config['通关后进入下一关'] is True
     count = task.config.get('领取次数', 0)
     advanced = getattr(task, 'vine_retry', {})
+    reread_limit = advanced.get('红藤重新识别次数', 3)
+    if type(reread_limit) is not int or not 1 <= reread_limit <= 5:
+        reread_limit = 3
+    rereads = 0
+    read_pass = 0
     retry_limit = advanced.get('红藤重试次数', 3)
     retry_delay = advanced.get('红藤重试间隔（秒）', 2)
     if type(retry_limit) is not int or not 1 <= retry_limit <= 5:
@@ -165,12 +170,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             checked = True
 
         hit = matcher(frame)
+        if mode == 'vine':
+            player.read_pass = read_pass
         state = player.step(frame, task, hit)
         page = state['page']
         if race is not None and (page != 'race' or not state.get('keys')):
             race.release()
             accelerating = False
-        if starting and page == 'unknown':
+        if starting and page == 'unknown' and not state.get('reason'):
             first = activity_nav.observe(mode, frame, task, hit)
             if first:
                 status = activity_nav.navigate(mode, first, task, native, journal, guard, read_frame, matcher)
@@ -187,12 +194,36 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         now = monotonic()
         if page in ('unknown', 'transition'):
             previous = None
-            if now - last_seen > 18:
+            partial_hand = mode == 'vine' and bool(state.get('reason'))
+            if partial_hand:
+                # 桌面标志仍在，但一张牌或次数不清。重新读整帧，不沿用残缺状态。
+                starting = False
+                if rereads < reread_limit:
+                    rereads += 1
+                    read_pass = rereads
+                    task.info_set('重新识别', f"{rereads}/{reread_limit} · {state['reason']}")
+                    task.sleep(.65)
+                    continue
+            if partial_hand or now - last_seen > 18:
+                if mode == 'vine':
+                    save = getattr(task, 'screenshot', None)
+                    if callable(save):
+                        guard()
+                        cropped = frame.copy()
+                        cropped[1024:, :440] = 0
+                        save(name='红藤未识别', frame=cropped)
+                    if rereads:
+                        return f"已重新识别 {rereads} 次，{state.get('reason','未确认红藤画面')}，停止操作"
                 return '未确认活动画面，停止操作' if not last_click else f'「{last_click[1]}」后未确认活动画面，已停止'
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):
             return state['label']
+        if rereads and (page != 'hand' or previous is not None):
+            task.info_set('重新识别', f'已恢复 · 复核 {rereads} 次')
+            rereads = 0
+        if page != 'hand':
+            read_pass = 0
         last_seen = now
         point = state.get('click')
         label = state.get('label', page)
@@ -304,6 +335,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             journal.assert_clear()
             guard()
             native.click_client('activity_'+page, point, guard)
+            read_pass = 0
             retried = retried+1 if retry else 0
             if retry:
                 task.info_set('本次重试', f'{label} · {retried}/{retry_limit}')

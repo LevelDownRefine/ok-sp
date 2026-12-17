@@ -100,6 +100,7 @@ def _stage(frame, match):
 class Player:
     def __init__(self):
         self._key = self._choice = None
+        self.read_pass = 0
 
     def step(self, frame, task, hit):
         unknown = {'page': 'unknown'}
@@ -107,6 +108,12 @@ class Player:
             return unknown
 
         def match(name, *box, threshold=.90):
+            # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽。
+            if self.read_pass and len(name) == 2:
+                if name[0] in 'pad' and name[1].isdigit():
+                    threshold = max(.79, threshold - .02 * self.read_pass)
+                elif name[0] in 'rs' and name[1] in RANKS:
+                    threshold = max(.785, threshold - .015 * self.read_pass)
             return hit('vine_'+name, *box, threshold=threshold)
 
         if match('notice', 870, 355, 1050, 469, threshold=.86):
@@ -141,8 +148,8 @@ class Player:
             if point:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
-        if (not match('size', 897, 979, 1031, 1048, threshold=.86)
-                or not match('order', 282, 853, 431, 946, threshold=.85)
+        if (not match('size', 897, 979, 1031, 1048, threshold=.83)
+                or not match('order', 282, 853, 431, 946, threshold=.82)
                 or not match('discard', 623, 653, 719, 725, threshold=.81)
                 or match('rule', 831, 187, 1095, 326)):
             return unknown
@@ -151,8 +158,8 @@ class Player:
             return {'page': 'unknown', 'reason': '手牌未读全'}
         cards, raised = data
         active = bool(raised)
-        if not match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.84):
-            return unknown
+        if not match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.81):
+            return {'page':'unknown','reason':'出牌按钮未确认'}
         discards = _one(match, range(5), 'd', (693, 657, 734, 726), .84)
         plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .84)
         if discards is None or plays is None:

@@ -17,9 +17,10 @@ def create_app(config):
 
     configure(config)
     config['global_configs'] = [ConfigOption(
-        '高级', default={'红藤重试次数': 3, '红藤重试间隔（秒）': 2},
-        description='红藤秘弈仅重试未生效的挑战入口和选牌。出牌、弃牌和领奖不会重复提交。',
+        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2},
+        description='重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
         config_type={'红藤重试次数': {'min': 1, 'max': 5},
+                     '红藤重新识别次数': {'min': 1, 'max': 5},
                      '红藤重试间隔（秒）': {'min': 1, 'max': 5}},
     )]
     if not Path(cfg.path).exists():

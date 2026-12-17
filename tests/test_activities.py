@@ -142,6 +142,17 @@ class ActivityCases(unittest.TestCase):
             self.assertEqual([c.args[0] for c in native.click_client.call_args_list],
                              ['activity_'+k for k in ('stage','round','hand','round_win','shop','round','hand')])
 
+    def test_reading_retries_never_click_a_partial_hand(self):
+        partial = dict(page='unknown',reason='出牌或弃牌剩余次数未读全')
+        for n in (1,3,5):
+            native, result = self.simulate([partial]*(n+1),'vine', options={'红藤重新识别次数':n})
+            self.assertIn(f'已重新识别 {n} 次', result)
+            native.click_client.assert_not_called()
+        pick = dict(page='hand', label='选择第2张', click=(691,965),selected=(),
+                    cards=('aB','qR','qB','8Y','8B','6Y','5Y','2Y'),plays=1,discards=0)
+        native,_ = self.simulate([partial,partial,pick,partial,pick,pick,dict(page='stuck',label='停止')],'vine')
+        native.click_client.assert_called_once()
+
     def test_vine_reset_selection_is_not_an_action_receipt(self):
         for action, label, point, count in [('play', '出牌·散证', (1117,692), 'plays'),
                                             ('discard', '弃牌', (601,692), 'discards')]:
