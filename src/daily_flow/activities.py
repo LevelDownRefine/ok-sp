@@ -493,8 +493,20 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     current = player.step(fresh, task, matcher(fresh))
                     guard()
                     if page == 'hand':
+                        # 悬停动画可能让牌角短暂倾斜。只在点选单张前补读，不重发点击，
+                        # 已读出的冲突、出牌、弃牌以及页面变化均立即拦截。
+                        if card and current == {'page':'unknown','reason':'手牌未读全'}:
+                            task.info_set('牌局状态', '悬停时牌角未读全，等待核对原牌位')
+                            for _ in range(2):
+                                task.sleep(.06)
+                                fresh = read_frame()
+                                current = player.step(fresh, task, matcher(fresh))
+                                guard()
+                                if current != {'page':'unknown','reason':'手牌未读全'}:
+                                    break
                         if current != state:
-                            raise RuntimeError('红藤牌面或选中位置变化，未提交')
+                            detail = current.get('reason') or current['page']
+                            raise RuntimeError(f'红藤牌面或选中位置变化，未提交（{label}：{detail}）')
                         return
                     if page == 'result':
                         if current != state or current.get('again') != point or label != '重新挑战':

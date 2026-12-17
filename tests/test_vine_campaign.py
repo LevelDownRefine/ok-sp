@@ -100,3 +100,20 @@ class CampaignTests(unittest.TestCase):
             self.simulate([shop]*5)
             handle.assert_called_once()
             self.assertIs(handle.call_args.kwargs['strategy'], self.players[-1].strategy)
+
+    def test_hover_rereads_only_incomplete_card_without_reclick_or_submit(self):
+        hand = dict(page='hand', cards=tuple('jG 9G 7G 5R 4Y 4B 2R 2B'.split()),
+                    hand_size=8, selected=(0,), choice=(0,4,5,6,7), action='play', plays=3,
+                    discards=2, scores=(4225,8000), label='选择第5张', click=(1021,965))
+        unread = dict(page='unknown',reason='手牌未读全')
+        self.simulate([hand,hand,unread,unread,hand])
+        self.assertEqual(self.inputs,[('activity_hand',(1021,965))])
+        self.inputs.clear()
+        for changed in (dict(hand,selected=(0,2)), dict(hand,plays=2), dict(page='result'), unread):
+            with self.assertRaisesRegex(RuntimeError,'未提交'):
+                self.simulate([hand,hand,unread,unread,changed,hand])
+            self.assertFalse(self.inputs)
+        submit = dict(hand,selected=hand['choice'],click=(1117,692),label='出牌·双发')
+        with self.assertRaisesRegex(RuntimeError,'未提交'):
+            self.simulate([submit,submit,unread,submit])
+        self.assertFalse(self.inputs)

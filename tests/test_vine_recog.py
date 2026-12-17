@@ -73,6 +73,20 @@ class RecognitionTests(unittest.TestCase):
         frame[810:845, 524:570] = 240
         self.assertIsNone(recog.read_hand(frame, _hit(cards)))
 
+    def test_sloped_top_requires_same_rank_after_deskew_and_native_match(self):
+        import cv2
+        cards = tuple('jG 9G 7G 5R 4Y 4B 2R 2B'.split())
+        frame = _frame(cards, (0,))
+        x = 546+110*4
+        card = frame[790:980,x-28:x+83]
+        card[:] = cv2.warpAffine(card,cv2.getRotationMatrix2D((65,95),-6,1),(111,190))
+        self.assertEqual(recog.read_hand(frame,_hit(cards,(0,))),(cards,(0,)))
+        wrong = cards[:4]+('jY',)+cards[5:]
+        self.assertIsNone(recog.read_hand(frame,_hit(wrong,(0,))))
+        with patch.object(recog,'_rank_scores',side_effect=[
+                [(.79,'4'),(.65,'j')],[(.88,'j'),(.65,'4')]]):
+            self.assertIsNone(recog._rank(frame,x,827,recog._templates()['r']))
+
     def test_masked_slot_needs_texture_and_cannot_be_targeted(self):
         cards = (MASKED,)+CARDS[1:8]
         frame = _frame(cards, (1,))
