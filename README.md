@@ -14,12 +14,12 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.24 测试版" src="https://img.shields.io/badge/beta-v0.0.24-917334">
+  <img alt="v0.0.25 本机测试" src="https://img.shields.io/badge/local-v0.0.25-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
-  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.24">测试版下载</a> ·
+  <a href="https://github.com/Xicheng-Z/ok-sp/releases">公开版本下载</a> ·
   <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">常规版下载</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·
@@ -40,7 +40,7 @@
 
 具备本地授权模板时，可以在任务页单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
 
-**v0.0.24 测试重点**　红藤挑战和选牌未生效时，默认每隔 2 秒最多重试 3 次，可在「设置 → 高级」调整。出牌、弃牌和领奖不重试。咖啡领奖分开读取费用与按钮，减少指针干扰。
+**v0.0.25 本机测试**　红藤读不清手牌或次数时默认重新识别 3 次，和挑战、选牌未生效时的补点分开计数。咖啡到店后会根据杯子和店名判断前进，出现 F 提示后交互。
 
 一键日常可选一场直达历练。三个小游戏从大世界、主菜单或现场单独启动。设置「领取次数」后，每次扣减和奖励都核验成功才计数。默认 0 不领奖。红藤每次消耗 5 点空闲行程，失败结算也可能领取。咖啡每次 20 点，白日大道两圈每次 25 点。连续重赛仍需实机验证。
 
@@ -56,7 +56,7 @@
 3. 在「任务 → 手动」选择第一项「一键日常」。默认按城市地产、活动签到、邮件、城中漫游及足迹的顺序运行。「侦探行令」默认关闭，勾选后最后执行。需要单测时只保留目标模块。点一次「运行任务」，不要切换窗口或操作键鼠。
 4. 看结果窗或 `reports/daily/`。领取结果不明时保留 `configs/daily-pending.json` 或 `configs/estate-pending.txt` 并停止。先人工核账，确认结果后再退出助手并归档对应记录。不要换目录重复尝试。
 
-**可选历练**　「历练目标」默认为「不刷」。选中副本、开启「允许双倍领奖」并设精力上限 60 后，助手会在邮件之后、漫游之前打一场。只去支持直接快速移动的副本，按当前账号最高已解锁难度进入。看不清难度或不能直达时跳过，确认返回主菜单或大世界后继续日常。实战锻炼有完整录像回放，其余四项只验证到地图。
+**可选历练**　先选分类，再选副本，例如「日常筹备 → 实战锻炼」。允许消耗精力后每轮打一场，默认单倍 30，可选双倍 60。只去支持直接快速移动的副本，自动选择最高已解锁难度。不能直达或难度不明时尝试安全返回并继续后续日常。20 个普通副本已接入列表识别，只有实战锻炼有完整流程录像。重案回顾暂不自动开战。
 
 没有检测到游戏窗口时，使用 TapTap 国服桌面快捷方式的用户可点「启动游戏（TapTap）」。仅支持已核对的「白银之城.url」，最长等待 120 秒自动连接。登录、验证码和更新由你完成。已有窗口时仍然直接连接。连接成功后需手动运行一次任务。
 
