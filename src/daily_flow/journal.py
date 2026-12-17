@@ -74,7 +74,8 @@ class ActionJournal:
         record = self._read()
         allowed = {'signin': {'signin_claim', 'calendar_claim'},
                    'detective': {'pass_track_claim', 'pass_tasks_claim'},
-                   'mail': {'mail_claim', 'mail_all'}, 'roam': {'footprint_claim'}}
+                   'mail': {'mail_claim', 'mail_all'}, 'roam': {'footprint_claim'},
+                   'phase': {'phase_event_claim'}}
         if (not isinstance(record, dict) or record.get('token') != token
                 or module_id not in allowed or record.get('module_id') != module_id
                 or record.get('target_key') not in allowed[module_id]

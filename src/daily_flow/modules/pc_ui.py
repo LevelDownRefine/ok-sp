@@ -21,6 +21,8 @@ NEEDS = {
 
 
 def templates(mode, *, required_only=False):
+    if mode == 'phase':
+        return ['sp_auto_' + k for k in (*COMMON, 'hud_tab')]
     keys = [*COMMON, ENTRY[mode], *NEEDS[mode]]
     if not required_only:
         keys.append('hud_tab')
@@ -115,6 +117,8 @@ def read_pc(frame, task, features, mode):
     if menu or label:
         if home or not (menu and label):
             return Snapshot()
+        if mode == 'phase':
+            return page(MENU)
         box = {'signin': (375, 445, 520, 512), 'mail': (1381, 296, 1450, 357),
                'roam': (501, 445, 619, 515), 'detective': (1395, 392, 1535, 516)}[mode]
         key = ENTRY[mode]
@@ -126,6 +130,11 @@ def read_pc(frame, task, features, mode):
     roam = mode == 'roam' and hit('roam', 290, 191, 497, 281)
     training = mode == 'roam' and hit('todo_training', 26, 24, 222, 110)
     pass_header = mode == 'detective' and detective.marker(hit)
+    if mode == 'phase':
+        from src.daily_flow.modules.phase import read_phase
+        result = read_phase(frame, task)
+        if result.targets:
+            return Snapshot() if home else result
     if home:
         # 转场时有时仍能看到底层 HUD，不向输入层交付相互矛盾的目标。
         if events or mail or footer or roam or training or pass_header:
