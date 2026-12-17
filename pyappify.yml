@@ -12,6 +12,6 @@ profiles:
     requires_python: "3.12"
     requirements: "requirements.txt"
     pip_args: "--only-binary=:all: --require-hashes"
-    admin: false
+    admin: true
     use_pythonw: true
     show_add_defender: false
