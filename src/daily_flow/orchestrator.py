@@ -18,6 +18,13 @@ from src.daily_flow.contracts import (
 )
 from src.daily_flow.report import DailyReport
 
+START_AT = '从哪项开始'
+START_ALL = '从头开始'
+START_MODULES = {
+    '城市地产': 'estate', '活动签到': 'signin', '邮件': 'mail',
+    '历练': 'training', '城中漫游/足迹': 'roam', '侦探行令': 'detective',
+}
+
 
 class DailyOrchestrator:
     def __init__(self, task: Any, modules: Iterable[DailyModule], actions: ActionGateway, *,
@@ -74,6 +81,16 @@ class DailyOrchestrator:
         if not enabled:
             report.notes.append('没有启用任何模块，未执行。')
             return report.finish('no_work')
+
+        start = self.config.get(START_AT, START_ALL)
+        if start != START_ALL:
+            module_id = START_MODULES.get(start) if isinstance(start, str) else None
+            index = next((i for i, module in enumerate(enabled) if module.module_id == module_id), None)
+            if index is None or self._evidence(enabled[index]) not in AUTO_EVIDENCE:
+                report.notes.append('所选起点未启用或不支持自动执行；未运行任何模块。')
+                return report.finish('start_unavailable')
+            report.notes.append(f'从「{start}」接着运行，前面的模块未重跑。')
+            enabled = enabled[index:]
 
         try:
             lease = self.lease_manager.acquire()

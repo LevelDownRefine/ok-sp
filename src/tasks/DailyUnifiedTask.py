@@ -14,7 +14,7 @@ from src.daily_flow.modules.roam import RoamModule
 from src.daily_flow.modules.signin import SignInModule
 from src.daily_flow.modules import combat, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
-from src.daily_flow.orchestrator import DailyOrchestrator
+from src.daily_flow.orchestrator import START_ALL, START_AT, START_MODULES, DailyOrchestrator
 
 
 class DailyUnifiedTask(BaseTask):
@@ -24,7 +24,7 @@ class DailyUnifiedTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '一键日常'
-        self.description = '从大世界或主菜单开始。历练可按分类选择直达副本，每轮打一次最高已解锁难度。默认单倍 30 精力。'
+        self.description = '从大世界或主菜单开始。历练可按分类选择直达副本，每轮打一次最高已解锁难度。默认单倍 30 精力。中断后可选择从指定模块开始。'
         self.default_config.update({
             '城市地产': True,
             '活动签到': True,
@@ -39,8 +39,12 @@ class DailyUnifiedTask(BaseTask):
             '保存执行报告': True,
             '总超时（秒）': 600,
         })
+        self.default_config[START_AT] = START_ALL
+        self.config_type[START_AT] = {'type': 'drop_down', 'options': [START_ALL, *START_MODULES]}
         self.config_type['总超时（秒）'] = {'min': 60, 'max': 3600}
         if hasattr(self, 'config_description'):
+            self.config_description[START_AT] = (
+                '从所选模块继续，不重跑前面的模块。先回到大世界或主菜单；有待核验操作时不会继续。')
             self.config_description[combat.ATTACK] = '仅在本轮主动选择并授权历练时生效。'
 
     def build_modules(self):

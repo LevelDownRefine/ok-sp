@@ -8,7 +8,7 @@ from src.daily_flow.actions import ActionGateway, LeaseBusy, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules.unavailable import UnavailableModule
-from src.daily_flow.orchestrator import DailyOrchestrator
+from src.daily_flow.orchestrator import START_AT, DailyOrchestrator
 from src.daily_flow.report import DailyReport
 
 
@@ -84,6 +84,31 @@ class DailyFlowTests(unittest.TestCase):
         return DailyOrchestrator(
             SimpleNamespace(), modules, self.gateway, config=config,
             lease_manager=self.manager, propagate_exceptions=(Stop,)).run()
+
+    def test_resume_runs_enabled_suffix_only(self):
+        modules = [FakeModule('estate', '城市地产', 10), FakeModule('signin', '活动签到', 20),
+                   FakeModule('mail', '邮件', 30), FakeModule('detective', '侦探行令', 50)]
+        report = self.orchestrate(modules, {START_AT: '邮件', '侦探行令': False})
+        self.assertEqual([m.calls for m in modules], [0, 0, 1, 0])
+        self.assertEqual(report.overall_status, 'completed')
+        self.assertEqual([m.module_id for m in report.modules], ['mail'])
+
+    def test_resume_invalid_disabled_or_offline_start_never_falls_back(self):
+        estate = FakeModule('estate', '城市地产', 10)
+        mail = FakeModule('mail', '邮件', 20, evidence_level=EvidenceLevel.OFFLINE_VERIFIED)
+        for options in ({START_AT: '不存在'}, {START_AT: '邮件'},
+                        {START_AT: '城市地产', '城市地产': False}, {START_AT: []}):
+            with self.subTest(options=options):
+                report = self.orchestrate([estate, mail], options)
+                self.assertEqual(report.overall_status, 'start_unavailable')
+        self.assertEqual((estate.calls, mail.calls), (0, 0))
+
+    def test_resume_never_bypasses_uncertain_prior_action(self):
+        self.journal.legacy_path.write_text('pending', encoding='utf8')
+        mail = FakeModule('mail', '邮件')
+        report = self.orchestrate([mail], {START_AT: '邮件'})
+        self.assertEqual(report.overall_status, 'uncertain')
+        self.assertEqual(mail.calls, 0)
 
     def test_gateway_requires_valid_lease_and_fresh_target(self):
         driver = Driver()
