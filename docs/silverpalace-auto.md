@@ -9,6 +9,10 @@
 - `src/daily_flow/modules/vine_recog.py` 移植 `recog.py` 的亮边布局、牌顶定位、二值牌角、HSV 花色投票和上下位置检查。使用本地已有的 26 张牌角与 OK 唯一匹配复核，适配 BGR、低饱和度羽毛、八九张牌和灰纹遮蔽。按每次点击前的状态核实唯一变化。
 - `pilot.py` 的选牌检查、已见牌和成长记录、`campaign.py` 的挑战重置与连续失败限制接入原任务循环。出牌、弃牌和购物分别等待新画面回执。仅处理能确认的红蔷薇界面，未移植固定位置切换角色。
 
+## 咖啡工坊
+
+上游 `coffee/coffee.py` 的 `levels`、`tile`、`scores`、`order`、`foam` 和 `run` 有效逻辑分布在 `src/daily_flow/modules/coffee_business.py`、`coffee_order.py`、`coffee.py`、`coffee_reward.py` 及 `src/daily_flow/activities.py` 的咖啡分支。保留本地模板、火候读条与订单缓存，加入同帧图标比较、星数判断、奶泡速度补偿、峰值入口、五杯后等待下一单和双/三按钮结算。未引入自动重置、无限重开、抢占前台或默认消费。提前结束及不领奖重开均另设授权，默认关闭。详情见[活动说明](activities.md)。
+
 ## 运行与素材
 
 截图、模板、OCR、坐标映射、输入、暂停和停止由 ok-sp 与 ok-script 负责。未引入上游 GUI、点击服务、socket、独立抓屏、在线识别或默认领奖。MIT 许可用于代码。上游截图、模板、图标、模型及其他游戏素材不在本次引入范围，新增素材需另行核实授权和隐私。
