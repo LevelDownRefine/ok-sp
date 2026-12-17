@@ -14,12 +14,12 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.22 测试版" src="https://img.shields.io/badge/beta-v0.0.22-917334">
+  <img alt="v0.0.23 测试版" src="https://img.shields.io/badge/beta-v0.0.23-917334">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
 <p align="center">
-  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.22">测试版下载</a> ·
+  <a href="https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.23">测试版下载</a> ·
   <a href="https://github.com/Xicheng-Z/ok-sp/releases/latest">常规版下载</a> ·
   <a href="docs/unified-daily.md">日常使用说明</a> ·
   <a href="TEST-RESULT.txt">测试记录</a> ·
@@ -40,7 +40,7 @@
 
 具备本地授权模板时，可以在任务页单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
 
-**v0.0.22 测试重点**　一键日常可选一场直达历练。三个小游戏保留独立入口，可从大世界、主菜单或现场启动。白日大道教堂北区默认跑两圈。消耗精力和空闲行程的领奖默认关闭。新增操作仍需实机验证。
+**v0.0.23 测试重点**　一键日常可选一场直达历练。三个小游戏从大世界、主菜单或现场单独启动。设置「领取次数」后，每次扣减和奖励都核验成功才计数。默认 0 不领奖。红藤每次消耗 5 点空闲行程，失败结算也可能领取。咖啡每次 20 点，白日大道两圈每次 25 点。连续重赛仍需实机验证。
 
 ## 一键日常
 
