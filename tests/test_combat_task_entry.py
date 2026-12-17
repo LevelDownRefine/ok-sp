@@ -36,13 +36,15 @@ def load_entry():
 
 
 class CombatEntryTests(unittest.TestCase):
-    def test_default_attack_disabled_and_exit_modes_refused_before_lease(self):
-        from src.daily_flow.modules.combat import ATTACK
+    def test_simple_attack_default_and_exit_modes_refused_before_lease(self):
+        from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL
         module = load_entry()
         for source in ('native', 'task', 'config'):
             with self.subTest(source=source):
                 task = module.CombatTask()
-                self.assertIs(task.default_config[ATTACK], False)
+                self.assertIs(task.default_config[ATTACK], True)
+                for key in (LOCK_ONCE, '大招 Q', '技能 E', *OPTIONAL.values()):
+                    self.assertIs(task.default_config[key], False)
                 if source == 'native':
                     task.executor.exit_after_task = True
                 elif source == 'task':

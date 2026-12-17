@@ -1,0 +1,136 @@
+"""只调整战斗设置的操作模式。验证后交还原任务，不触碰其他开关。"""
+from time import monotonic
+from pathlib import Path
+
+from src.daily_flow.activities import check_key_runtime
+from src.daily_flow.estate_runner import FrameGate
+from src.daily_flow.modules.reward_ui import Feature, unique_hit
+
+
+def available():
+    return any(Path('assets/templates').glob('sp_auto_settings_gear_1920x1080_*.png'))
+
+
+def classify(hit):
+    def s(name, *box, threshold=.90):
+        return hit('settings_'+name, *box, threshold)
+
+    if s('title', 88, 19, 180, 70):
+        close = s('close', 1793, 15, 1896, 111, threshold=.83)
+        if not close:
+            return None
+        if not s('battle_title', 90, 52, 209, 118):
+            tab = s('battle_tab', 1194, 31, 1256, 96, threshold=.71)
+            return ('settings', tab) if tab else None
+        # 滚动后不再以原行的坐标操作。
+        if not s('mode_row', 37, 510, 222, 587):
+            return None
+        classic = s('classic_current', 1544, 510, 1715, 587)
+        simple = s('simple', 1544, 510, 1715, 587)
+        if bool(simple) == bool(classic):
+            return None
+        upper = s('classic_selected', 1550, 607, 1715, 662)
+        lower = s('simple_option', 1550, 680, 1715, 737)
+        if upper or lower:
+            if not (upper and lower):
+                return None
+            if (classic and s('checked_upper', 1800, 612, 1858, 659, threshold=.94)
+                    and s('empty_lower', 1800, 685, 1858, 734, threshold=.94)):
+                return 'pick_simple', lower
+            if (simple and s('checked', 1800, 685, 1858, 734, threshold=.94)
+                    and s('empty', 1800, 612, 1858, 659, threshold=.94)):
+                return 'fold', simple
+            return None
+        return ('simple', close) if simple else ('classic', classic)
+
+    if hit('menu_anchor',250,255,475,355,.84) and hit('menu_label',490,568,632,644,.90):
+        gear = s('gear', 1519, 281, 1600, 359)
+        return ('menu', gear) if gear else None
+    if (s('simple_hud', 1730,483,1906,536,threshold=.70)
+            and hit('combat_e_key',1740,870,1855,928,.71)
+            and hit('combat_shift',1740,601,1920,667,.67)):
+        return 'in_combat', None
+    if (hit('hud_h',310,25,365,88,.84)
+            and (hit('hud_tab',1780,1008,1895,1069,.84) or hit('hud_j',38,134,108,220,.81))
+            and (hit('hud_esc',1780,77,1895,135,.81) or hit('hud_alt',1780,77,1895,135,.81))):
+        return 'world', None
+    return None
+
+
+def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False):
+    def wait(*pages):
+        end = monotonic() + 6
+        previous = None
+        while monotonic() < end:
+            current = read()
+            if current and current[0] in pages and previous == current:
+                return current
+            previous = current
+            sleep(.10)
+        raise RuntimeError('未确认简化模式或返回页面，停止操作。请从大世界、主菜单或已开启简化模式的战斗中启动')
+
+    def go(view, *destinations):
+        if read() != view:
+            raise RuntimeError('设置页面或按钮已变化，未继续点击')
+        send(*view)
+        return wait(*destinations)
+
+    current = wait('world', 'menu', 'settings', 'classic', 'pick_simple', 'simple', 'fold', 'in_combat')
+    if current[0] == 'in_combat':
+        if not allow_combat:
+            raise RuntimeError('正在战斗中，请回到大世界或主菜单后执行日常')
+        return '战斗中已显示简化模式'
+    if current[0] == 'world':
+        current = go(current,'menu')
+    if current[0] == 'menu':
+        current = go(current,'settings','classic','simple')
+    if current[0] == 'settings':
+        current = go(current,'classic','simple')
+    if current[0] == 'classic':
+        current = go(current,'pick_simple')
+    changed = current[0] == 'pick_simple'
+    if current[0] in ('pick_simple','fold'):
+        current = go(current,'simple')
+    if current[0] != 'simple':
+        raise RuntimeError('操作模式未确认，不继续执行')
+    current = go(current, 'menu', 'world')
+    if current[0] == 'menu' and return_world:
+        go(current, 'world')
+    return '已切换并复核简化模式' if changed else '已是简化模式'
+
+
+def ensure_simple(task, native, lease, journal, *, combat=False):
+    gate = FrameGate()
+    features = task.executor.feature_set
+
+    def guard():
+        lease.assert_valid()
+        journal.assert_clear()
+        check_key_runtime(task)
+        if hasattr(task, 'check_exit_policy'):
+            task.check_exit_policy()
+        native.check()
+
+    def read():
+        guard()
+        frame = gate.accept(task.next_frame(), task.executor)
+        if (frame.shape[:2] != (1080,1920) or native.size != (1920,1080)
+                or task.executor.method.hwnd_window is not native.hwnd_window
+                or native.hwnd_window.hwnd != native.target):
+            raise RuntimeError('战斗设置检查中窗口绑定发生变化')
+        def hit(key,x,y,r,b,threshold):
+            return unique_hit(frame,features,Feature('sp_auto_'+key,(x/1920,y/1080,r/1920,b/1080)),threshold)
+        view = classify(hit)
+        guard()
+        return view
+
+    def send(key, point):
+        if key == 'world':
+            native.send_reward_esc(guard)
+        else:
+            native.send_reward_point('settings_'+key, point, guard)
+        task.info_set('操作模式检查', key)
+
+    result = switch_mode(read,send,task.sleep,return_world=combat,allow_combat=combat)
+    task.info_set('操作模式', result)
+    return result

@@ -112,6 +112,21 @@ class CombatReadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Player({'parry': (0,0,1920,1080)})
 
+    def test_center_parry_requires_enabled_option_combat_and_combined_marker(self):
+        from src.daily_flow.modules.combat import OPTIONAL, PARRY_MARKS
+        self.markers.update(('guard_hint','lock_hint'))
+        options = {OPTIONAL['parry']: True}
+        self.assertFalse(self.detect(options)['parry'])
+        for marker in PARRY_MARKS:
+            local = marker.removeprefix('combat_')
+            self.markers.add(local)
+            self.assertFalse(self.detect()['parry'])
+            self.assertTrue(self.detect(options)['parry'])
+            self.markers.remove('clock')
+            self.assertFalse(self.detect(options)['parry'])
+            self.markers.add('clock')
+            self.markers.remove(local)
+
 
 @unittest.skipIf(np is None, "需要 NumPy")
 class DecisionTests(unittest.TestCase):

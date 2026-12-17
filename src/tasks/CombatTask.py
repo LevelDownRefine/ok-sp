@@ -4,6 +4,7 @@ from ok.task.exceptions import TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow import battle_mode
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE, run_combat
 
@@ -13,8 +14,8 @@ class CombatTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '自动战斗（单场测试）'
-        self.description = '进入战斗后手动启动。默认限时场景，露天 0/1 需另行勾选。不会自动进关或领奖。'
-        self.default_config.update({'大招 Q': True, '技能 E': True, ATTACK: False, LOCK_ONCE: False, SINGLE: False,
+        self.description = '自动检查简化模式。默认长按左键，Q/E 由游戏处理。可开启时缓格挡。按住 F10 停止。'
+        self.default_config.update({ATTACK: True, LOCK_ONCE: False, SINGLE: False, '大招 Q': False, '技能 E': False,
                                     **dict.fromkeys(OPTIONAL.values(), False), '总超时（秒）': 300})
         self.config_type['总超时（秒）'] = {'min': 10, 'max': 900}
 
@@ -32,6 +33,8 @@ class CombatTask(BaseTask):
             journal.assert_clear()
             native = self.executor.interaction.estate_input()
             try:
+                if battle_mode.available():
+                    battle_mode.ensure_simple(self, native, lease, journal, combat=True)
                 result = run_combat(self, native, lease, journal)
                 self.check_exit_policy()
                 self.info_set('结果', result)

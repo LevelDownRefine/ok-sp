@@ -32,6 +32,7 @@ def _ultimate_lit(frame, dx, dy):
 
 SINGLE = '允许无计时单目标（0/1）'
 SINGLE_MARKS = ('single_active', 'single_active_alt', 'single_done', 'single_done_alt')
+PARRY_MARKS = ('combat_parry_bright', 'combat_parry_dark')
 
 
 class Player:
@@ -100,6 +101,10 @@ class Player:
             return unknown
         parry, dodge = (bool(name in self.prompts and find(name+'_prompt', *self.prompts[name], .94))
                          for name in ('parry', 'dodge'))
+        # 简化模式时缓：必须是居中鼠标右键图案和「化解」提示。背景闪光不参与判断。
+        if getattr(task, 'config', {}).get(OPTIONAL['parry']) is True:
+            parry |= any(hit(name, 920, 668, 1001, 770, threshold=threshold)
+                         for name, threshold in zip(PARRY_MARKS, (.94, .88)))
         if parry and dodge:
             return unknown
         e = right('e_lit', (1775, 834, 1844, 909), .77)
@@ -120,7 +125,7 @@ class Player:
 
 ATTACK = '左键长按普攻'
 LOCK_ONCE = '开场按一次中键锁敌（请从未锁定开始）'
-OPTIONAL = {'parry': '右键格挡（需本地预警模板）', 'dodge': 'Shift 闪避（需本地预警模板）'}
+OPTIONAL = {'parry': '右键格挡（时缓中央化解提示）', 'dodge': 'Shift 闪避（需本地预警模板）'}
 KEYS = {'lock': ('middle', .05), 'parry': ('right', .045), 'dodge': ('shift', .045), 'ultimate_ready': ('q', .05),
         'skill_ready': ('e', .05), 'attack': ('left', .10)}
 
@@ -130,6 +135,8 @@ def prompt_regions(features, config):
     for name, option in OPTIONAL.items():
         key = 'sp_auto_combat_'+name+'_prompt'
         if config.get(option) is not True:
+            continue
+        if name == 'parry' and all(features.feature_exists(k) for k in PARRY_MARKS):
             continue
         if not features.feature_exists(key):
             raise RuntimeError('缺少已核验的预警模板：'+key)
@@ -443,7 +450,7 @@ def run_combat(task, native, lease, journal):
                     return '战斗目标类型发生变化，停止当前场次'
                 entered = True
                 last_seen = now
-            elif now-last_seen > (6 if entered else 12):
+            elif now-last_seen > (6 if entered else 45):
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
