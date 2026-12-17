@@ -136,7 +136,7 @@ def prompt_regions(features, config):
         key = 'sp_auto_combat_'+name+'_prompt'
         if config.get(option) is not True:
             continue
-        if name == 'parry' and all(features.feature_exists(k) for k in PARRY_MARKS):
+        if name == 'parry' and all(features.feature_exists('sp_auto_'+k) for k in PARRY_MARKS):
             continue
         if not features.feature_exists(key):
             raise RuntimeError('缺少已核验的预警模板：'+key)
