@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.30 正式版" src="https://img.shields.io/badge/stable-v0.0.30-238636">
+  <img alt="v0.0.31 正式版" src="https://img.shields.io/badge/stable-v0.0.31-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -36,13 +36,17 @@
 
 从 [GitHub 正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest) 选择一个 Windows x64 包。v0.0.28 起，新装和更新都包含 398 张获准分发的识别模板，无需单独下载素材。
 
-也可以从 [百度网盘下载 v0.0.30 Windows x64 便携 ZIP](https://pan.baidu.com/s/13rAxI-Pg66VO4VLGfGcZsg)，提取码：`qsrm`。网盘仅用于手动下载，软件内更新仍走 GitHub。
+**v0.0.31 紧急修复：** 恢复咖啡工坊原来的「理论与实践」流程，简化模式选项。
+
+GitHub 下载较慢时，可使用 [Mirror 酱的 ok-sp 下载页](https://mirrorchyan.com/zh/projects?rid=Xicheng-Z_ok-sp)（下载需要有效 CDK）。GitHub 免费下载照常保留。
+
+[百度网盘旧版备份：v0.0.30 Windows x64 便携 ZIP](https://pan.baidu.com/s/13rAxI-Pg66VO4VLGfGcZsg)，提取码：`qsrm`。网盘仅供手动下载，不是 v0.0.31 更新包。
 
 | 版本 | 启动与更新 |
 | --- | --- |
-| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.30/ok-sp-win32-Windows-setup-0.0.30.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
-| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.30/ok-sp-win32-Windows-setup-0.0.30-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
-| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.30/ok-sp-win32-Windows-full-v0.0.30.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
+| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.31/ok-sp-win32-Windows-setup-0.0.31.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
+| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.31/ok-sp-win32-Windows-setup-0.0.31-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查更新。 |
+| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.31/ok-sp-win32-Windows-full-v0.0.31.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
 
 原有 HTTP 安装版和便携版可以继续使用原更新方式。切换到图形启动器时请另选空目录，关闭旧版后再使用新版。不要覆盖个人配置、私有模板和待核验记录。若旧版有领取待核记录，先完成人工核账。
 
@@ -136,7 +140,7 @@ py -3.12 -m venv .venv
 
 - GitHub Actions 使用 [PyAppify](https://github.com/ok-oldking/pyappify-action) 构建原生 EXE 和更新包。本地构建需要 Windows x64、Node.js、Rust 及 PyAppify 要求的构建环境。
 - 通过「关于」检查 GitHub 更新。v0.0.17 已实测版本查询，尚未实测跨版本升级。旧版升级后若未出现 EXE，请解压新版完整包。切换目录前请先核对所有待确认的领取记录。
-- 从包含此配置的版本起，HTTP 更新安装版和便携版可在「关于」页选择 Mirror 酱或 GitHub 更新。图形启动器安装版继续通过 PyAppify 管理 Git 版本。
+- 从 v0.0.31 起，HTTP 更新安装版和便携版可在「关于」页选择 Mirror 酱或 GitHub 更新。图形启动器安装版继续通过 PyAppify 管理 Git 版本。
 ## 隐私与使用风险
 
 本项目任务只分析窗口像素，不读取游戏内存，不注入进程，不修改网络封包，不绕过反作弊。窗口绑定需要系统提供的窗口与进程元数据。框架具备通用调试、通知与扩展能力，勿开启不需要的远程控制、第三方插件、脚本或外发通知。
