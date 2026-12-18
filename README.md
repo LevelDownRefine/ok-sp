@@ -4,6 +4,7 @@
 <h1 align="center">ok-sp</h1>
 
 <p align="center">QQ 交流群 <strong>698130590</strong></p>
+<p align="center">想参与 ok-sp 开发，建议先加入 QQ 交流群联系维护者。项目已整理好资源库，进群后可以先沟通开发方向和所需资料。</p>
 
 <p align="center">
   基于 <a href="https://github.com/ok-oldking/ok-script">ok-script</a> 的《白银之城》国服 PC 日常助手<br>
