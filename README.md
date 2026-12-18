@@ -136,8 +136,7 @@ py -3.12 -m venv .venv
 
 - GitHub Actions 使用 [PyAppify](https://github.com/ok-oldking/pyappify-action) 构建原生 EXE 和更新包。本地构建需要 Windows x64、Node.js、Rust 及 PyAppify 要求的构建环境。
 - 通过「关于」检查 GitHub 更新。v0.0.17 已实测版本查询，尚未实测跨版本升级。旧版升级后若未出现 EXE，请解压新版完整包。切换目录前请先核对所有待确认的领取记录。
-- 从包含此配置的版本起，HTTP 更新安装版和便携版可在「关于」页选择 Mirror 酱或 GitHub 更新。图形启动器安装版继续通过 PyAppify 管理 Git 版本。维护者需在 GitHub Actions 仓库密钥中配置 `MirrorChyanUploadToken`。
-
+- 从包含此配置的版本起，HTTP 更新安装版和便携版可在「关于」页选择 Mirror 酱或 GitHub 更新。图形启动器安装版继续通过 PyAppify 管理 Git 版本。
 ## 隐私与使用风险
 
 本项目任务只分析窗口像素，不读取游戏内存，不注入进程，不修改网络封包，不绕过反作弊。窗口绑定需要系统提供的窗口与进程元数据。框架具备通用调试、通知与扩展能力，勿开启不需要的远程控制、第三方插件、脚本或外发通知。
