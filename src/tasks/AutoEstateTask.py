@@ -6,7 +6,8 @@ import psutil
 import pywintypes
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
-from src.daily_flow.estate_runner import FrameGate, run_estate_cycle
+from src.daily_flow.estate_runner import run_estate_cycle
+from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.estate_local import LocalInput, guard
 from src.estate_live import integrity

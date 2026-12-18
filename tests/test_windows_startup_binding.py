@@ -1,0 +1,40 @@
+"""Regression: follow the packaged app entry through normal window binding."""
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import main
+from src import estate_live as live, windows
+from src.config import GAME_CLASS, GAME_EXE
+
+
+class WindowsStartupBindingTest(unittest.TestCase):
+    def test_packaged_main_binds_and_registers_without_sending_input(self):
+        path = "C:/mock/bin/" + GAME_EXE
+        row = (100, "SilverPalace ", GAME_EXE, path)
+        target = live.Window(100, 88, 1., path, row[1], GAME_CLASS, (1920, 1080))
+        app = Mock()
+        qt = Mock()
+        try:
+            with patch.object(sys, "argv", ["main.py"]), patch.dict(os.environ, {"OK_SP_GAME_EXE": ""}), \
+                 patch("pyappify.is_package_install", return_value=True), \
+                 patch("pyappify.install_portable_launcher") as install, \
+                 patch("PySide6.QtWidgets.QApplication", return_value=qt), patch("PySide6.QtGui.QIcon"), \
+                 patch.object(windows.win32_window, "find_all_visible_windows", return_value=[row]), \
+                 patch.object(windows.win32gui, "GetClassName", return_value=GAME_CLASS), \
+                 patch.object(windows.win32process, "GetWindowThreadProcessId", return_value=(1, 88)), \
+                 patch.object(live.Window, "identify", return_value=target), \
+                 patch.object(live, "_selected", None), patch.object(main, "create_app", return_value=app) as create:
+                main.main()
+                self.assertEqual(live._selected, target)
+            install.assert_called_once()
+            qt.shutdown.assert_called_once()
+            app.start.assert_called_once()
+            config = create.call_args.args[0]
+            self.assertEqual(config["windows"]["capture_method"], ["WGC"])
+            self.assertIn(["src.tasks.TrainingTask", "TrainingTask"], config["onetime_tasks"])
+        finally:
+            os.chdir(Path(__file__).resolve().parent.parent)

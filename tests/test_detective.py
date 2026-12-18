@@ -26,3 +26,14 @@ class DetectiveTests(TestCase):
         for after in (snap(TRACK, 'done', 15, 400, 6400), snap(TASKS, 'done', 16, 200, 7200),
                       snap(TRACK, 'unknown', 16, 200, 7200), snap(TRACK, 'ready', 16, 200, 7200)):
             self.assertFalse(verified(before, after))
+
+
+    def test_distinct_native_button_receipt_accepts_capped_or_unknown_xp(self):
+        for kind in (TASKS,TRACK):
+            for xp in ((17,200,12000),(None,None,None)):
+                before = page(kind,(Target(kind+'_claim',(1404,989)),),('ready',*xp,False,False,'active_bulk'))
+                after = page(kind,payload=('done',*xp,False,False,'inactive_bulk'))
+                self.assertTrue(verified(before,after))
+                self.assertFalse(verified(before,page(kind,payload=('done',*xp,False,False,'unknown'))))
+                other = TRACK if kind==TASKS else TASKS
+                self.assertFalse(verified(before,page(other,payload=after.payload)))

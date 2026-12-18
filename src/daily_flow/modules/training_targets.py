@@ -1,5 +1,6 @@
 """按所选历练定位目标。地图只接受直达入口。"""
 from src.daily_flow.modules.training_catalog import GROUPS, category, list_target
+from src.daily_flow.modules.training_vision import Scene, _balance, _read
 
 TARGET = '历练目标'
 OFF = '不刷'
@@ -30,7 +31,6 @@ def direct(frame, hit):
 
 
 def recognize(frame, task, hit, target):
-    from src.daily_flow.modules.training_run import Scene, _read, _balance
     if target not in TARGETS or indirect(hit):
         return Scene()
 

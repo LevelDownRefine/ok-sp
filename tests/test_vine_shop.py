@@ -14,7 +14,7 @@ class VineShopTest(unittest.TestCase):
         self.shop = vine_shop
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.journal = ActionJournal(Path(root.name)/'action.json', Path(root.name)/'estate.txt')
+        self.journal = ActionJournal(Path(root.name)/'action.json', Path(root.name)/'estate.txt').vine_shop()
         self.task = SimpleNamespace(config={vine_shop.OPTION: True}, sleep=Mock(),
                                     ocr=Mock(return_value=[]), info_set=Mock())
         self.native = Mock()
@@ -303,3 +303,49 @@ class VineShopTest(unittest.TestCase):
         self.native.click_client.assert_called_once()
         self.assertEqual(self.task.vine_hand_count, 9)
         self.assertFalse(self.journal.has_pending())
+
+
+class VineShopPendingScopeTest(unittest.TestCase):
+    def test_old_shop_record_unblocks_other_modules_but_never_replays_same_shop(self):
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.journal import ActionJournal, PendingOperationError
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import json
+
+        with TemporaryDirectory() as td:
+            root=Path(td)
+            p=root/'pending.json'
+            a=ActionJournal(p,root/'estate.txt')
+            record={'module_id':'vine','action_id':'shop_upgrade','target_key':'vine_upgrade',
+                    'expected_page':'shop','token':'vine:shop_upgrade:123','uncertain':'结果未知'}
+            p.write_text(json.dumps(record),encoding='utf8')
+            self.assertFalse(a.has_pending())
+            self.assertFalse(p.exists())
+            shop=a.vine_shop()
+            self.assertTrue(shop.has_pending())
+            self.assertEqual(json.loads(shop.path.read_text(encoding='utf8')),record)
+            with self.assertRaises(PendingOperationError):
+                shop.begin(ActionPlan('vine','shop_upgrade','shop','vine_upgrade','不复点',mutating=True))
+            t=a.begin(ActionPlan('training','training_reward','double','training_confirm','精力',mutating=True))
+            self.assertTrue(a.has_pending())
+            a.confirm(t,'settled')
+            self.assertTrue(shop.archive_vine_shop_after_new_game())
+            self.assertFalse(shop.has_pending())
+            archived=list((root/'vine-shop-history').glob('*.json'))
+            self.assertEqual(len(archived),1)
+            self.assertEqual(json.loads(archived[0].read_text(encoding='utf8')),record)
+
+    def test_reward_record_and_malformed_record_still_block_globally(self):
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.journal import ActionJournal
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as td:
+            p=Path(td)/'pending.json'
+            a=ActionJournal(p,Path(td)/'estate.txt')
+            a.begin(ActionPlan('vine','reward','result','vine_claim','行程',mutating=True))
+            self.assertTrue(a.has_pending())
+            self.assertFalse(a.vine_shop().has_pending())
+            p.write_text('{',encoding='utf8')
+            self.assertTrue(a.has_pending())

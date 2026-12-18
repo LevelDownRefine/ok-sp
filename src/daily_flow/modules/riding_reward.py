@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import re
 
 from src.daily_flow.contracts import ActionPlan
-from src.daily_flow.modules.coffee_reward import claim_allowed
+from src.daily_flow.reward_budget import claim_allowed
 
 NEEDS = ('ride_reward_claim', 'ride_reward_coin')
 COST = 25
@@ -36,7 +36,7 @@ def read_reward(frame, task, hit, *, debit_only=False):
     if debit_only:
         energy = _energy(frame, task)
         return Reward('balance', energy) if energy is not None else None
-    from src.daily_flow.modules.coffee_reward import _read
+    from src.daily_flow.ocr import read_region_words as _read
     if not hit('ride_items', 887, 474, 1033, 553):
         return None
     claim = hit('ride_reward_claim', 1120, 946, 1310, 1024, threshold=.85)
