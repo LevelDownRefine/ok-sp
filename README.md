@@ -14,7 +14,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.29 正式版" src="https://img.shields.io/badge/stable-v0.0.29-238636">
+  <img alt="v0.0.30 正式版" src="https://img.shields.io/badge/stable-v0.0.30-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -35,11 +35,13 @@
 
 从 [GitHub 正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest) 选择一个 Windows x64 包。v0.0.28 起，新装和更新都包含 398 张获准分发的识别模板，无需单独下载素材。
 
+也可以从 [百度网盘下载 v0.0.30 Windows x64 便携 ZIP](https://pan.baidu.com/s/13rAxI-Pg66VO4VLGfGcZsg)，提取码：`qsrm`。网盘仅用于手动下载，软件内更新仍走 GitHub。
+
 | 版本 | 启动与更新 |
 | --- | --- |
-| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-setup-0.0.29.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
-| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-setup-0.0.29-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
-| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.29/ok-sp-win32-Windows-full-v0.0.29.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
+| [图形启动器安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.30/ok-sp-win32-Windows-setup-0.0.30.exe) | 需要像 ok-ww 那样管理版本时选它。在 PyAppify 中选择更新方式、切换版本、启动应用。建议选择自动更新至正式版。需要能访问 GitHub 仓库。 |
+| [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.30/ok-sp-win32-Windows-setup-0.0.30-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
+| [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.30/ok-sp-win32-Windows-full-v0.0.30.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
 
 原有 HTTP 安装版和便携版可以继续使用原更新方式。切换到图形启动器时请另选空目录，关闭旧版后再使用新版。不要覆盖个人配置、私有模板和待核验记录。若旧版有领取待核记录，先完成人工核账。当前仅提供 Windows 一套配置，未启用 Mirror酱或 CNB。
 
