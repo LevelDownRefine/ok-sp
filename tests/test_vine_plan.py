@@ -1,0 +1,208 @@
+"""牌桌独立策略与回执。部分局面取自 silverpalace-auto/test_strategy.py、
+test_planner.py，Copyright (c) 2026 Gloaming02，MIT，见 licenses/silverpalace-auto-MIT.txt。
+"""
+import unittest
+from collections import Counter
+from copy import deepcopy
+from dataclasses import replace
+from unittest.mock import patch
+
+from src.daily_flow.modules import vine
+from src.daily_flow.modules.vine_plan import Strategy, check_action, convert, read_scores, read_round
+from src.daily_flow.modules.vine_shop import Offer
+from src.daily_flow.vine_engine import advise, planner, rollout
+from tests.test_vine_recog import _frame, _hit, _corner
+
+
+class VinePlanTest(unittest.TestCase):
+    def test_known_cards_and_effect_order(self):
+        self.assertEqual(list(map(convert, 'aY tR kG 8B'.split())), ['AM', 'TR', 'KF', '8S'])
+        st = dict(levels={}, knowers=[dict(id='named', name=n)
+                                     for n in ('上流阶层', '加冕', '饱和集', '首秀')])
+        st['knowers'][2]['red'] = 4
+        st['knowers'][3]['joy'] = 1.5
+        self.assertEqual(advise.evaluate(['QS'], st)['分数'], 900)
+        st.update(enhanced=True, levels={'同族': [125, 21]}, knowers=[
+            dict(id='named', name='节俭', joy=1.5), dict(id='alliance', name='同盟'),
+            dict(id='named', name='饱和集', red=36), dict(id='named', name='孪生之冠'),
+            dict(id='named', name='二进之冠')])
+        result = advise.evaluate('AS AF KS 6F 4F'.split(), st, discards=3)
+        self.assertEqual((result['牌型'], result['分数']), ('同族', 20878))
+
+    def test_confirmed_five_same_suit_is_played_even_on_last_play_with_swaps_left(self):
+        cards = 'aB kB 9B 6B 2B jR 4Y ??'.split()
+        for knowers in ([], [dict(id='named', name='节俭', joy=1.5)]):
+            s = Strategy()
+            s.knowers = knowers
+            self.assertEqual(s.decide(cards,3,1,18691,{})[:3],('play',(0,1,2,3,4),'同族'))
+
+    def test_two_plays_save_scoring_cards_for_last_stand(self):
+        cards = 'aB aY aR kB kG 8Y 6R 3G'.split()
+        self.assertEqual(vine.choose(cards, 0, 2, 1100)[2:], ('三二互证', 678))
+        s = Strategy()
+        s.knowers = [dict(id='named', name='最后一战')]
+        first = s.decide(cards, 0, 2, 1100, {})
+        self.assertEqual(first[0], 'play')
+        self.assertTrue(set(first[1]).isdisjoint(range(5)))
+        last = s.decide(cards, 0, 1, 1100, {})
+        self.assertEqual(last[2:], ('三二互证', 2034))
+
+    def test_reproducible_mc_uses_remaining_deck(self):
+        cards = 'AM KR KF TS 7R 6M 3R 3S'.split()
+        st = dict(plays=3, disc=3, seen=['AS'], levels={}, knowers=[], cur_round='4/14',
+                  money=9, enhanced=True)
+        before = deepcopy(st)
+        self.assertTrue(set(rollout.unseen(cards, st)).isdisjoint(cards + ['AS']))
+        stats = Counter()
+        result = planner.plan(cards, st, 1500, stats)
+        self.assertGreaterEqual(stats['samples'], 64)
+        self.assertEqual(result, planner.choose(cards, st, 1500))
+        self.assertEqual(st, before)
+        self.assertEqual(result[0], 'discard')
+        check_action(result[0], result[1], 8, 3)
+
+    def test_record_growth_on_verified_play_only(self):
+        p = vine.Player()
+        s = p.strategy
+        booster = Offer('双射之冠', (0, 0), 19, (540, 0), (1434, 475), 5,
+                        'white', '双射之冠', 2, description='成对+8可信度')
+        item = Offer('散证', (10, 2), 19, (0, 222), (894, 697),
+                     name='孤独拉格', description='提升散证等级,+10传闻+2可信度')
+        self.assertEqual(s.prefer([item, booster]), booster)
+        self.assertEqual(s.knowers, [])
+        self.assertIsNone(s.prefer([replace(booster, owned=5)]))
+        s.bought(booster)
+        self.assertEqual(s.money, 14)
+        self.assertEqual(s.prefer([item, booster]), item)
+        self.assertEqual(len(s.knowers), 1)
+        hand = dict(cards='aB aY kR qB tY 8R 6Y 2G'.split(), action='play',
+                    choice=(0, 1), discards=3, plays=3)
+        p.confirm_hand(dict(hand, action='discard', choice=(7,)))
+        self.assertNotIn('red', s.knowers[0])
+        p.confirm_hand(hand)
+        self.assertEqual(s.knowers[0]['red'], 8)
+        self.assertEqual(s.seen, ['2F', 'AS', 'AM'])
+        p.new_round()
+        self.assertEqual(s.seen, [])
+        self.assertEqual(s.played, {'成对': 1})
+        self.assertEqual(s.knowers[0]['red'], 8)
+        self.assertEqual(vine.Player().strategy.knowers, [])
+
+    def test_invalid_action_and_masked_card(self):
+        for a, ii in [('play', [0]), ('play', [9]), ('play', [1, 1]), ('play', [True]),
+                      ('play', []), ('discard', [2]), ('unknown', [1])]:
+            with self.assertRaises(ValueError):
+                check_action(a, ii, 8, 0)
+        result = Strategy().decide('aB kR ?? 9B 8B 7B 4G 2R'.split(), 1, 3, 1000, {})
+        self.assertEqual(result[:2], ('discard', (1, 6, 7)))
+        with self.assertRaises(ValueError):
+            Strategy().decide('aB kR ?? 9B 8B ?? ?? ??'.split(), 1, 3, 1000, {})
+
+    def test_masked_pair_upgrade_does_not_spend_plays_below_pace(self):
+        cards = '?? kB kG qG 9G 7G 5R 2Y'.split()
+        levels = {'成对': (45, 4)}
+        self.assertEqual(vine.choose(cards, 4, 4, 2200, levels)[0], 'play')
+        self.assertEqual(Strategy().decide(cards, 4, 4, 2200, levels)[:2], ('discard', (1,6,7)))
+        s = Strategy()
+        s.knowers = [dict(id='named', name='二进之冠')]
+        self.assertEqual(s.decide(cards, 4, 4, 1100, levels), ('play', (1,2), '成对', 1235))
+
+    def test_spent_suit_changes_high_target_discard_without_touching_hidden_slot(self):
+        cards = 'aB aR ?? jY jR 8R 5B 2G'.split()
+        s = Strategy()
+        self.assertEqual(s.decide(cards, 4, 4, 1650, {})[:2], ('discard', (0,3,6,7)))
+        s.seen = ['KR','QR','TR','9R','7R','6R']
+        self.assertEqual(s.decide(cards, 4, 4, 1650, {})[:2], ('discard', (5,6,7)))
+
+    def test_ocr_reuse_only_for_identical_digits_during_selection(self):
+        player = vine.Player()
+        box = (1496, 137, 1896, 181)
+        frame = _frame(tuple('aR aG qB jY tR 9B 8G 7Y'.split()))
+        with patch.object(vine, '_text', side_effect=['我方0对方2200','','我方260对方2200']) as ocr:
+            self.assertEqual(player._number_text(frame,None,box), '我方0对方2200')
+            player.after_click(dict(page='hand', click=(581,965)))
+            self.assertEqual(player._number_text(frame.copy(),None,box), '我方0对方2200')
+            ocr.assert_called_once()
+            frame[155,1610,1] ^= 1
+            self.assertEqual(player._number_text(frame,None,box), '')
+            self.assertEqual(player._number_text(frame,None,box), '我方260对方2200')
+
+    def test_scores_and_round_never_invent_targets(self):
+        self.assertEqual(read_scores('我方：4727对方：6000'), (4727, 6000))
+        self.assertEqual(read_round('回合9／10'), '9/10')
+        for text in ('对方：1000我方：0', '我方：2对方：?', '我方：0对方：50', '我方：0对方：100/2'):
+            self.assertIsNone(read_scores(text))
+        self.assertIsNone(read_round('回合11/10'))
+
+    def test_nine_card_selection_12679_final_check_and_no_blind_reset(self):
+        # 用户提供的日志只含牌位。牌面由本地牌角合成，不能据此验证日志估分。
+        cards = tuple('aR aG qB jY tR 9B 8G 7Y 6R'.split())
+        wanted = (0, 1, 5, 6, 8)
+        player = vine.Player()
+
+        def view(selected, corrupt=False):
+            frame = _frame(cards, selected)
+            frame[675:705, 1101:1141] = 240
+            if corrupt:
+                _corner(frame, 534 + 98*8, '6', False)
+            flags = {'order', 'discard', 'd1', 'play' if selected else 'play_off',
+                     'a3' if selected else 'p3'}
+            def hit(key, *args, **kwargs):
+                key = key.removeprefix('vine_')
+                if key in flags:
+                    return (1, 1)
+                if len(key) == 2 and key[0] in 'rs':
+                    return _hit(cards, selected)(key, *args, **kwargs)
+            return player.step(frame, None, hit)
+
+        def text(frame, task, box):
+            return {897: '9/9', 1496: '我方：0对方：6000', 1627: '回合6/8'}.get(box[0], '')
+        with patch.object(vine, '_text', side_effect=text), \
+                patch.object(player.strategy, 'decide', return_value=('play', wanted, '成对', 6075)) as plan:
+            for n, slot in enumerate(wanted):
+                state = view(wanted[:n])
+                self.assertEqual(player.selection_confirmed(state), n > 0)
+                self.assertEqual(state['click'], (569 + 98*slot, 965))
+                player.after_click(state)
+                self.assertFalse(player.selection_confirmed(state))
+            self.assertNotIn('click', view((0, 1, 5, 6, 7)))
+            self.assertNotIn('click', view(()))
+            self.assertNotIn('click', view(wanted, corrupt=True))
+            state = view(wanted)
+            self.assertEqual(state['click'], (1117, 692))
+            plan.assert_called_once()
+            player.after_click(state)
+            self.assertNotIn('click', view(wanted))
+            self.assertEqual(player.strategy.played, {})
+            player.after_click(dict(page='round_win'))
+            player.after_click(dict(page='shop'))
+            self.assertEqual(player.strategy.played, {'成对': 1})
+
+    def test_counter_alone_is_not_a_deal(self):
+        player = vine.Player()
+        old = tuple('aB aR kG qR tY 9R 8R 2G'.split())
+        new = tuple('kG qR tY 9R 8R 5G 3B 2G'.split())
+        player.after_click(dict(page='hand', click=(1117,692), action='play', choice=(0,1),
+                                cards=old, scores=(0, 1000), plays=3, discards=1))
+        self.assertFalse(player._dealt(old, (), 1, 2, (104, 1000)))
+        self.assertFalse(player._dealt(new, (), 1, 2, (0, 1000)))
+        self.assertFalse(player._dealt(new, (), 1, 2, (104, 1000)))
+        self.assertEqual(player.strategy.seen, [])
+        self.assertTrue(player._dealt(new, (), 1, 2, (104, 1000)))
+        self.assertTrue(player._dealt(new, (), 1, 2, (104, 1000)))
+        self.assertEqual(player.strategy.seen, ['AS', 'AR'])
+
+    def test_round_growth_once_and_knower_ranking_on_low_balance(self):
+        p = vine.Player()
+        p.strategy.knowers = [dict(id='kuxiu', name='苦修')]
+        p.after_click(dict(page='hand', click=(1117,692), action='play', choice=(0,1),
+                           cards=('aB','aR'), plays=2, discards=3))
+        p.after_click(dict(page='round_win'))
+        p.after_click(dict(page='round_win'))
+        p.after_click(dict(page='shop'))
+        self.assertEqual(p.strategy.knowers[0]['mult'], 1.3)
+        low = Offer('散证', (10, 2), 3, (0, 222), (894, 697),
+                    name='孤独拉格', description='提升散证等级,+10传闻+2可信度')
+        self.assertIsNone(p.strategy.prefer([low]))
+        p.strategy.played['散证'] = 2
+        self.assertEqual(p.strategy.prefer([low]), low)

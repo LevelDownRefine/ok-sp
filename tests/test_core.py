@@ -75,6 +75,18 @@ class CoreTests(unittest.TestCase):
                      if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
             self.assertFalse(calls & {'click', 'send_key', 'swipe', 'move', 'input_text', 'scroll'})
 
+    def test_shared_runtime_does_not_import_from_gameplay(self):
+        moves = {
+            'src.daily_flow.estate_runner': {'FrameGate'},
+            'src.daily_flow.modules.coffee_reward': {'_read', 'claim_allowed'},
+            'src.daily_flow.activities': {'check_key_runtime', 'hold_keys'},
+        }
+        for file in (ROOT / 'src').rglob('*.py'):
+            for node in ast.walk(ast.parse(file.read_text(encoding='utf-8'))):
+                if isinstance(node, ast.ImportFrom) and node.module in moves:
+                    stale = {alias.name for alias in node.names} & moves[node.module]
+                    self.assertFalse(stale, f'{file}:{node.lineno}: {stale}')
+
     def test_empty_ocr(self):
         self.assertEqual(recognized_text(None), [])
         self.assertEqual(recognized_text([]), [])

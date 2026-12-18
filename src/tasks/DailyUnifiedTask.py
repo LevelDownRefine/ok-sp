@@ -24,7 +24,7 @@ class DailyUnifiedTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '一键日常'
-        self.description = '从大世界或主菜单开始。历练可按分类选择直达副本，每轮打一次最高已解锁难度。默认单倍 30 精力。'
+        self.description = '从大世界或主菜单开始。历练可按分类选择直达副本，选定副本并授权后，默认最高已解锁难度连续三场双倍，预算 180 精力。'
         self.default_config.update({
             '城市地产': True,
             '活动签到': True,
@@ -86,7 +86,7 @@ class DailyUnifiedTask(BaseTask):
             return
         self.check_runtime()
         journal.assert_clear()
-        native = self.executor.interaction.estate_input()
+        native = self.executor.interaction.foreground_input()
         try:
             battle_mode.ensure_simple(self, native, lease, journal)
             self._daily_simple_confirmed = True
@@ -94,12 +94,45 @@ class DailyUnifiedTask(BaseTask):
             if native in native.hwnd_window.visible_monitors:
                 native.hwnd_window.visible_monitors.remove(native)
 
+    def recover_daily(self, next_module, lease, gateway):
+        # 不按键。用下一项的原生识别器确认入口；有待核验记录时不试图恢复。
+        from src.daily_flow.modules.pc_ui import ENTRY
+        from src.daily_flow.modules.reward_ui import HOME, MENU, PC, NativeReader, NativeRewardDriver, Profile
+        self.check_runtime()
+        gateway.journal.assert_clear()
+        mode = getattr(next_module, 'mode', 'roam')
+        if mode not in ENTRY:
+            return None
+        native = self.executor.interaction.foreground_input()
+        try:
+            driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
+            read = NativeReader(self, driver, Profile(execution_scope=PC), mode)
+            previous = None
+            for _ in range(6):
+                gateway.journal.assert_clear()
+                if gateway.expired():
+                    return None
+                view = read()
+                confirmed = ('home' if view.page == HOME else 'menu' if
+                             view.page == MENU and getattr(next_module, 'supports_menu', False)
+                             and view.target(ENTRY[mode]) is not None else None)
+                if confirmed and previous == view:
+                    return confirmed
+                previous = view if confirmed else None
+                self.sleep(.15)
+            return None
+        finally:
+            monitors = native.hwnd_window.visible_monitors
+            if native in monitors:
+                monitors.remove(native)
+
     def run(self):
         config = dict(getattr(self, 'config', None) or self.default_config)
         # 一次性手动任务。显式禁用始终优先，旧设置无需迁移。
         config.setdefault('自动执行授权', True)
         config.setdefault('侦探行令', False)
         self.check_runtime()
+        self._daily_simple_confirmed = False
         journal = ActionJournal()
         gateway = ActionGateway(self, journal)
         orchestrator = DailyOrchestrator(

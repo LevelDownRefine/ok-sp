@@ -86,29 +86,12 @@ class DailyOrchestrator:
             deadline = self.clock() + timeout if timeout > 0 else None
             self.actions.deadline = deadline
             self.actions.clock = self.clock
-            stopped = False
-            prepare = getattr(self.task, 'prepare_daily', None)
-            if callable(prepare) and any(self._evidence(m) in AUTO_EVIDENCE for m in enabled):
-                try:
-                    prepare(lease, self.actions.journal)
-                except Exception as error:
-                    if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
-                        raise
-                    report.notes.append(str(error) if isinstance(error, RuntimeError)
-                                        else '战斗模式检查未通过，请确认窗口。')
-                    report.returned_home = False
-                    return report.finish('failed')
-
+            stopped = timed_out = False
             for index, module in enumerate(enabled):
                 check_task_runtime(self.task)
                 if stopped:
                     report.modules.append(self._result(
                         module, ModuleStatus.PENDING, '前序步骤停止，未执行。'))
-                    continue
-                if deadline is not None and self.clock() >= deadline:
-                    stopped = True
-                    report.modules.append(self._result(
-                        module, ModuleStatus.FAILED, '超过总超时，未执行。'))
                     continue
                 if self.actions.journal.has_pending():
                     message = self.actions.journal.pending_message()
@@ -117,6 +100,12 @@ class DailyOrchestrator:
                     report.modules.append(self._result(
                         module, ModuleStatus.UNCERTAIN, message))
                     report.notes.append(message)
+                    continue
+                if deadline is not None and self.clock() >= deadline:
+                    stopped = timed_out = True
+                    report.modules.append(self._result(
+                        module, ModuleStatus.PENDING, '超过总超时，未执行。'))
+                    report.notes.append(f'超过总超时，未开始「{module.title}」。')
                     continue
 
                 evidence = self._evidence(module)
@@ -151,6 +140,28 @@ class DailyOrchestrator:
                         ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK)):
                     result.returned_menu = False
                     result.returned_home = False
+                can_follow = next((m for m in enabled[index+1:] if self._evidence(m) in AUTO_EVIDENCE), None)
+                recover = getattr(self.task, 'recover_daily', None)
+                if (can_follow is not None and callable(recover)
+                        and result.status in (ModuleStatus.FAILED, ModuleStatus.PARTIAL,
+                                              ModuleStatus.UNCONFIRMED, ModuleStatus.NOT_RETURNED,
+                                              ModuleStatus.NOT_AUTHORIZED, ModuleStatus.NOT_IMPLEMENTED)
+                        and result.returned_home is not True and not result.returned_menu
+                        and not self.actions.journal.has_pending() and not self.actions.expired()):
+                    try:
+                        resume = recover(can_follow, lease, self.actions)
+                    except Exception as error:
+                        if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
+                            raise
+                        resume = None
+                    if (not self.actions.journal.has_pending() and not self.actions.expired()
+                            and (resume == 'home' or (resume == 'menu' and
+                                                     getattr(can_follow, 'supports_menu', False)))):
+                        result.returned_home = resume == 'home'
+                        result.returned_menu = resume == 'menu'
+                        if result.status is ModuleStatus.NOT_RETURNED:
+                            result.status = ModuleStatus.PARTIAL if result.verified_actions else ModuleStatus.FAILED
+                        report.notes.append(f'{result.display_name()} 未完成；已确认可继续下一项。')
                 report.modules.append(result)
                 report.action_count += result.actions
                 report.verified_count += result.verified_actions
@@ -174,15 +185,21 @@ class DailyOrchestrator:
                          and result.returned_home is not True and not result.returned_menu)
                      for result in report.modules):
                 status = 'not_returned'
+            elif timed_out:
+                status = "timed_out"
             elif any(result.status is ModuleStatus.FAILED for result in report.modules):
                 status = 'failed'
             elif any(result.status is ModuleStatus.UNCONFIRMED for result in report.modules):
                 status = 'unconfirmed'
-            elif any(result.status in (ModuleStatus.PARTIAL, ModuleStatus.NOT_IMPLEMENTED)
-                     for result in report.modules):
-                status = 'partial'
-            else:
+            elif any(result.status is ModuleStatus.NOT_AUTHORIZED for result in report.modules):
+                progressed = report.verified_count > 0 or any(
+                    result.status is ModuleStatus.COMPLETED for result in report.modules)
+                status = 'partial' if progressed else 'not_authorized'
+            elif all(result.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK,
+                                       ModuleStatus.SKIPPED_COOLDOWN) for result in report.modules):
                 status = 'completed'
+            else:
+                status = 'partial'
 
             homes = [result.returned_home for result in report.modules
                      if result.returned_home is not None]

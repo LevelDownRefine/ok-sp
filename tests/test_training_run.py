@@ -27,13 +27,16 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
-    def play(self, start, outcome=None, *, initial='single', energy=240):
+    def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None):
         state = [start]
-        one = tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy,alternate=(1314,611))
-        two = tr.Scene('double',(1132,762),energy,alternate=(1314,477))
+        def one():
+            return tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy,alternate=(1314,611))
+        def two():
+            return tr.Scene('double',(1132,762),energy,alternate=(1314,477))
         badge = (self.task.config.get(tr.RATE) == tr.DOUBLE and outcome != 'no_badge') or outcome == 'conflict'
 
         def send(name, point, guard):
+            nonlocal energy
             guard()
             self.moves.append(name)
             self.clicks.append((name, point))
@@ -41,22 +44,32 @@ class TrainingRunTest(unittest.TestCase):
                 self.assertTrue(self.journal.has_pending())
                 if outcome == 'interrupt':
                     raise RuntimeError('interrupted')
+            if name == 'training_result' and policy and outcome != 'wrong_deduction':
+                energy -= policy.cost
+            if name == 'training_retry':
+                self.assertTrue(self.journal.has_pending())
+                if outcome != 'retry_uncertain':
+                    energy -= policy.cost + (30 if outcome == 'retry_charged' else 0)
+                    state[0] = tr.Scene('battle')
+                return
             state[0] = {'training_list': tr.Scene('travel',(1624,986)),
                         'training_difficulty': self.first,
                         'training_travel': tr.Scene('gate_walk'),
                         'training_enter': tr.Scene('battle'),
-                        'training_single': two,
-                        'training_double': one,
-                        'training_confirm': tr.Scene('result',(708,988),double_badge=badge),
+                        'training_single': two(),
+                        'training_double': one(),
+                        'training_confirm': tr.Scene('result',(708,988),double_badge=badge,
+                            retry_point=(1214,989) if outcome in ('retry','retry_charged','retry_uncertain') else None,
+                            retry_label_cost=30 if outcome in ('retry','retry_charged','retry_uncertain') else None),
                         'training_result': tr.Scene('open_prompt')}[name]
 
         def keys(buttons, seconds, guard):
             guard()
             self.moves.append(buttons[0])
             state[0] = {'gate_walk': tr.Scene('open_prompt'),
-                        'open_prompt': self.first,
+                        'open_prompt': tr.replace(self.first, energy=energy) if policy else self.first,
                         'reward_walk': tr.Scene('reward_prompt'),
-                        'reward_prompt': one if initial == 'single' else two
+                        'reward_prompt': one() if initial == 'single' else two()
                         }[state[0].page]
 
         def combat(*args, training):
@@ -64,16 +77,78 @@ class TrainingRunTest(unittest.TestCase):
             self.moves.append('combat')
             if outcome == 'switch_rate':
                 self.task.config[tr.RATE] = tr.DOUBLE
-            state[0] = tr.Scene('reward_right' if outcome == 'turn' else 'reward_walk')
+            state[0] = tr.Scene({'turn':'reward_right','sweep':'reward_world','sweep_cap':'reward_search_world',
+                                 'sweep_prompt':'reward_world','sweep_edge':'reward_world',
+                                 'sweep_flash':'reward_world','unknown_after_combat':'unknown',
+                                 'retry_left':'reward_left_edge','retry_unknown':'reward_left_edge'
+                                 }.get(outcome,'reward_walk'))
+            if outcome in ('halve','halve_limit','halve_center'):
+                state[0]=tr.Scene('reward_right_far',reward_marker=(1500,294))
             return '模拟战斗结束'
 
-        def turn(direction, guard):
+        def turn(direction, guard, *, divisor=1):
             guard()
+            if outcome in ('halve','halve_limit','halve_center'):
+                label=f'{direction}:{divisor}'
+                self.moves.append(label)
+                if outcome=='halve_center':
+                    state[0]=tr.Scene('reward_walk',reward_marker=(942,288))
+                    return 'turned'
+                if label=='left_far:2' and self.moves.count(label)==1:
+                    return 'recentered'
+                side = 'left' if direction.startswith('right') else 'right'
+                if divisor == 16 and outcome =='halve':
+                    state[0]=tr.Scene('reward_prompt')
+                else:
+                    state[0]=tr.Scene('reward_'+side+'_far',
+                                      reward_marker=(500 if side=='left' else 1500,276))
+                return 'turned'
             self.moves.append(direction)
+            if outcome in ('retry_left','retry_unknown'):
+                if direction == 'left_edge':
+                    self.assertEqual(direction,'left_edge')
+                    if self.moves.count('left_edge') == 4:
+                        state[0]=tr.Scene() if outcome == 'retry_unknown' else tr.Scene('reward_world')
+                elif outcome == 'retry_left':
+                    self.assertEqual(direction,'left_far')
+                    state[0]=tr.Scene('reward_walk')
+                return 'turned'
+            if outcome == 'sweep_edge':
+                if direction == 'right_far':
+                    state[0]=tr.Scene('reward_left_edge')
+                    return 'turned'
+                self.assertEqual(direction,'left_edge')
+                raise RuntimeError('方向交接已核验，未取得箱标')
+            if outcome == 'sweep_flash':
+                self.assertEqual(direction,'right_far')
+                if self.moves.count(direction) == 2:
+                    state[0]=tr.Scene('reward_prompt')
+                return 'turned'
+            if outcome in ('sweep','sweep_cap','sweep_prompt'):
+                self.assertEqual(direction,'right_far')
+                count=self.moves.count(direction)
+                if outcome == 'sweep' and count == 2:
+                    state[0]=tr.Scene('reward_walk')
+                if outcome == 'sweep_prompt':
+                    state[0]=tr.Scene('reward_prompt')
+                if count == 1 and outcome != 'sweep_prompt':
+                    return 'recentered'
+                return 'turned'
             state[0] = tr.Scene('reward_right_small' if direction == 'right' else 'reward_walk')
 
         seen = {}
+        flashed = [False]
         def sample(reward):
+            if outcome == 'retry_left' and self.moves.count('left_edge') == 4 and 'left_far' not in self.moves:
+                seen['retry_frames'] = seen.get('retry_frames',0)+1
+                frame = seen['retry_frames']
+                if frame in (3,4):
+                    return tr.Scene()
+                if frame % 2:
+                    return tr.Scene('reward_search_world')
+            if outcome == 'sweep_flash' and self.moves.count('right_far') == 1 and not flashed[0]:
+                flashed[0] = True
+                return tr.Scene('reward_walk',reward_marker=(950,330))
             page = state[0].page
             seen[page] = seen.get(page, 0)+1
             if outcome == 'approach' and seen[page] == 3:
@@ -90,7 +165,236 @@ class TrainingRunTest(unittest.TestCase):
 
         driver = SimpleNamespace(click_client=send, activity_keys=keys, training_turn=turn)
         with patch.object(tr.combat,'run_combat',side_effect=combat):
+            if policy is not None:
+                return tr.run_rounds(policy,self.task,driver,Mock(),self.journal,sample,lambda: None,
+                                     target=tr.EXERCISE,direct_only=True,receipt=receipt)
             return tr.execute(self.task,driver,Mock(),self.journal,sample,lambda: None)
+
+    def test_daily_chain_only_travels_once_and_obeys_verified_budget(self):
+        for budget, outcome, count in ((180,None,3),(120,None,2),(180,'wrong_deduction',1)):
+            self.moves.clear()
+            self.task.config.update({tr.RUNS:3,tr.BUDGET:budget})
+            receipt=tr.TrainingReceipt()
+            self.play(tr.Scene('list',(872,458),240),outcome,
+                      policy=tr.RunPolicy.read(self.task,daily=True),receipt=receipt)
+            self.assertEqual(self.moves.count('training_travel'),1)
+            self.assertEqual(self.moves.count('training_confirm'),count)
+            self.assertEqual(self.moves.count('training_enter'),count)
+            self.assertEqual(sum(r.verified and r.exited for r in receipt.rounds),count)
+            self.assertFalse(self.journal.has_pending())
+
+    def test_lateral_near_reward_uses_left_right_cap_pause_and_rechecks_f(self):
+        for direction, mode, expected in (('d','prompt',2), ('a','prompt',2),
+                                          ('d','lost',1), ('a','absent',5), ('d','recover',2)):
+            with self.subTest(direction=direction,mode=mode):
+                now=[0.]
+                marker=(1182 if direction=='d' else 738,193)
+                scene=[self.first]
+                moved=[]
+                advances=[]
+                hidden=[None]
+                self.task.sleep=lambda n:now.__setitem__(0,now[0]+n)
+                def click(name,point,guard):
+                    guard()
+                    if name == 'training_enter':
+                        scene[0]=tr.Scene('battle')
+                    elif name == 'training_confirm':
+                        scene[0]=tr.Scene('result',(708,988),double_badge=True)
+                    elif name == 'training_result':
+                        scene[0]=tr.Scene('world')
+                    else:
+                        self.fail(name)
+                def keys(keys, duration, guard):
+                    guard()
+                    if keys == ('w',):
+                        advances.append(keys)
+                        scene[0]=tr.Scene('reward_adjacent',reward_marker=marker)
+                    elif keys == ('f',):
+                        self.assertIn(mode,('prompt','recover'))
+                        self.assertEqual(len(moved),2)
+                        scene[0]=tr.Scene('double',(1132,762),240)
+                    else:
+                        self.assertEqual(keys,(direction,))
+                        self.assertEqual(duration,.12)
+                        moved.append(now[0])
+                        if mode in ('prompt','recover') and len(moved)==2:
+                            scene[0]=tr.Scene('reward_prompt')
+                        elif mode in ('lost','recover'):
+                            scene[0]=tr.Scene('reward_world')
+                            hidden[0]=now[0]
+                def sample(_):
+                    if mode=='recover' and hidden[0] is not None and now[0]-hidden[0]>=2.5:
+                        scene[0]=tr.Scene('reward_adjacent',reward_marker=marker)
+                        hidden[0]=None
+                    return scene[0]
+                def combat(*args,**kw):
+                    scene[0]=tr.Scene('reward_walk')
+                native=SimpleNamespace(click_client=click,activity_keys=keys)
+                with patch.object(tr,'monotonic',side_effect=lambda:now[0]), \
+                        patch.object(tr.combat,'run_combat',side_effect=combat):
+                    if mode in ('prompt','recover'):
+                        msg=tr.execute(self.task,native,Mock(),self.journal,sample,lambda:None)
+                        self.assertIn('已显示双倍奖励',msg)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,'连续 5 秒' if mode=='lost' else '近点横移'):
+                            tr.execute(self.task,native,Mock(),self.journal,sample,lambda:None)
+                self.assertEqual(len(advances),1)
+                self.assertEqual(len(moved),expected)
+                self.assertTrue(all(y-x>=2 for x,y in zip(moved,moved[1:])))
+                self.assertFalse(self.journal.has_pending())
+
+    def test_approach_separate_direction_budgets_and_centered_forward(self):
+        now = [0.]
+        self.task.sleep = lambda dt: now.__setitem__(0, now[0]+dt)
+        state = [self.first]
+        result = []
+        def marker(key, dist):
+            return tr.Scene('reward_walk', reward_marker=({'a':840,'d':1080,'w':947}[key],332),
+                            reward_distance=dist)
+        route = [(key,13) for key in 'aaaaadddddw'] + [(key,4) for key in 'aaaaadddddw']
+        def click(name, point, guard):
+            guard()
+            state[0] = {'training_enter': tr.Scene('battle'),
+                        'training_confirm': tr.Scene('result',(708,988),double_badge=True),
+                        'training_result': tr.Scene('world')}[name]
+        def combat(*args, **kw):
+            state[0] = marker(*route[0])
+        def keys(keys, duration, guard):
+            guard()
+            key = keys[0]
+            if key == 'f':
+                self.assertEqual(len(result), len(route))
+                state[0] = tr.Scene('double',(1132,762),240)
+                return
+            expected = route[len(result)][0]
+            self.assertEqual((key, duration), (expected,.12))
+            result.append((key, now[0]))
+            state[0] = (marker(*route[len(result)]) if len(result) < len(route)
+                        else tr.Scene('reward_prompt'))
+        native = SimpleNamespace(click_client=click,activity_keys=keys)
+        with patch.object(tr,'monotonic',side_effect=lambda:now[0]), patch.object(tr.combat,'run_combat',side_effect=combat):
+            tr.execute(self.task,native,Mock(),self.journal,lambda _:state[0],lambda:None)
+        self.assertEqual([key for key,_ in result], [key for key,_ in route])
+        self.assertTrue(all(y-x>=2 for (k,x),(_,y) in zip(result,result[1:]) if k in ('a','d')))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_post_combat_looks_around_without_direction_then_uses_existing_navigation(self):
+        self.play(self.first,'sweep')
+        self.assertEqual(self.moves[:7],['training_enter','combat','right_far','right_far','w','f','training_single'])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_post_combat_sweep_stops_at_f_or_bound_and_never_on_unknown(self):
+        for mode, turns in (('sweep_prompt',1),('sweep_cap',25),('unknown_after_combat',0)):
+            with self.subTest(mode=mode):
+                self.moves.clear()
+                now=[0.]
+                self.task.sleep=lambda dt: now.__setitem__(0,now[0]+dt)
+                with patch.object(tr,'monotonic',side_effect=lambda:now[0]):
+                    if mode=='sweep_prompt':
+                        self.play(self.first,mode)
+                        self.assertEqual(self.moves[:4],['training_enter','combat','right_far','f'])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,'达到上限' if turns else '未确认战后大世界'):
+                            self.play(self.first,mode)
+                        self.assertNotIn('f',self.moves)
+                        self.assertNotIn('w',self.moves)
+                self.assertEqual(self.moves.count('right_far'),turns)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_post_combat_sweep_hands_off_edge_without_walking_or_accepting_single_frame(self):
+        with self.assertRaisesRegex(RuntimeError,'方向交接'):
+            self.play(self.first,'sweep_edge')
+        self.assertEqual(self.moves,['training_enter','combat','right_far','left_edge'])
+        self.assertFalse(self.journal.has_pending())
+        self.moves.clear()
+        clock=[0.]
+        self.task.sleep=lambda dt: clock.__setitem__(0,clock[0]+dt)
+        with patch.object(tr,'monotonic',side_effect=lambda:clock[0]):
+            self.play(self.first,'sweep_flash')
+        self.assertEqual(self.moves[:5], ['training_enter','combat','right_far','right_far','f'])
+
+    def test_post_turn_retries_transient_miss_and_persistent_unknown_has_no_input(self):
+        for mode in ('retry_left','retry_unknown'):
+            with self.subTest(mode=mode):
+                self.moves.clear()
+                now=[0.]
+                self.task.sleep=lambda dt: now.__setitem__(0,now[0]+dt)
+                with patch.object(tr,'monotonic',side_effect=lambda:now[0]):
+                    if mode=='retry_left':
+                        self.play(self.first,mode)
+                        self.assertEqual(self.moves[:9], ['training_enter','combat']+['left_edge']*4+['left_far','w','f'])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,'实际转向=0/24.*末帧=unknown'):
+                            self.play(self.first,mode)
+                        self.assertEqual(self.moves,['training_enter','combat']+['left_edge']*4)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_overshoot_halves_actual_motion_four_times_only_recenter_does_not_count(self):
+        expected=['right_far:1','left_far:2','left_far:2','right_far:4','left_far:8','right_far:16']
+        for mode in ('halve','halve_limit'):
+            with self.subTest(mode=mode):
+                self.moves.clear()
+                if mode == 'halve_limit':
+                    with self.assertRaisesRegex(RuntimeError,'已完成 4 次过冲'):
+                        self.play(self.first,mode)
+                    self.assertEqual(self.moves,['training_enter','combat']+expected)
+                else:
+                    self.play(self.first,mode)
+                    self.assertEqual(self.moves[:9],['training_enter','combat']+expected+['f'])
+                self.assertFalse(self.journal.has_pending())
+
+    def test_sign_change_into_center_skips_correction_and_walks(self):
+        self.play(self.first,'halve_center')
+        self.assertEqual(self.moves[:5], ['training_enter','combat','right_far:1','w','f'])
+        self.assertFalse(any('过冲' in str(call) for call in self.task.info_set.call_args_list))
+
+    def test_result_retry_enters_battle_directly_twice_and_final_round_exits(self):
+        self.task.config.update({tr.RUNS:3,tr.BUDGET:180})
+        receipt=tr.TrainingReceipt()
+        self.play(tr.Scene('list',(872,458),240),'retry',
+                  policy=tr.RunPolicy.read(self.task,daily=True),receipt=receipt)
+        self.assertEqual(self.moves.count('training_enter'),1)
+        self.assertEqual(self.moves.count('training_retry'),2)
+        self.assertEqual(self.moves.count('training_confirm'),3)
+        self.assertEqual(self.moves.count('training_result'),1)
+        self.assertEqual([r.energy_before for r in receipt.rounds],[240,180,120])
+        self.assertFalse(receipt.rounds[-1].restarted)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_result_retry_checks_budget_and_never_pays_after_unexpected_deduction(self):
+        for limit, mode, expected_restart in ((60,'retry',0),(180,'retry_charged',1)):
+            with self.subTest(limit=limit,mode=mode):
+                self.moves.clear()
+                self.task.config.update({tr.RUNS:3,tr.BUDGET:limit})
+                receipt=tr.TrainingReceipt()
+                self.play(tr.Scene('list',(872,458),240),mode,
+                          policy=tr.RunPolicy.read(self.task,daily=True),receipt=receipt)
+                self.assertEqual(self.moves.count('training_retry'),expected_restart)
+                self.assertEqual(self.moves.count('training_confirm'),1)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_restart_uncertain_is_not_sent_twice_and_remains_pending(self):
+        self.task.config.update({tr.RUNS:3,tr.BUDGET:180})
+        now=[0.]
+        self.task.sleep=lambda dt: now.__setitem__(0,now[0]+dt)
+        with patch.object(tr,'monotonic',side_effect=lambda:now[0]), self.assertRaisesRegex(RuntimeError,'未重复点击'):
+            self.play(tr.Scene('list',(872,458),240),'retry_uncertain',
+                      policy=tr.RunPolicy.read(self.task,daily=True),receipt=tr.TrainingReceipt())
+        self.assertEqual(self.moves.count('training_retry'),1)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_restart_recognition_needs_button_and_known_cost(self):
+        import numpy as np
+        frame=np.zeros((1080,1920,3),np.uint8)
+        frame[978:1005,1092:1133,:]=215
+        with patch.object(tr,'read_region_words',side_effect=[('再来一次',),('消耗:', '-30')]):
+            self.assertEqual(tr._retry_cta(frame,self.task),((1214,989),30))
+        with patch.object(tr,'read_region_words',side_effect=[('再来一次',),('消耗:', '60')]):
+            self.assertEqual(tr._retry_cta(frame,self.task),(None,None))
+        frame[:]=0
+        with patch.object(tr,'read_region_words') as read:
+            self.assertEqual(tr._retry_cta(frame,self.task),(None,None))
+        read.assert_not_called()
 
     def test_one_round_only_and_no_second_payment(self):
         result = self.play(tr.Scene('list',(872,458),240))
@@ -118,6 +422,32 @@ class TrainingRunTest(unittest.TestCase):
         self.assertEqual(self.moves[:6], ['training_enter','combat','right','right_small','w','f'])
         self.assertEqual(self.moves.count('training_confirm'), 1)
 
+    def test_low_contrast_right_arrow_requires_shape_and_strong_side_icon(self):
+        import numpy as np
+        frame = np.zeros((1080,1920,3),np.uint8)
+        x, y = 1658, 468
+        weights = {'hud_h': .99, 'hud_alt': .99, 'training_reward_side': .94,
+                   'training_reward_right': .664}
+        points = {'hud_h': (336,54), 'hud_alt': (1838,104),
+                  'training_reward_side': (x,y), 'training_reward_right': (1690,464)}
+        def hit(name, *args):
+            return points.get(name) if weights.get(name,0) >= args[-1] else None
+        def read():
+            return tr.recognize(frame,self.task,hit,True).page
+        roi = frame[y-23:y+12,x+20:x+47]
+        arms = [(6+min(i,12-i), i) for i in range(13)]
+        for col, row in arms:
+            roi[13+row,col:col+3] = 250
+        self.assertEqual(read(), 'reward_right_edge')
+        weights['training_reward_side'] = .85  # 普通命中不足以启用兜底
+        self.assertEqual(read(), 'reward_search_world')
+        weights['training_reward_side'] = .94
+        roi[:] = roi[:, ::-1].copy()
+        self.assertEqual(read(), 'reward_search_world')
+        roi[:] = 0
+        roi[13:27,10:13] = 250  # 白竖线也有足够亮像素
+        self.assertEqual(read(), 'reward_search_world')
+
     def test_jitter_is_navigation_only(self):
         def scene(page,x=500,energy=180):
             return tr.Scene(page,(x,300),energy)
@@ -137,9 +467,9 @@ class TrainingRunTest(unittest.TestCase):
             return hints.get(name)
         def read():
             return tr.recognize(frame,self.task,hit,True).page
-        self.assertEqual(read(), 'unknown')
+        self.assertEqual(read(), 'reward_search_world')
         hints['training_reward_arrow'] = (1675,423)
-        self.assertEqual(read(), 'reward_right')
+        self.assertEqual(read(), 'reward_right_edge')
         hints['combat_clock'] = (915,177)
         hints['training_reward_f'] = (944,566)
         hints['training_take'] = (1103,566)
@@ -180,7 +510,7 @@ class TrainingRunTest(unittest.TestCase):
             task = SimpleNamespace(default_config={}, config_type={}, config_description={})
             tr.configure(task, daily=daily)
             self.assertIs(task.default_config[tr.ALLOW], False)
-            self.assertEqual(task.default_config[tr.RATE], tr.SINGLE)
+            self.assertEqual(task.default_config[tr.RATE], tr.DOUBLE if daily else tr.SINGLE)
             self.assertEqual(task.config_type[tr.RATE]['options'], [tr.SINGLE, tr.DOUBLE])
             self.assertNotIn('本轮精力上限', task.default_config)
             task.config = {'允许双倍领奖（消耗60精力）': True, '本轮精力上限': 60}

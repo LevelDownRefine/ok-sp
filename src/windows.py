@@ -36,10 +36,17 @@ class 地产前台键鼠(只读):
         if og.executor.is_executor_thread():
             self._fresh_task = True
 
-    def estate_input(self):
-        from src.estate_live import LiveInput
+    def _new_input(self, driver):
         initial, self._fresh_task = self._fresh_task, False
-        return LiveInput(self.capture, refresh=initial)
+        return driver(self.capture, refresh=initial)
+
+    def foreground_input(self):
+        from src.estate_live import LiveInput
+        return self._new_input(LiveInput)
+
+    def estate_input(self):
+        from src.estate_input import EstateInput
+        return self._new_input(EstateInput)
 
 
 def configure(config):

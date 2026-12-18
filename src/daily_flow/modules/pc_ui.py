@@ -1,8 +1,6 @@
 """国服 PC 本地模板。只向动作层交付已确认的页面、状态及按钮中心。"""
-from src.daily_flow.modules.reward_ui import (
-    CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, ROAM, SIGN,
-    Feature, Snapshot, Target, unique_hit,
-)
+from src.daily_flow.modules.reward_ui import CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, ROAM, SIGN, Snapshot, Target
+from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.modules.signin import DONE, READY, WAIT
 from src.daily_flow.modules import detective
 

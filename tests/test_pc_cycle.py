@@ -187,6 +187,24 @@ class PcCycleTests(unittest.TestCase):
         self.assertEqual(self.sent.count('mail_all'), 1)
         self.assertTrue(self.journal.has_pending())
 
+    def test_detective_claims_chronicle_before_record_even_when_opened_on_record(self):
+        menu = page(MENU,(Target('pass_entry',(1466,460)),))
+        def screen(kind, ready):
+            other = TASKS if kind == TRACK else TRACK
+            targets = (Target(other+'_tab',(797,64)),)
+            if ready:
+                targets += (Target(kind+'_claim',(1404,989)),)
+            return page(kind,targets,('ready' if ready else 'done',17,200,12000,False,False,
+                                      'active_bulk' if ready else 'inactive_bulk'))
+        track = screen(TRACK,True)
+        result = self.run_screens(DetectiveModule,menu,track,screen(TASKS,True),screen(TASKS,False),
+                                  track,screen(TRACK,False),self.home)
+        self.assertEqual(self.sent,['pass_entry','pass_tasks_tab','pass_tasks_claim','pass_track_tab',
+                                    'pass_track_claim',ESC])
+        self.assertEqual(result.verified_actions,2)
+        self.assertTrue(result.returned_home)
+        self.assertFalse(self.journal.has_pending())
+
     def test_roam_requires_exact_points_and_replaced_active_gift(self):
         before = page(ROAM, payload=(20, (('任务一', 60), ('任务二', 20)), (20,), ()))
         after = page(ROAM, payload=(100, (), (100, 80, 60, 40, 20), ()))
@@ -209,13 +227,44 @@ class PcCycleTests(unittest.TestCase):
         self.assertIn('礼盒已领 5/5', result.note)
         self.assertFalse(self.journal.has_pending())
 
+    def test_roam_70_claims_energy_task_and_final_two_gifts(self):
+        done = (60,40,20)
+        claimable = page(ROAM, (Target('roam_claim',(1542,365)),),
+                         (70,(('累计消耗150点精力',60),),(),done))
+        tier100 = page(ROAM,(Target('footprint_claim',(328,342)),),(130,(),(100,80),done))
+        tier80 = page(ROAM,(Target('footprint_claim',(328,429)),),(130,(),(80,),(100,*done)))
+        complete = page(ROAM,payload=(130,(),(),(100,80,*done)))
+        result = self.run_screens(RoamModule,claimable,tier100,self.overlay,tier80,
+                                  self.overlay,complete,self.home)
+        self.assertEqual(result.status,ModuleStatus.COMPLETED)
+        self.assertEqual(result.verified_actions,3)
+        self.assertEqual(self.sent,['roam_claim','footprint_claim',CLOSE,'footprint_claim',CLOSE,ESC])
+        self.assertIn('礼盒已领 5/5',result.note)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_bad_roam_gift_can_exit_without_claim_and_report_safe_return(self):
+        menu = page(MENU,(Target('roam_entry',(559,481)),))
+        wrong = page(ROAM,(Target('footprint_claim',(328,688)),),(40,(),(40,20),()))
+        result = self.run_screens(RoamModule,menu,wrong,menu,self.home)
+        self.assertEqual(result.status,ModuleStatus.FAILED)
+        self.assertTrue(result.returned_home)
+        self.assertEqual(self.sent,['roam_entry',ESC,ESC])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_recovery_does_not_press_again_on_same_page_or_unknown_overlay(self):
+        for page_after in (self.done,self.overlay):
+            self.sent.clear()
+            result = self.mail(self.menu,self.done,page_after)
+            self.assertEqual(self.sent,['mail_entry',ESC])
+            self.assertFalse(result.returned_home)
+
     def test_roam_mismatched_gift_target_and_unfinished_deficit(self):
         menu = page(MENU, (Target('roam_entry', (559, 481)),))
         for gifts, point in (((40, 20), (328, 688)), ((20, 40), (328, 601))):
             self.sent.clear()
             state = page(ROAM, (Target('footprint_claim', point),), (40, (), gifts, ()))
             self.run_screens(RoamModule, menu, state)
-            self.assertEqual(self.sent, ['roam_entry'])
+            self.assertEqual(self.sent, ['roam_entry', ESC])
             self.assertFalse(self.journal.has_pending())
         self.sent.clear()
         result = self.run_screens(RoamModule, menu, page(ROAM, payload=(40, (), (), (40, 20))), self.home)
@@ -229,7 +278,7 @@ class PcCycleTests(unittest.TestCase):
             return page(ROAM, (Target('roam_claim', (1542, 364)),), (points, rows, (), tier, ()))
         a, b, c = ('任务甲', 30), ('任务乙', 30), ('任务丙', 20)
         self.run_screens(RoamModule, menu, state(100, (a,b)), state(160, (c,)), state(180, (b,)))
-        self.assertEqual(self.sent, ['roam_entry', 'roam_claim', 'roam_claim'])
+        self.assertEqual(self.sent, ['roam_entry', 'roam_claim', 'roam_claim', ESC])
         self.assertFalse(self.journal.has_pending())
 
     def test_menu_handoff_after_combined_roam_claim(self):

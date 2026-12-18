@@ -1,7 +1,7 @@
 """桌边服务商品与库存，只读当前画面，不生成刷新或账号资源操作。"""
 import re
 
-from src.daily_flow.modules.coffee_reward import _read
+from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.modules.vine_rules import VALUES
 
 SLOTS = ((0, 0), (540, 0), (0, 222), (540, 222))
@@ -72,7 +72,7 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
             if not found or found[1] not in VALUES or price != 3:
                 continue
             offers.append(Offer(found[1], (int(found[2]), int(found[3])), clues,
-                                (x, y), buy, price, category, name))
+                                (x, y), buy, price, category, name, description=effect))
             continue
         if category not in inventory:
             inventory[category] = owned_count(frame, task, category)
@@ -85,13 +85,20 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
                 if not include_full and getattr(task, 'vine_hand_count', None) != 8:
                     continue
                 special = 'hand_limit'
+            elif (name in ('节俭', '苦修', '穷途之冠', '最后一战')
+                  and '剩余' in effect and '次数' in effect
+                  and not re.search(r'(?:手牌|出牌次数|弃牌次数)(?:上限)?[+-]', effect)
+                  and any(word in effect for word in ('传闻', '可信度'))):
+                # 条件引用剩余次数，没有增加或减少操作次数。
+                pass
             elif any(word in effect for word in ('手牌', '出牌次数', '弃牌次数')):
                 # 只放行已有读牌/计数能力覆盖的知情者，避免买后改变操作规则。
                 continue
-            elif not any(word in effect for word in ('传闻', '可信度')):
+            elif (not any(word in effect for word in ('传闻', '可信度'))
+                  and not (name == '同盟' and '同一花色' in effect)):
                 continue
         elif not any(word in effect for word in ('传闻', '花色', '印记', '效果')):
             continue
         offers.append(Offer(name, (0, 0), clues, (x, y), buy, price, category,
-                            name, owned, special))
+                            name, owned, special, effect))
     return tuple(sorted(offers, key=lambda o: (o.category != 'upgrade', o.category == 'red', o.slot)))

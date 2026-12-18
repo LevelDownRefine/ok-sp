@@ -71,7 +71,7 @@ class RidingRewardTest(TestCase):
         def hit(name, *_args, **_kwargs):
             return (1212, 988) if name in anchors else None
 
-        with patch('src.daily_flow.modules.coffee_reward._read') as text:
+        with patch('src.daily_flow.ocr.read_region_words') as text:
             text.side_effect = [('消耗:', '25'), ('领取奖励',), ('25000',)]
             self.assertEqual(read_reward(frame, self.task, hit), self.ready)
             text.side_effect = [('消耗:35',)]

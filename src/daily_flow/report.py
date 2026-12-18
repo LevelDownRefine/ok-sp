@@ -38,7 +38,11 @@ class DailyReport:
 
     def summary(self) -> str:
         home = {True: '是', False: '否', None: '未确认'}[self.returned_home]
-        return (f'一键日常 · {self.overall_status} · 动作 {self.action_count} / '
+        status = {'completed': '完成', 'partial': '部分完成', 'not_authorized': '未授权',
+                  'no_work': '无启用项目', 'busy': '已有任务在运行', 'uncertain': '结果待核验',
+                  'not_returned': '未确认返回', 'failed': '有模块失败', 'unconfirmed': '结果未确认',
+                  'timed_out': '总超时'}.get(self.overall_status, self.overall_status)
+        return (f'一键日常 · {status} · 动作 {self.action_count} / '
                 f'已核验 {self.verified_count} · 返回主界面 {home}')
 
     def to_observation(self) -> Observation:
