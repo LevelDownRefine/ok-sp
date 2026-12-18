@@ -33,6 +33,7 @@ class FlowError(RuntimeError):
 
 class RewardModule:
     supports_menu = False
+    resume_pages = frozenset()
 
     def __init__(self, profile=None):
         self.profile = profile or Profile()
@@ -95,6 +96,7 @@ class RewardModule:
         pc = self.profile.execution_scope == PC
         at_home = False
         token = None
+        exited = set()
         # Framework stop classes are imported only when available (offline tests).
         try:
             from ok.task.exceptions import FinishedException, TaskDisabledException
@@ -153,6 +155,8 @@ class RewardModule:
                                        target_ok=lambda view, _: view == before and view.target(key) == target,
                                        driver_managed_pending=False, **kwargs)
             counts.actions += 1
+            if key == ESC:
+                exited.add(before.page)
             if pc:
                 task.info_set('本次操作', key)
             return receipt
@@ -170,7 +174,7 @@ class RewardModule:
             if pc:
                 from src.daily_flow.modules.pc_cycle import run_pc
                 from src.daily_flow.modules.pc_ui import ENTRY
-                current = stable(lambda v: v.page == HOME or (
+                current = stable(lambda v: v.page == HOME or v.page in self.resume_pages or (
                     v.page == MENU and v.target(ENTRY[self.mode]) is not None), budget=36)
                 return run_pc(self, current, task, gateway, counts, stable, send, check, keep_menu=keep_menu)
             start = self.page if start_at_open else HOME
@@ -229,9 +233,21 @@ class RewardModule:
             pending = token is not None or gateway.journal.has_pending()
             status = (ModuleStatus.UNCERTAIN if pending else
                       ModuleStatus.PARTIAL if counts.verified else ModuleStatus.FAILED)
-            return self.result(status, counts, at_home and not pending,
+            recovered = False
+            if pc and not pending and not at_home and not gateway.expired():
+                from src.daily_flow.modules.pc_cycle import recover_pc
+                try:
+                    recovered = recover_pc(self, stable, send, exited)
+                except stop_types:
+                    raise
+                except Exception:
+                    pass  # 只让有新帧证据的返回放行，不吞掉原来的失败原因。
+            pending = pending or gateway.journal.has_pending()
+            return self.result(ModuleStatus.UNCERTAIN if pending else status, counts,
+                               (at_home or recovered) and not pending,
                                (str(error) if isinstance(error, FlowError) else type(error).__name__)
-                               + ('，领取结果不明，未重试' if pending else '，已停止'))
+                               + ('，领取结果不明，未重试' if pending else
+                                  '，已回主界面，可继续下一项' if recovered else '，本项已停止'))
 
     def observe(self, task, reader):
         previous = None
@@ -305,7 +321,7 @@ class RewardModule:
                                    for f in [*(self.profile.feature(k) for k in keys), *specs]):
                 raise FlowError('缺少本地已验证模板')
             # Same LiveInput instance constructor and native capture binding.
-            native = task.executor.interaction.estate_input()
+            native = task.executor.interaction.foreground_input()
             allowed = (set() if scope == OBSERVE_SIGNIN else
                        {'signin_claim'} if scope == SINGLE_CLAIM_MANUAL_DISMISS else None)
             driver = NativeRewardDriver(native, task, lease, gateway, allowed_actions=allowed)

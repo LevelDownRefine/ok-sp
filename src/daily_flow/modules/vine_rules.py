@@ -50,21 +50,26 @@ def score(cards, levels=None):
                              for i in indices))*multiplier, indices
 
 
-def _draw_keep(cards, ranks, counted):
+def _draw_keep(cards, ranks, counted, *, seen=None):
     """弃牌时优先留四张同族、三张同点，再考虑三张同族、双发、近顺。"""
     suits = [tuple(i for i, card in enumerate(cards) if card[1] == suit) for suit in 'RYGB']
-    suit = max(suits, key=lambda group: (len(group), sum(ranks[i] for i in group)))
-    if len(suit) >= 4:
+    def left(group):
+        return 13 - len(group) - (seen.get(cards[group[0]][1], 0) if group and seen else 0)
+    suit = max(suits, key=lambda group: (len(group), left(group), sum(ranks[i] for i in group)))
+    if len(suit) >= 4 and left(suit) > 0:
         return sorted(suit, key=ranks.__getitem__, reverse=True)[:4]
     freq = Counter(ranks)
     triple = max((n for n in freq if freq[n] >= 3), default=None)
     if triple is not None:
         return [i for i, n in enumerate(ranks) if n == triple][:3]
-    if len(suit) == 3:
-        return suit
     pairs = sorted((n for n in freq if freq[n] == 2), reverse=True)
+    # 三张同色还差两张。已见同色多、同时又有两对时转向三二互证。
+    if len(suit) == 3 and left(suit) >= 2 and (len(pairs) < 2 or left(suit) > 5):
+        return suit
     if len(pairs) >= 2:
         return [i for i, n in enumerate(ranks) if n in pairs[:2]]
+    if seen is not None and len(suit) == 2 and left(suit) > 7:
+        return suit
     # 四张连续且两端都有补牌空间时，优先于只差中间一张。
     runs = []
     for high in range(14, 5, -1):

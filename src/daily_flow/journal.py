@@ -23,14 +23,57 @@ class ActionJournal:
     """单文件 pending 记录；兼容旧的 estate-pending.txt，不自动清理它。"""
 
     def __init__(self, path: Path | str = DEFAULT_PENDING_PATH,
-                 legacy_path: Path | str = LEGACY_ESTATE_PENDING_PATH):
+                 legacy_path: Path | str = LEGACY_ESTATE_PENDING_PATH, *, _local_vine=False):
         self.path = Path(path)
         self.legacy_path = Path(legacy_path)
+        self._local_vine = _local_vine
+
+    def vine_shop(self):
+        if self._local_vine:
+            return self
+        return ActionJournal(self.path.with_name(self.path.stem + '-vine-shop.json'),
+                             self.legacy_path, _local_vine=True)
+
+    @staticmethod
+    def _is_vine_shop_record(record):
+        return (isinstance(record, dict) and record.get('module_id') == 'vine'
+                and record.get('action_id') == 'shop_upgrade' and record.get('expected_page') == 'shop'
+                and record.get('target_key') == 'vine_upgrade'
+                and isinstance(record.get('token'), str)
+                and record['token'].startswith('vine:shop_upgrade:'))
+
+    def _scope_legacy_vine_shop(self):
+        # 只迁移明确属于本局秘密线索商店的记录。不迁移其他消费、损坏或未知记录。
+        if self._local_vine or not self.path.is_file():
+            return
+        child = self.vine_shop()
+        if child.path.exists():
+            return
+        try:
+            if self._is_vine_shop_record(self._read()):
+                self.path.rename(child.path)
+        except (OSError, PendingOperationError):
+            return  # 无法迁移时仍保留原保护。
+
+    def archive_vine_shop_after_new_game(self):
+        if not self._local_vine or not self.path.is_file():
+            return False
+        try:
+            if not self._is_vine_shop_record(self._read()):
+                return False
+            history = self.path.parent / 'vine-shop-history'
+            history.mkdir(exist_ok=True)
+            self.path.rename(history / f'not-verified-new-game-{time.time_ns()}.json')
+            return True
+        except (OSError, PendingOperationError):
+            return False
 
     def has_pending(self) -> bool:
+        self._scope_legacy_vine_shop()
         return self.path.exists() or self.legacy_path.exists()
 
     def pending_message(self) -> str:
+        self._scope_legacy_vine_shop()
         if self.legacy_path.exists():
             return '存在旧的 estate-pending.txt，禁止新的自动输入；请先人工核对并归档。'
         if self.path.exists():

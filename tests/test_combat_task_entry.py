@@ -55,14 +55,14 @@ class CombatEntryTests(unittest.TestCase):
                     with self.assertRaises(TaskDisabledException):
                         task.run()
                 acquire.assert_not_called()
-                task.executor.interaction.estate_input.assert_not_called()
+                task.executor.interaction.foreground_input.assert_not_called()
 
     def test_exit_toggle_cannot_report_success_and_monitor_is_detached(self):
         module = load_entry()
         task = module.CombatTask()
         native = SimpleNamespace(hwnd_window=SimpleNamespace(visible_monitors=[]))
         native.hwnd_window.visible_monitors.append(native)
-        task.executor.interaction.estate_input.return_value = native
+        task.executor.interaction.foreground_input.return_value = native
 
         def run(task, driver, lease, journal):
             task.executor.exit_after_task = True

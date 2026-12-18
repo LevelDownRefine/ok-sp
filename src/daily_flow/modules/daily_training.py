@@ -1,8 +1,8 @@
-"""用当前日常的窗口租约、超时和待核记录执行所选的一场历练。"""
+"""用当前日常的窗口租约、超时和待核记录执行所选历练。"""
 from src.daily_flow import battle_mode
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.estate_runner import FrameGate
+from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import training_nav, training_return, training_run
 from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME
@@ -46,21 +46,40 @@ class DailyTraining:
     def run(self, task, lease, gateway, *, keep_menu=False):
         def result(status, note, home=False, menu=False):
             return ModuleResult(self.module_id, status, self.title, self.evidence_level,
-                                actions=int(self.receipt.submitted), verified_actions=int(self.receipt.verified),
+                                actions=sum(r.submitted for r in self.receipt.rounds),
+                                verified_actions=sum(r.verified for r in self.receipt.rounds),
                                 returned_home=home, returned_menu=menu, note=note)
 
         lease.assert_valid()
         gateway.journal.assert_clear()
-        simple = getattr(task, '_daily_simple_confirmed', False)
         if (self.target not in training_run.TARGETS
                 or training_run.training_options.selected(task.config, daily=True) != self.target
-                or not training_run.authorized(task) or (not simple and battle_mode.available())):
-            return result(ModuleStatus.NOT_AUTHORIZED, '历练目标、精力授权或简化模式未确认')
+                or not training_run.authorized(task)):
+            return result(ModuleStatus.NOT_AUTHORIZED, '历练目标或精力授权未确认')
         if self.receipt.submitted or gateway.expired():
             return result(ModuleStatus.FAILED, '本轮已提交或已超时，停止历练')
-        native = task.executor.interaction.estate_input()
+        simple = getattr(task, '_daily_simple_confirmed', False)
+        preparation_error = None
+        if not simple and battle_mode.available():
+            prepare = getattr(task, 'prepare_daily', None)
+            try:
+                if not callable(prepare):
+                    return result(ModuleStatus.NOT_AUTHORIZED, '缺少简化模式准备入口')
+                task._training_gateway = gateway
+                prepare(lease, gateway.journal)
+                simple = getattr(task, '_daily_simple_confirmed', False)
+            except RuntimeError as error:
+                preparation_error = str(error)
+            finally:
+                task._training_gateway = None
+        native = task.executor.interaction.foreground_input()
         task._training_gateway = gateway
         try:
+            if preparation_error is not None:
+                if gateway.journal.has_pending():
+                    return result(ModuleStatus.UNCERTAIN, '操作模式检查后有待核验记录')
+                return result(ModuleStatus.FAILED, f'操作模式检查失败：{preparation_error}',
+                              home=_back_in_world(task, native, lease, gateway))
             try:
                 if not simple:
                     raise training_run.TrainingSkip('缺少简化模式模板')
@@ -78,12 +97,18 @@ class DailyTraining:
                     return result(ModuleStatus.NOT_RETURNED, f'{error}，未确认返回，停止后续日常')
                 return result(ModuleStatus.SKIPPED_NO_WORK, f'已跳过历练，{error}',
                               home=page == 'world', menu=page == 'menu')
-            if gateway.journal.has_pending() or (self.receipt.submitted and not self.receipt.verified):
+            rounds = self.receipt.rounds
+            if gateway.journal.has_pending() or any(r.submitted and not r.verified for r in rounds):
                 return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，未重试')
-            if not (self.receipt.verified and self.receipt.exited):
+            if not (self.receipt.verified and self.receipt.exited) or any(
+                    r.entered and not (r.verified and r.exited) for r in rounds):
                 return result(ModuleStatus.UNCONFIRMED, message)
             if not _back_in_world(task, native, lease, gateway):
                 return result(ModuleStatus.NOT_RETURNED, '已核对结算，未确认回到大世界')
+            completed = sum(r.verified and r.exited for r in rounds)
+            if completed < self.receipt.planned_runs:
+                return result(ModuleStatus.PARTIAL,
+                              f'已核验 {completed}/{self.receipt.planned_runs} 场；{message}', True)
             return result(ModuleStatus.COMPLETED, message, True)
         except RuntimeError as error:
             if gateway.journal.has_pending():

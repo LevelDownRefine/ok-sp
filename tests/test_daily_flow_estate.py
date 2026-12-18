@@ -11,7 +11,8 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, ModuleStatus
-from src.daily_flow.estate_runner import EstateCycleResult, FrameGate, run_estate_cycle
+from src.daily_flow.estate_runner import EstateCycleResult, run_estate_cycle
+from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules.estate import ESTATE_ALLOWED_ACTIONS, EstateModule
 from src.estate import CITY, HOME, MENU, View
@@ -85,7 +86,7 @@ class FakeDriver:
 
 class FakeExecutor:
     def __init__(self, driver):
-        self.interaction = SimpleNamespace(estate_input=lambda: driver)
+        self.interaction = SimpleNamespace(estate_input=lambda: driver, foreground_input=lambda: driver)
         self.method = SimpleNamespace(hwnd_window=driver.hwnd_window)
         self._last_frame_time = 0.0
         self.next_frame = Mock(side_effect=self._frame)
@@ -98,10 +99,10 @@ class FakeExecutor:
 
 
 class FakeEstateRun:
-    last_allow_extra = None
+    last_income_status_only = None
 
-    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None):
-        FakeEstateRun.last_allow_extra = allow_single_column_extra
+    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False):
+        FakeEstateRun.last_income_status_only = income_status_only
         self.finished = False
         self.home = False
         self.pending = None
@@ -263,7 +264,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
             task.run()
         self.assertEqual(driver.sent, [INCOME])
         self.assertEqual(driver.confirmations, [INCOME])
-        self.assertIs(FakeEstateRun.last_allow_extra, True)
+        self.assertIs(FakeEstateRun.last_income_status_only, True)
         observation = emit.call_args.args[1]
         self.assertEqual(len(observation.items), 1)
         self.assertEqual(observation.items[0].name, '城市地产')

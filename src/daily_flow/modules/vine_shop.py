@@ -4,7 +4,7 @@ import re
 from unicodedata import normalize
 
 from src.daily_flow.contracts import ActionPlan
-from src.daily_flow.modules.coffee_reward import _read
+from src.daily_flow.ocr import read_region_words as _read
 
 OPTION = '使用秘密线索升级牌型'
 COST = 3
@@ -30,6 +30,7 @@ class Offer:
     name: str = ''
     owned: int | None = None
     effect: str = ''
+    description: str = ''
 
     def matches(self, other):
         # 悬停、缩放会让按钮检测中心略移。按格位、商品、价格和库存复核。
@@ -88,7 +89,8 @@ def _all_offers(frame, task, hit, *, include_full=False):
             label = _read(frame, task, 589+x, 285+y, 945+x, 376+y)
             if label != (name, f'提升{kind}等级,+{base}传闻+{multiplier}可信度'):
                 continue
-            offers.append(Offer(kind, (base, multiplier), clues, (x, y), buy))
+            offers.append(Offer(kind, (base, multiplier), clues, (x, y), buy,
+                                name=name, description=label[1]))
     for offer in _extra_offers(frame, task, hit, clues, include_full=include_full):
         if (isinstance(offer, Offer) and type(offer.price) is int
                 and 1 <= offer.price <= min(9, clues) and offer.clues == clues
@@ -98,9 +100,12 @@ def _all_offers(frame, task, hit, *, include_full=False):
     return tuple(offers)
 
 
-def _offer(frame, task, hit, blocked=()):
-    return next((offer for offer in _all_offers(frame, task, hit)
-                 if (offer.kind, offer.slot) not in blocked), None)
+def _offer(frame, task, hit, blocked=(), strategy=None):
+    available = [offer for offer in _all_offers(frame, task, hit)
+                 if (offer.kind, offer.slot) not in blocked]
+    if strategy is not None:
+        return strategy.prefer(available)
+    return next(iter(available), None)
 
 
 def _banner(frame, task, offer):
@@ -142,6 +147,10 @@ def _refusal_texts(frame, task):
 
 def _refusal(frame, task, baseline=()):
     return next(iter(sorted(_refusal_texts(frame, task).difference(baseline))), '')
+
+
+class VineShopUncertain(RuntimeError):
+    """局内商店交易已发或回执不明，不允许重买。"""
 
 
 def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
@@ -258,10 +267,10 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
         raise RuntimeError('缺少牌型升级、空槽或秘密线索差额回执')
     except Exception as error:
         journal.mark_uncertain(token, '红藤升级待核验：'+type(error).__name__)
-        raise RuntimeError('红藤升级结果不明，已停止并保留记录，不重试') from error
+        raise VineShopUncertain('红藤升级结果不明，已停止并保留记录，不重试') from error
 
 
-def handle_shop(task, native, lease, journal, read, guard):
+def handle_shop(task, native, lease, journal, read, guard, *, strategy=None):
     """用本次入店线索连续购买，逐笔确认后累积分值，满级商品本店不再提交。"""
     updated = {}
     blocked = set()
@@ -293,7 +302,7 @@ def handle_shop(task, native, lease, journal, read, guard):
             frame, hit = sample()
             if task.config.get(OPTION) is not True:
                 return updated
-            offer = _offer(frame, task, hit, blocked)
+            offer = _offer(frame, task, hit, blocked, strategy)
             if not offer or (expected_balance is not None and offer.clues != expected_balance):
                 candidate = None
                 continue
@@ -320,6 +329,8 @@ def handle_shop(task, native, lease, journal, read, guard):
                                   offer, refusal_baseline, full_baseline)
         attempts += 1
         if bought:
+            if strategy is not None:
+                strategy.bought(offer)
             updated.update(values)
             expected_balance = offer.clues - offer.price
             purchases += 1

@@ -36,7 +36,9 @@
 
 从 [GitHub 正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest) 选择一个 Windows x64 包。v0.0.28 起，新装和更新都包含 398 张获准分发的识别模板，无需单独下载素材。
 
-也可以从 [百度网盘下载 v0.0.30 Windows x64 便携 ZIP](https://pan.baidu.com/s/13rAxI-Pg66VO4VLGfGcZsg)，提取码：`qsrm`。网盘仅用于手动下载，软件内更新仍走 GitHub。
+也可以从 [百度网盘下载 v0.0.30 Windows x64 便携 ZIP](https://pan.baidu.com/s/13rAxI-Pg66VO4VLGfGcZsg)，提取码：`qsrm`。网盘仅用于手动下载。
+
+GitHub 下载较慢时，也可前往 [Mirror 酱的 ok-sp 下载页](https://mirrorchyan.com/zh/projects?rid=Xicheng-Z_ok-sp)，使用有效 CDK 下载。GitHub 和百度网盘下载照常保留。
 
 | 版本 | 启动与更新 |
 | --- | --- |
