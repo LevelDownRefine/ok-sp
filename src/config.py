@@ -4,7 +4,8 @@ import re
 
 from src.vision import private_screenshot
 
-VERSION = 'v0.0.29'
+VERSION = 'v0.0.30'
+# 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
 # 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。

@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from src.daily_flow.contracts import ActionPlan
-from src.daily_flow.modules.coffee_reward import claim_allowed
+from src.daily_flow.reward_budget import claim_allowed
 from src.daily_flow.modules.riding_reward import _energy
 
 NEEDS = ('vine_reward_claim', 'vine_reward_preview', 'vine_reward_coin')
@@ -19,7 +19,7 @@ class Reward:
 
 
 def read_reward(frame, task, hit):
-    from src.daily_flow.modules.coffee_reward import _read
+    from src.daily_flow.ocr import read_region_words as _read
     if frame is None or frame.shape[:2] != (1080, 1920):
         return None
     if not hit('vine_items', 837, 353, 1082, 465, threshold=.84):

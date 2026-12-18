@@ -25,7 +25,7 @@ class _ActivityTask(BaseTask):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
             journal.assert_clear()
-            native = self.executor.interaction.estate_input()
+            native = self.executor.interaction.foreground_input()
             try:
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
@@ -39,12 +39,20 @@ class _ActivityTask(BaseTask):
 
 class CoffeeTask(_ActivityTask):
     title, mode, player = '咖啡工坊', 'coffee', coffee.Player
-    start_page = '已选中的「理论与实践」或营业中'
+    start_page = '营业列表或制作中'
     templates = coffee.templates(required_only=True)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = '从大世界、主菜单、咖啡机或营业中启动。每次领取消耗 20 点空闲行程。'
+        self.description = '从大世界、主菜单、咖啡机或营业列表启动。默认不领奖，仅支持核验消耗 20 点行程的单笔奖励。'
+        self.default_config.update({coffee.MODE: coffee.DAILY, coffee.END: False, coffee.REPLAY: False})
+        self.config_type[coffee.MODE] = {'type': 'drop_down', 'options': list(coffee.MODES),
+                                         'sub_configs': {coffee.FAST: [coffee.END]}}
+        self.config_description[coffee.MODE] = '未通关模式选择首个已解锁的零星关卡。五杯速刷仅从「理论与实践」新开局。'
+        self.config_description[coffee.END] = '仅限五杯速刷。第六单出现后暂停、退出经营并确认结束，可能影响评分和奖励。'
+        self.config_description['领取次数'] = '0 不领。每次仅允许消耗 20 行程，核验后才继续；不补充行程。'
+        self.config_description['通关后进入下一关'] = '未通关模式在领奖核验后返回列表选下一关，达到领取次数即停。'
+        self.config_description[coffee.REPLAY] = '领取次数为 0 且标记末关时，允许放弃当前未领奖励并按末关额外次数重开。'
 
 
 class VineTask(_ActivityTask):
@@ -56,7 +64,11 @@ class VineTask(_ActivityTask):
         super().__init__(*args, **kwargs)
         self.description = '从大世界、主菜单或红蔷薇牌局启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
         self.default_config['使用秘密线索升级牌型'] = False
-        self.config_description['使用秘密线索升级牌型'] = '用本局秘密线索连续购买已识别的牌型升级、知情者和火漆印章，优先牌型升级。买满或余额不足时跳过，不刷新、不消耗账号资源。与空闲行程领奖分开。'
+        self.default_config[vine.RETRY_OPTION] = 3
+        self.config_type[vine.RETRY_OPTION] = {'min': 0, 'max': 4}
+        self.config_description[vine.RETRY_OPTION] = '领取次数为 0 时，失败后最多免费重开几次。0 关闭；通关后重新计数。'
+        self.config_description['通关后进入下一关'] = '领取次数为 0 时，胜利后跳过行程奖励，退出结算并挑战新解锁的难度。标记末关后不自动切关。'
+        self.config_description['使用秘密线索升级牌型'] = '仅用本局线索，按常用牌型、知情者组合和余额选择升级或知情者，再考虑火漆印章。逐笔核实，不刷新。与行程领奖分开。'
 
     def run(self):
         from ok import og

@@ -89,3 +89,9 @@ class GoodsTests(unittest.TestCase):
         self.add((540, 0), 'white', '次数', '出牌次数+1', 3)
         self.add((0, 222), 'upgrade', '三花拉格', '提升三方等级,+20传闻+2可信度', 4)
         self.assertEqual(self.offers(), ())
+
+    def test_passive_knower_does_not_change_counters(self):
+        self.add((0, 0), 'white', '节俭', '每有1次剩余弃牌次数,这名知情者获得+25传闻', 5)
+        self.add((540, 0), 'white', '穷途之冠', '剩余弃牌次数大于等于2时+15可信度', 5)
+        self.add((0, 222), 'white', '节俭', '剩余弃牌次数+1,提升传闻', 6)
+        self.assertEqual([o.name for o in self.offers()], ['节俭', '穷途之冠'])

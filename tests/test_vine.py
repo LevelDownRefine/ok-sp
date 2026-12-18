@@ -1,19 +1,19 @@
 import unittest
 from unittest.mock import patch
 from src.daily_flow.modules import vine
+from tests.test_vine_recog import _frame, _hit
 
 
 class VineTests(unittest.TestCase):
     def test_gray_card_keeps_its_slot_but_ordinary_unreadable_card_blocks_play(self):
         import numpy as np
-        frame = np.zeros((1080,1920,3), np.uint8)
+        cards = ('aB','tB','9Y','8B','6B',vine.MASKED,'4R','4G')
+        frame = _frame(cards)
         slot = frame[814:968,1086:1169]
         y,x = np.indices(slot.shape[:2])
         pattern = (102 + 40*np.sin(x*.35 + 1.5*np.sin(y*.14)))[:, :, None]
         def read():
-            with patch.object(vine, '_one', side_effect=['a','t','9','8','6',None,'4','4']), \
-                    patch.object(vine, '_suit', side_effect=['B','B','Y','B','B',None,'R','G']):
-                return vine.read_hand(frame, None)
+            return vine.read_hand(frame, _hit(cards))
         slot[:] = pattern
         self.assertEqual(read(), (('aB','tB','9Y','8B','6B',vine.MASKED,'4R','4G'), ()))
         for fill in (0, 105, 235, (150,95,45)):
@@ -77,22 +77,20 @@ class VineTests(unittest.TestCase):
         self.assertTrue(all(0 <= i < 9 for i in chosen))
 
     def test_nine_hand_layout_uses_recorded_spacing_and_requires_complete_hand(self):
-        import numpy as np
-        frame = np.zeros((1080,1920,3), np.uint8)
-        ranks = iter('akqjt9876')
+        expected = tuple(n+'G' for n in 'akqjt9876')
+        frame = _frame(expected)
         regions = []
-        def one(hit, keys, prefix, region, threshold):
-            regions.append(region)
-            return next(ranks)
-        with patch.object(vine, '_one', side_effect=one), patch.object(vine, '_suit', return_value='G'):
-            cards, raised = vine.read_hand(frame, None, 9)
+        def hit(name, *region, threshold):
+            point = _hit(expected)(name, *region, threshold)
+            if point:
+                regions.append(region)
+            return point
+        cards, raised = vine.read_hand(frame, hit, 9)
         self.assertEqual(cards, tuple(n+'G' for n in 'akqjt9876'))
         self.assertEqual(raised, ())
         self.assertEqual([box[0]+33 for box in regions], [534+98*i for i in range(9)])
-        self.assertIsNone(vine.read_hand(frame, None, 10))
-        with patch.object(vine, '_one', side_effect=list('akqjt987')+[None]), \
-             patch.object(vine, '_suit', return_value='G'):
-            self.assertIsNone(vine.read_hand(frame, None, 9))
+        self.assertIsNone(vine.read_hand(frame, hit, 10))
+        self.assertIsNone(vine.read_hand(frame, _hit(expected[:-1]+('??',)), 9))
 
     def test_nine_card_player_requires_visible_count_and_maps_selection(self):
         import numpy as np

@@ -51,6 +51,7 @@ def register_tasks(config, *, combat=False, activities=False):
     if not activities:
         tasks.append(['src.tasks.CombatTask', 'CombatTask'])
         tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
+        tasks.append(['src.tasks.HotelTask', 'HotelTask'])
 
 
 def main():
