@@ -4,6 +4,7 @@ on:
     tags: ['v*']
   workflow_dispatch:
 permissions:
+  actions: write
   contents: write
 env:
   # 只对已确认的正式标签发布两个安装包。后续测试标签使用 -beta.N，避免被 Git 启动器当作正式版。
@@ -63,3 +64,10 @@ jobs:
             if ($assets.Count -ne 5) { throw 'Unexpected stable assets' }
             gh release create $env:GITHUB_REF_NAME --verify-tag --latest --title "ok-sp $env:GITHUB_REF_NAME 正式版" --notes-file pyappify_release_notes.md @assets
           } else { throw 'Unknown release channel' }
+      - name: Trigger MirrorChyanUploading
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_release.yml -f tag="$GITHUB_REF_NAME"
+          gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_release_note.yml -f tag="$GITHUB_REF_NAME"

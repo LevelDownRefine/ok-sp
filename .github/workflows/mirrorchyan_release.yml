@@ -1,0 +1,42 @@
+name: mirrorchyan_release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: GitHub Release tag (e.g. v0.0.30)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  mirrorchyan:
+    if: ${{ github.repository_owner == 'Xicheng-Z' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: win
+            arch: x64
+            filename: 'ok-sp-win32-Windows-setup-*-http-update.exe'
+          - os: win
+            arch: ''
+            filename: 'ok-sp-win32-Windows-full-*.zip'
+    steps:
+      - uses: MirrorChyan/uploading-action@v1
+        # Beta releases only contain the full update ZIP.
+        if: matrix.arch == '' || !contains(inputs.tag, '-beta.')
+        with:
+          filetype: latest-release
+          filename: ${{ matrix.filename }}
+          mirrorchyan_rid: Xicheng-Z_ok-sp
+          tag: ${{ inputs.tag }}
+          os: ${{ matrix.os }}
+          arch: ${{ matrix.arch }}
+          owner: Xicheng-Z
+          repo: ok-sp
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: ${{ secrets.MirrorChyanUploadToken }}

@@ -3,6 +3,9 @@ icon: "assets/ok-sp.ico"
 uac: true
 update:
   sources:
+    - type: mirrorchyan
+      rid: Xicheng-Z_ok-sp
+      os: win
     - type: github
       repo: Xicheng-Z/ok-sp
 profiles:

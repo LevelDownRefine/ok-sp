@@ -44,7 +44,7 @@
 | [HTTP 更新安装版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.30/ok-sp-win32-Windows-setup-0.0.30-http-update.exe) | 保留原来的安装方式，在助手「关于」页检查 GitHub 更新。 |
 | [便携版](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.30/ok-sp-win32-Windows-full-v0.0.30.zip) | 完整解压后双击顶层 `ok-sp.exe`，通过「关于」页更新。保留完整的 data 目录。 |
 
-原有 HTTP 安装版和便携版可以继续使用原更新方式。切换到图形启动器时请另选空目录，关闭旧版后再使用新版。不要覆盖个人配置、私有模板和待核验记录。若旧版有领取待核记录，先完成人工核账。当前仅提供 Windows 一套配置，未启用 Mirror酱或 CNB。
+原有 HTTP 安装版和便携版可以继续使用原更新方式。切换到图形启动器时请另选空目录，关闭旧版后再使用新版。不要覆盖个人配置、私有模板和待核验记录。若旧版有领取待核记录，先完成人工核账。
 
 在任务页可以单独运行[自动战斗和历练](docs/combat.md)以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。按住 **F10** 可停止当前任务输入。
 
@@ -136,7 +136,7 @@ py -3.12 -m venv .venv
 
 - GitHub Actions 使用 [PyAppify](https://github.com/ok-oldking/pyappify-action) 构建原生 EXE 和更新包。本地构建需要 Windows x64、Node.js、Rust 及 PyAppify 要求的构建环境。
 - 通过「关于」检查 GitHub 更新。v0.0.17 已实测版本查询，尚未实测跨版本升级。旧版升级后若未出现 EXE，请解压新版完整包。切换目录前请先核对所有待确认的领取记录。
-- Mirror酱暂未启用。获得项目专属 RID 后，由维护者按[官方接入指南](https://github.com/MirrorChyan/docs)配置分发，在 `src/config.py` 设置 `MIRRORCHYAN_RID`。上传令牌仅存入 GitHub Actions 的仓库密钥。
+- 从包含此配置的版本起，HTTP 更新安装版和便携版可在「关于」页选择 Mirror 酱或 GitHub 更新。图形启动器安装版继续通过 PyAppify 管理 Git 版本。维护者需在 GitHub Actions 仓库密钥中配置 `MirrorChyanUploadToken`。
 
 ## 隐私与使用风险
 
