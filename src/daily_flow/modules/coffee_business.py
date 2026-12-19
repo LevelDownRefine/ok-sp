@@ -19,8 +19,8 @@ def options(config):
             config.get('末关额外次数', 0))
 
 
-def levels(frame):
-    """只认连续解锁的亮卡、明确的星数和唯一选中亮边。"""
+def levels(frame, *, require_selected=True):
+    """读连续亮卡和明确星数；仅需要时才要求左栏选中亮边。"""
     stars, selected = [], []
     for i in range(len(STAGES)):
         y = round(270 + 106.67*i)
@@ -32,8 +32,8 @@ def levels(frame):
         stars.append(sum(int(n > 90) for n in counts))
         if (frame[y-42:y-2, 50:58, 1] > 230).sum() >= 40:
             selected.append(i)
-    if len(selected) == 1:
-        return stars, selected[0]
+    if len(selected) == 1 or not require_selected:
+        return stars, selected[0] if len(selected) == 1 else None
 
 
 def business(frame, task, find, mode, cleared=None):

@@ -3,17 +3,21 @@ import cv2
 import numpy as np
 from time import monotonic
 
+from src.daily_flow.modules.coffee_business import LAST, STAGES, levels
 from src.daily_flow.modules.coffee_reward import result_view
+from src.daily_flow.ocr import read_region_words
 
 _BEANS = ('fruit', 'wine', 'wood')
 _CUPS = ('small', 'medium', 'large')
-_EXTRAS = ('milk', 'water', 'vanilla', 'nut', 'sugar')
+_BASE_ADDINS = ('milk', 'ice', 'water')
+_SYRUPS = ('vanilla', 'nut', 'sugar')
+_EXTRAS = (*_BASE_ADDINS, *_SYRUPS)
 _MARKS = {'fruit': (0, 0), 'wine': (1, 0), 'wood': (2, 0),
           'small': (0, 1), 'medium': (1, 1), 'large': (2, 1),
           'milk': (0, 0), 'water': (2, 0), 'vanilla': (0, 1),
-          'nut': (1, 1), 'sugar': (2, 1), 'cream': (0, 2)}
+          'nut': (1, 1), 'sugar': (2, 1), 'cream': (0, 2), 'ice': None}
 _NAMES = dict(zip(_MARKS, ('果香型', '酒香型', '木香型', '小杯', '中杯', '大杯',
-                          '牛奶', '热水', '香草糖浆', '榛果糖浆', '焦糖糖浆', '雪顶')))
+                          '牛奶', '热水', '香草糖浆', '榛果糖浆', '焦糖糖浆', '雪顶', '冰块')))
 _PAGES = ('beans', 'cups', 'extras', 'syrup', 'next', 'heat', 'powder', 'foam',
           'daily', 'active', 'stage', 'start', 'complete', 'stars', 'paid', 'skip', 'again', 'exit', 'claim')
 _ENTRY = ('daily_tab', 'peak_tab', 'peak_title', 'enter_hint', 'enter_key')
@@ -24,19 +28,36 @@ def templates(*, required_only=False):
     return ['sp_auto_coffee_' + key for key in keys]
 
 
-def _business(frame, find):
-    # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页，不交付其启动按钮。
+def _stage(frame, task):
+    if not callable(getattr(task, 'ocr', None)):
+        return None
+    names = read_region_words(frame, task, 526, 192, 1100, 286)
+    stages = [STAGES.index(name) for name in names if name in STAGES]
+    return stages[0] if len(stages) == 1 else None
+
+
+def _business(frame, find, task, *, expected=None):
+    # 两个营业页共享标题和底部操作区。峰值营业只允许切到日常页。
     daily = find('active', 64, 74, 296, 169)
     peak = find('peak_tab', 311, 79, 518, 164, .87)
     theory = find('stage', 526, 192, 841, 314)
     peak_title = find('peak_title', 1232, 185, 1532, 305)
-    if daily and not (peak or peak_title) and theory:
+    if daily and not (peak or peak_title) and frame[101:142, 113:234, :3].mean() > 165:
+        current = LAST if theory else _stage(frame, task)
+        if expected is not None and current != expected:
+            # 下一关只能是列表中确实亮起、名称相符的紧邻关卡。
+            listing = levels(frame, require_selected=False)
+            y = round(248 + expected*106.67)
+            if (listing and expected < len(listing[0])
+                    and read_region_words(frame, task, 73, y-42, 365, y+9) == (STAGES[expected],)):
+                return {'page': 'select', 'click': (230, y), 'label': '选择' + STAGES[expected]}
+            return {'page': 'transition'}
         start = find('start', 1523, 881, 1810, 980, .85)
-        # 按下后文字变暗，但归一化匹配分数不变。等待亮字，避免暗场误点。
-        if (start and frame[101:142, 113:234, :3].mean() > 165
+        if (current is not None and start
                 and (frame[912:952, 1613:1725, :3].min(axis=2) > 175).sum() >= 125):
-            return {'page': 'list', 'click': start, 'label': '理论与实践 · 开始制作'}
-    if peak and peak_title and not (daily or theory):
+            return {'page': 'list', 'click': start, 'label': STAGES[current] + ' · 开始制作',
+                    'level': current}
+    if peak and peak_title and not (daily or theory) and expected is None:
         tab = find('daily_tab', 95, 84, 274, 159)
         if (tab and frame[105:138, 368:468, :3].mean() > 165
                 and frame[101:142, 113:234, :3].mean() < 70):
@@ -44,22 +65,57 @@ def _business(frame, find):
     return {'page': 'unknown'}
 
 
+def campaign_enabled(task):
+    config = getattr(task, 'config', {})
+    return (config.get('通关后进入下一关') is True and not config.get('领取次数', 0)
+            and config.get('当前关为末关') is not True)
+
+
+def _skip_result(frame, task, find):
+    # 三按钮版紧框避开按钮右端菱形装饰(x≈764)，防止悬停高亮后被 OCR 误读成杂字；
+    # 两按钮版紧框覆盖左键「退出」文字，绝不触及中间「重新挑战」或右侧「领取奖励」。
+    if not callable(getattr(task, 'ocr', None)):
+        return None
+    skip = find('skip', 520, 945, 752, 1040, .85)
+    if skip:
+        words = read_region_words(frame, task, 490, 956, 745, 1022)
+        if words == ('跳过并退出',):
+            return skip
+        return None
+    exit_pt = find('exit', 616, 945, 795, 1040, .85)
+    if exit_pt:
+        words = (read_region_words(frame, task, 610, 956, 795, 1022)
+                 or read_region_words(frame, task, 490, 956, 795, 1022))
+        if words == ('退出',):
+            return exit_pt
+    return None
+
+
 def _order(frame, find):
-    # 首行订单图标会随顾客列表上移。未匹配到的占用格绝不能视作空格。
-    items = []
-    for i, group in enumerate((_BEANS, _CUPS, _EXTRAS, ('cream',))):
-        x = 204 + 100*i
-        # 榛果和焦糖瓶轮廓相近，录像中错误颜色也能到 .91。
-        threshold = .95 if i == 2 else .85
-        hits = [key for key in group if find(key, x-49, 208, x+49, 340, threshold)]
-        if len(hits) > 1:
+    # 在首行整条搜索各图标。杯型、配料和雪顶都可以省略；
+    # 图标位置只用于排除重叠和检查漏认，不决定它是什么。
+    groups = (_BEANS, _CUPS, _BASE_ADDINS, _SYRUPS, ('cream',))
+    items, positions = [], []
+    for group in groups:
+        found = []
+        for key in group:
+            threshold = .92 if key in ('milk', 'ice') else .95 if key in _EXTRAS else .85
+            point = find(key, 155, 208, 553, 340, threshold)
+            if point:
+                found.append((key, point[0]))
+        if len(found) > 1 or (group is _BEANS and not found):
             return None
-        if hits:
-            if len(items) != i:
+        if found:
+            key, x = found[0]
+            if any(abs(x - used) < 46 for used in positions):
                 return None
-            items.append(hits[0])
-        elif i == 0 or frame[244:306, x-31:x+31, :3].std() > 15:
-            return None
+            items.append(key)
+            positions.append(x)
+    # 对未被任何匹配解释的图标区做空白检查。未知配料不能当成没选配料。
+    for x in (204, 304, 404, 504):
+        if not any(abs(at - x) <= 39 for at in positions):
+            if frame[244:306, x-31:x+31, :3].std() > 15:
+                return None
     return tuple(items)
 
 
@@ -137,6 +193,20 @@ class Player:
         self.order_until = 0.
         self.machine = None
         self.entered = False
+        self.campaign_level = self.next_level = None
+        self.campaign_played = self.campaign_won = self.next_was_locked = False
+
+    def after_click(self, state, task):
+        if state['page'] == 'list' and 'level' in state:
+            level = state['level']
+            if self.next_level is not None or (level < LAST and campaign_enabled(task)):
+                self.campaign_level, self.next_level = level, None
+                self.campaign_played = False
+                self.next_was_locked = state.get('next_locked', False)
+        elif state['page'] == 'campaign_exit':
+            self.next_level = self.campaign_level + 1
+            self.campaign_played = False
+            self.campaign_won = state['won']
 
     def step(self, frame, task, hit):
         previous_machine, self.machine = self.machine, None
@@ -150,19 +220,53 @@ class Player:
         if (frame[390:724:6, 540:1290:6, :3].min(axis=2) > 208).mean() > .79:
             return {'page': 'unknown'}
 
+        if self.campaign_level is not None and not campaign_enabled(task):
+            return {'page': 'stuck', 'label': '已关闭下一关或调整领奖设置，停止自动连关'}
         if find('complete', 839, 151, 1080, 244):
             self.order = None
+            if self.campaign_level is not None:
+                if not self.campaign_played or self.next_level is not None:
+                    return {'page': 'transition'}   # 点击后旧结算可能还在，不重发
+                won = bool(find('stars', 960, 216, 1138, 300, .83))
+                if self.campaign_level == LAST:
+                    result = result_view(frame, task, hit)
+                    if result or _skip_result(frame, task, find):
+                        status = '已到末关「理论与实践」结算，未领奖'
+                        if not won:
+                            status += '，成绩未确认'
+                        return {'page': 'stuck', 'label': status}
+                elif won or self.next_was_locked:
+                    skip = _skip_result(frame, task, find)
+                    if skip:
+                        return {'page': 'campaign_exit', 'click': skip, 'label': '不领奖并返回列表', 'won': won}
+                else:
+                    return {'page': 'stuck', 'label': '未确认本关通关，不自动进入下一关'}
+                return {'page': 'transition'}
             return result_view(frame, task, hit) or {'page': 'transition'}
 
         if find('daily', 41, 24, 284, 102):
             self.entered = True
             self.order = None
-            return _business(frame, find)
+            if self.campaign_level is not None:
+                if self.next_level is None:
+                    return {'page': 'transition'}  # 开局已派发，等制作画面
+                if not self.campaign_won:
+                    listing = levels(frame, require_selected=False)
+                    if not (listing and self.next_level < len(listing[0])
+                            and listing[0][self.campaign_level] > 0):
+                        return {'page': 'transition'}  # 等待此前未解锁的紧邻关真正解锁
+            action = _business(frame, find, task, expected=self.next_level)
+            level = action.get('level')
+            if level is not None and level < LAST and campaign_enabled(task):
+                listing = levels(frame, require_selected=False)
+                action['next_locked'] = bool(listing and len(listing[0]) == level+1)
+            return action
 
         beans = find('beans', 1426, 135, 1613, 200, .86)
         extras = find('extras', 1426, 135, 1613, 200, .86)
         if beans or extras:
             self.entered = True
+            self.campaign_played |= bool(self.campaign_level is not None and self.next_level is None)
             if (beans and extras) or not find('cups' if beans else 'syrup', 1427, 355, 1544, 423, .86):
                 return {'page': 'transition'}
             # 切页时已选标志会先消失，等卡片的白色底栏恢复，防止把动画当作未选。
@@ -180,15 +284,25 @@ class Player:
             self.heated = False
             self.foam_armed = True
             panel = 'beans' if beans else 'extras'
-            wanted = order[:2] if beans else order[2:]
+            wanted = tuple(key for key in order if (key in (*_BEANS, *_CUPS)) == bool(beans))
             slots = [(i, j) for j in (0, 1) for i in range(3)]
             if extras:
                 slots.append((0, 2))
+            targets = {key: _MARKS[key] for key in wanted}
+            if 'ice' in targets:
+                # 冰块是新增原料，只对配料面板上确实读到的「冰块」按钮派发。
+                candidates = [c for c in range(3) if read_region_words(
+                    frame, task, 1444 + 145*c, 329, 1564 + 145*c, 361) == ('冰块',)]
+                if len(candidates) != 1:
+                    return {'page': 'unknown'}
+                targets['ice'] = (candidates[0], 0)
+            if len(set(targets.values())) != len(targets):
+                return {'page': 'unknown'}
             selected = _selections(frame, slots)
-            if selected is None or selected - {_MARKS[k] for k in wanted}:
+            if selected is None or selected - set(targets.values()):
                 return {'page': 'unknown'}
             for key in wanted:
-                c, r = _MARKS[key]
+                c, r = targets[key]
                 if (c, r) not in selected:
                     return {'page': panel, 'click': (1506+145*c, 277+226*r), 'label': _NAMES[key],
                             'cards': order}
@@ -202,6 +316,7 @@ class Player:
         heat = find('heat', 1305, 396, 1464, 497, .85)
         if heat and find('powder', 1640, 800, 1810, 955, .81):
             self.order = None
+            self.campaign_played |= bool(self.campaign_level is not None and self.next_level is None)
             # 刚出现的按钮是暗的。空槽、亮按钮和精确火候同时成立才允许单次按住。
             empty = (frame[516:777, 1271:1287, 2] < 70).mean() > .97
             bright = frame[899:909, 1661:1671, 1].mean() > 210

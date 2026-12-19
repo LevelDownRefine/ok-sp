@@ -44,25 +44,38 @@ class CoffeeTask(_ActivityTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = '恢复原版日常营业「理论与实践」。可从咖啡机、营业列表或制作中启动。默认不领奖。'
-        self.config_type['通关后进入下一关'] = {'hidden': True}
+        self.description = '可从咖啡机、营业列表或制作中启动。选中前置关卡后可连续挑战到「理论与实践」。默认不领奖。'
+        self.default_config['总超时（秒）'] = 1800
+        self.config_description['通关后进入下一关'] = '从选中的前置关开始，确认解锁后继续下一关，末关结算后停。只在不领奖时生效。'
         self.config_type['当前关为末关'] = {'sub_configs': {True: ['末关额外次数']}}
         self.config_description['领取次数'] = '0 不领取。开启后每笔只允许消耗 20 点行程，须核验到账。'
 
 
 class VineTask(_ActivityTask):
     title, mode, player = '红藤秘弈', 'vine', vine.Player
-    start_page = '「红蔷薇」关卡选择或牌局中'
+    start_page = '当前已解锁挑战的关卡选择或牌局中'
     templates = ['sp_auto_'+key for key in vine.NEEDS]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.description = '从大世界、主菜单或红蔷薇牌局启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
+        self.description = '从大世界、主菜单或当前已解锁挑战启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
+        from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, POLICIES, POLICY_OPTION
+        self.default_config[POLICY_OPTION] = CLASSIC_POLICY
+        self.config_type[POLICY_OPTION] = {'options': list(POLICIES)}
+        self.config_description[POLICY_OPTION] = '经典为上游默认策略；E_s 为测试策略；卖卡须单独开启，不自动刷新。'
         self.default_config['使用秘密线索升级牌型'] = False
+        from src.daily_flow.modules.vine_sale import SALE_OPTION
+        self.default_config[SALE_OPTION] = False
+        self.config_description[SALE_OPTION] = '仅 E_s 和本局线索商店均启用时生效。已经出售的知情者不能撤销；默认关闭。'
+        from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
+        self.default_config[AUTO_ROLE_OPTION] = False
+        self.config_description[AUTO_ROLE_OPTION] = '当前挑战全部通关后才切下一角色，无法确认解锁时停止；不改变领奖开关。'
+        self.default_config[vine.PAID_ADVANCE_OPTION] = False
+        self.config_description[vine.PAID_ADVANCE_OPTION] = '胜利并核验到账才去下一关，领取上限全程累计；达到后停止。关闭时沿用原领奖重开。'
         self.default_config[vine.RETRY_OPTION] = 3
         self.config_type[vine.RETRY_OPTION] = {'min': 0, 'max': 4}
         self.config_description[vine.RETRY_OPTION] = '领取次数为 0 时，失败后最多免费重开几次。0 关闭；通关后重新计数。'
-        self.config_description['通关后进入下一关'] = '领取次数为 0 时，胜利后跳过行程奖励，退出结算并挑战新解锁的难度。标记末关后不自动切关。'
+        self.config_description['通关后进入下一关'] = '免费模式胜利后跳过奖励并前往下一关；付费模式须另开「胜利领奖后继续下一关」。标记末关不切关。'
         self.config_description['使用秘密线索升级牌型'] = '仅用本局线索，按常用牌型、知情者组合和余额选择升级或知情者，再考虑火漆印章。逐笔核实，不刷新。与行程领奖分开。'
 
     def run(self):

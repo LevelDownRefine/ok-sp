@@ -8,6 +8,7 @@ import re
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.reward_budget import claim_allowed
+from src.daily_flow.window_retry import WindowRetry, read_guarded
 
 COST = 20
 AMOUNT = 20000
@@ -47,7 +48,8 @@ def _layout(frame, task, hit):
         return None
     if claim:
         if (1180 <= claim[0] <= 1240 and not hit('coffee_again', 853, 946, 1067, 1039, .84)
-                and _read(frame, task, 490, 952, 900, 1024) in (('跳过',), ('跳过并退出',), ('退出',))):
+                and (_read(frame, task, 560, 956, 820, 1022) in (('跳过',), ('跳过并退出',), ('退出',))
+                     or _read(frame, task, 490, 956, 745, 1022) in (('跳过',), ('跳过并退出',), ('退出',)))):
             return 'two', claim, None, None
         return None
     # “跳过并退出”也会匹配“退出”，必须排除跳过并核对两个按钮。
@@ -111,18 +113,17 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     """read 每次使用新的游戏帧。只返回已核验的消耗，结果不明时停机并保留记录。"""
     if not claim_allowed(task.config, budget, COST):
         return 0
+    scope = journal.coffee_reward() if hasattr(journal, 'coffee_reward') else journal
+    retry = WindowRetry(task)
 
     def check():
         lease.assert_valid()
         guard()
 
     def observe():
-        check()
-        value = read()
-        check()
-        return value
+        return read_guarded(retry, check, read)
 
-    journal.assert_clear()
+    scope.assert_clear()
     before = observe()
     if (not before or before.state != 'ready' or before.cost != COST
             or not COST <= before.energy <= 300 or before.amount != 0 or not before.point):
@@ -138,7 +139,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         return 0
     plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
                       f'空闲行程 {before.energy} → {before.energy-COST}，获得道具 {AMOUNT}', mutating=True)
-    token = journal.begin(plan)
+    token = scope.begin(plan)
     if not token:
         raise RuntimeError('咖啡工坊领奖记录缺失，未提交')
     try:
@@ -155,12 +156,12 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             after = observe()
             if verified(before, after):
                 if after == previous:
-                    journal.confirm(token, plan.expected_effect)
+                    scope.confirm(token, plan.expected_effect)
                     return COST
                 previous = after
             else:
                 previous = None
         raise RuntimeError('未确认连续两帧一致的到账画面')
     except Exception as error:
-        journal.mark_uncertain(token, '咖啡工坊领奖未核验：' + type(error).__name__)
+        scope.mark_uncertain(token, '咖啡工坊领奖未核验：' + type(error).__name__)
         raise RuntimeError('咖啡工坊领奖结果不明，保留待核验记录，不重试') from error

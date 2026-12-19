@@ -31,6 +31,7 @@ class Offer:
     owned: int | None = None
     effect: str = ''
     description: str = ''
+    capacity: int | None = None
 
     def matches(self, other):
         # 悬停、缩放会让按钮检测中心略移。按格位、商品、价格和库存复核。
@@ -290,6 +291,7 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None):
         retries = 3
     attempts = 0
     purchases = 0
+    tried_sale = False
     while task.config.get(OPTION) is True:
         journal.assert_clear()
         if limit is not None and attempts >= limit:
@@ -313,6 +315,33 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None):
             full_baseline = (offer.category != 'upgrade'
                              and _full_notice(frame, task, offer.category))
         else:
+            from src.daily_flow.modules.vine_sale import SALE_OPTION, execute_sale
+            if (not tried_sale and task.config.get(SALE_OPTION) is True and strategy is not None
+                    and hasattr(strategy,'sell_pair')):
+                tried_sale = True
+                options = _all_offers(frame,task,hit,include_full=True)
+                pair = strategy.sell_pair(options)
+                if pair:
+                    wanted,index,refund=pair
+                    balance=execute_sale(task,native,lease,journal,read,guard,offer=wanted,index=index,
+                                         held=strategy.knowers,all_offers=_all_offers,shop=_shop,
+                                         clues=_clues,refund=refund)
+                    if balance is not None:
+                        strategy.knowers.pop(index)
+                        strategy.money=expected_balance=balance
+                        frame,hit=sample()
+                        wanted=replace(wanted,clues=balance,owned=wanted.owned-1)
+                        found=next((o for o in _all_offers(frame,task,hit) if wanted.matches(o)),None)
+                        if not found:
+                            raise RuntimeError('已核验出售，替换商品变更，未购买')
+                        bought,values=_buy_one(task,native,lease,journal,read,guard,found,set(),False)
+                        if not bought:
+                            raise RuntimeError('已核验出售，未核验替换商品买入')
+                        strategy.bought(found)
+                        updated.update(values)
+                        expected_balance=balance-found.price
+                        purchases+=1
+                        continue
             if callable(getattr(task, 'info_set', None)):
                 task.info_set('购物结束', f'已核验 {purchases} 件，复查后未发现可确认购买的商品')
             return updated
@@ -331,6 +360,8 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None):
         if bought:
             if strategy is not None:
                 strategy.bought(offer)
+                if hasattr(strategy, 'latest_levels'):
+                    strategy.latest_levels.update(values)
             updated.update(values)
             expected_balance = offer.clues - offer.price
             purchases += 1

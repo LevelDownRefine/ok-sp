@@ -7,9 +7,16 @@ from collections import Counter
 import re
 
 from src.daily_flow.modules.vine_rules import MASKED, RANKS, _draw_keep, _remainder, choose
-from src.daily_flow.vine_engine import advise, market, planner, strategy
+from src.daily_flow.modules.vine_recog import HAND_COUNTS
+from src.daily_flow.vine_engine import advise, es_play, es_value, market, planner, strategy
 
 SUIT = {'Y': 'M', 'R': 'R', 'B': 'S', 'G': 'F'}
+POLICY_OPTION = '红藤出牌策略'
+LOCAL_POLICY = '原版'
+CLASSIC_POLICY = '上游经典'
+ES_POLICY = '上游新策略 E_s'
+POLICIES = (CLASSIC_POLICY, ES_POLICY, LOCAL_POLICY)
+
 
 
 def convert(card):
@@ -75,6 +82,10 @@ class Strategy:
         self.money = None
         self.target = None
         self.decision_trace = None
+        self.policy = LOCAL_POLICY
+        self.role = None
+        self.round_shape = None
+        self.latest_levels = {}
 
     def decide(self, cards, discards, plays, needed, levels):
         return self._decide(cards, discards, plays, needed, levels, protect_flush=True)
@@ -88,15 +99,27 @@ class Strategy:
         visible = [i for i,c in enumerate(cards) if c != MASKED]
         known = [cards[i] for i in visible]
         if (not 1 <= plays <= 4 or not 0 <= discards <= 4 or needed <= 0
-                or len(cards) not in (8, 9) or len(known) < 5 or len(set(known)) != len(known)
+                or len(cards) not in HAND_COUNTS or len(known) < 5 or len(set(known)) != len(known)
                 or any(not isinstance(c, str) or len(c) != 2 or c[0] not in RANKS or c[1] not in SUIT for c in known)):
             raise ValueError('手牌、比分或次数异常')
         st = dict(plays=plays, disc=discards, last_play=plays == 1, levels=levels,
                   knowers=self.knowers, seen=self.seen, money=self.money, cur_round=self.round)
+        if plays + discards > 0:
+            sizes = len(cards), plays, discards
+            if self.round_shape is not None:
+                sizes = tuple(max(a,b) for a,b in zip(self.round_shape,sizes))
+            self.round_shape = sizes
+        self.latest_levels = dict(levels)
         # 在实机证明平分也能赢之前，沿用本地严格大于目标的规则。
         # 已成的五张同色不拿去赌下一次抽牌；仍可兑现有已核实加成的
         # 更高分牌型。只用完整识别的可见牌，灰纹牌不参与。
-        if protect_flush and max(Counter(c[1] for c in known).values()) >= 5:
+        if self.policy == ES_POLICY and len(known) == len(cards) and self.role not in (3, 6):
+            path = 'upstream_es'
+            action, indices, best = es_play.choose(list(map(convert, known)), st, needed + 1)
+        elif self.policy in (CLASSIC_POLICY, ES_POLICY):
+            path = 'upstream_classic'
+            action, indices, best = strategy.plan(list(map(convert, known)), st, needed + 1)
+        elif protect_flush and max(Counter(c[1] for c in known).values()) >= 5:
             path = 'temporary_flush_guard'
             best = advise.solve(list(map(convert, known)), st, discards=discards)[0]
             action, indices = 'play', best['位置']
@@ -109,7 +132,7 @@ class Strategy:
         self.decision_trace = dict(path=path, chips=best['传闻'], multiplier=best['可信度'],
                                    scoring_cards=best['计分牌'], estimate=best['分数'],
                                    estimate_kind='played_combo' if action == 'play' else 'current_hand_preview',
-                                   scoring_mode='enhanced' if path == 'planner' else 'standard')
+                                   scoring_mode='enhanced' if path in ('planner','upstream_es') else 'standard')
         check_action(action, indices, len(known), discards)
         selected = tuple(sorted(visible[i - 1] for i in indices))
         return action, selected, best['牌型'], best['分数']
@@ -122,7 +145,8 @@ class Strategy:
         self.seen.extend(cards)
         if hand['action'] == 'play':
             result = advise.evaluate(cards, dict(knowers=self.knowers, levels=levels,
-                                     enhanced=True, last_play=hand['plays'] == 1),
+                                     enhanced=not (self.decision_trace or {}).get('path') == 'upstream_classic',
+                                     last_play=hand['plays'] == 1),
                                      discards=hand['discards'])
             self.played[result['牌型']] += 1
             pair, five = result['牌型'] in strategy.PAIR, len(result['计分牌']) == 5
@@ -139,21 +163,73 @@ class Strategy:
                     k['mult'] = round(k.get('mult', 1) + .3, 2)
 
     def rate(self, offer):
-        slots = 5
+        slots = getattr(offer, 'capacity', None) or 5
         if offer.category == 'white':
-            if type(offer.owned) is not int or not 0 <= offer.owned < 5:
+            if type(offer.owned) is not int or not 0 <= offer.owned < slots:
                 return None
             # 中途接手时库存可多于已核实的知情者，不能虚增空位。
             slots -= max(0, offer.owned - len(self.knowers))
         st = dict(knowers=self.knowers, slots=slots, played=self.played, cur_round=self.round)
         return market.rate(st, offer.name, offer.description)
 
+    def _enhanced_shop(self, offers):
+        # 上游估值曲线仅对应 14 回合。只评价我们已核验可购买的商品。
+        # 出售、刷新不生成点击：仍走旧购买回执，不新增交易接口。
+        match = re.fullmatch(r'([1-9]|1[0-3])/14', self.round or '')
+        if self.role != 1 or not match or not self.round_shape:
+            return None, False
+        white = [o for o in offers if o.category == 'white']
+        if not white or any(o.owned != len(self.knowers) for o in white):
+            return None, False
+        capacities = {getattr(o, 'capacity', None) for o in white}
+        if len(capacities) != 1 or None in capacities:
+            return None, False
+        candidates = [o for o in offers if o.category in ('white','upgrade')
+                      and self.rate(o) and (o.category != 'upgrade' or
+                          market.LAGER.get(o.name) == (o.kind,*o.delta))]
+        if not candidates:
+            return None, True
+        hand, plays, disc = self.round_shape
+        items = [dict(name=o.name, desc=o.description, price=o.price) for o in candidates]
+        state = dict(knowers=self.knowers, levels=self.latest_levels, slots=capacities.pop(),
+                     base_hand=max(1, hand-sum(k['name']=='特权' for k in self.knowers)),
+                     max_plays=plays, max_disc=disc)
+        shop = es_value.ValueShop(state, candidates[0].clues, int(match[1]), es_value.TARGETS)
+        kind, slot, _ = shop.choose(items, rerolls=2)
+        return (candidates[slot] if kind == 'buy' else None), True
+
+    def sell_pair(self, offers):
+        match = re.fullmatch(r'([1-9]|1[0-3])/14', self.round or '')
+        if self.policy != ES_POLICY or self.role != 1 or not match or not self.round_shape:
+            return None
+        held = self.knowers
+        white = [o for o in offers if o.category == 'white' and o.owned == o.capacity == len(held)
+                 and o.name in es_value.MODELED]
+        if not (white and 1 <= len(held) <= 6 and all(k.get('paid') and k.get('description') for k in held)):
+            return None
+        hand, plays, disc = self.round_shape
+        state = dict(knowers=held,levels=self.latest_levels,slots=len(held),base_hand=hand,
+                     max_plays=plays,max_disc=disc)
+        shop=es_value.ValueShop(state,white[0].clues,int(match[1]),es_value.TARGETS)
+        kind, slot, index=shop.choose([dict(name=o.name,desc=o.description,price=o.price)
+                                     for o in white],rerolls=2)
+        if kind=='swap':
+            refund=shop.refund(held[index])
+            if refund and refund+white[slot].clues>=white[slot].price:
+                return white[slot],index,refund
+        return None
+
     def prefer(self, offers):
+        if self.policy == ES_POLICY:
+            chosen, active = self._enhanced_shop(offers)
+            if active:
+                return chosen
         rows = []
         fallback = []
         for offer in offers:
             if offer.category == 'red':
-                fallback.append(offer)
+                if self.policy == LOCAL_POLICY:
+                    fallback.append(offer)
                 continue
             rated = self.rate(offer)
             if not rated:
@@ -177,4 +253,5 @@ class Strategy:
         if offer.category == 'white':
             rated = self.rate(offer)
             if rated and rated[1]:
-                self.knowers.append(rated[1])
+                self.knowers.append(dict(rated[1], paid=offer.price, description=offer.description,
+                                         fated=market.sale_status({'desc':offer.description}) is False))

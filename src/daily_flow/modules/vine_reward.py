@@ -1,5 +1,6 @@
 """红藤整局结算。失败也可能有奖励，桌边回合胜利不能作为整局结算。"""
 from dataclasses import dataclass
+import re
 
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.reward_budget import claim_allowed
@@ -38,16 +39,21 @@ def read_reward(frame, task, hit):
     preview = hit('vine_reward_preview', 886, 651, 1034, 757, threshold=.88)
     coin = hit('vine_reward_coin', 856, 436, 1071, 603, threshold=.88)
     if claim and cost and preview and not coin:
-        if (energy < COST or not hit('vine_exit', 536, 946, 714, 1031)
-                or not hit('vine_again', 848, 948, 1090, 1025, threshold=.84)
-                or frame[977:1005, 1194:1242, :3].mean() < 175):
-            return None
-        if (''.join(_read(frame, task, 1235, 906, 1380, 953)) == '消耗:5'
+        if (energy >= COST and hit('vine_exit', 536, 946, 714, 1031)
+                and hit('vine_again', 848, 948, 1090, 1025, threshold=.84)
+                and frame[977:1005, 1194:1242, :3].mean() >= 175
+                and ''.join(_read(frame, task, 1235, 906, 1380, 953)) == '消耗:5'
                 and _read(frame, task, 1210, 957, 1402, 1020) == ('领取奖励',)
                 and _read(frame, task, 908, 716, 1012, 770) == (str(AMOUNT),)):
             return Reward('ready', title[0], energy, claim)
+    # 新版两按钮的胜利预览：只允许当前确选一份，价格和余额均核实。
+    if not coin and not failed and energy >= COST:
+        from src.daily_flow.modules.vine_skip import result_action
+        quantity = ''.join(_read(frame,task,899,574,1026,628))
+        if (re.fullmatch(r'1/[1-9][0-9]{0,2}',quantity) and result_action(frame,task)=='skip'):
+            return Reward('ready',title[0],energy,(1330,989))
     # 到账后只剩退出和重新挑战。鼠标可能遮住重试文字，不把它当成必须点击的操作。
-    elif coin and not (claim or cost or preview) and hit('vine_exit_free', 595, 948, 811, 1020):
+    if coin and not (claim or cost or preview) and hit('vine_exit_free', 595, 948, 811, 1020):
         if (_read(frame, task, 883, 371, 1040, 456) == ('获得道具',)
                 and _read(frame, task, 894, 578, 1032, 633) == (str(AMOUNT),)):
             return Reward('paid', title[0], energy)
@@ -94,9 +100,13 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         check()
         if not enabled():
             raise RuntimeError('已关闭红藤领奖或预算变化')
+        if isinstance(getattr(native, 'point', None), tuple) and observe() != before:
+            raise RuntimeError('领奖页、价格或行程在点击前变化，未提交')
 
     try:
-        input_guard()
+        check()
+        if not enabled():
+            raise RuntimeError('已关闭红藤领奖或预算变化')
         native.click_client('vine_claim', before.point, input_guard)
         prior = None
         for _ in range(20):
