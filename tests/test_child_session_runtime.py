@@ -1,0 +1,1547 @@
+"""Offline tests for the host-side child-session driver. No real agent or desktop input."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from src.config import GAME_CLASS, GAME_EXE, build_config, child_session_config
+from src.estate_run import BONUS, ESC, INCOME
+from src import child_session_runtime as rt
+from src.daily_flow.modules.riding_input import _manual_guard
+
+
+class FakeClient:
+    def __init__(self):
+        self.calls = []
+        self.state = {
+            "exists": True, "visible": True, "iconic": False, "hwnd": 101,
+            "match_count": 1, "match_hwnds": [101], "target_matches_spec": True,
+            "title": "SilverPalace ", "width": 1920, "height": 1080,
+            "game_pid": 88, "game_exe": GAME_EXE, "game_class": GAME_CLASS,
+            "foreground": True, "elevated": True, "session": 2, "agent_pid": 12,
+            "down": [], "cursor": [500, 400], "cursor_client": [500, 400],
+            "cursor_inside": True, "cursor_on_game": True,
+            "point_clear": True, "cursor_at_point": True,
+        }
+        self.fail_cmd = None
+        self.on_click = None
+        self.closed = False
+
+    def call(self, cmd, **kwargs):
+        self.calls.append((cmd, dict(kwargs)))
+        if self.fail_cmd == cmd:
+            raise OSError(f"fake failure in {cmd}")
+        state = self.state
+        if cmd == "ok_probe":
+            return dict(state)
+        if cmd == "move":
+            state["cursor_client"] = [kwargs["x"], kwargs["y"]]
+            state["cursor_at_point"] = True
+            return {"ok": True}
+        if cmd == "click":
+            if self.on_click:
+                self.on_click(cmd, kwargs)
+            return {"ok": True}
+        if cmd == "key_down":
+            vk = rt._KEY_VK.get(kwargs["key"])
+            if vk is not None and vk not in state["down"]:
+                state["down"].append(vk)
+            return {"ok": True}
+        if cmd == "key_up":
+            vk = rt._KEY_VK.get(kwargs["key"])
+            if vk in state["down"]:
+                state["down"].remove(vk)
+            return {"ok": True}
+        if cmd == "mouse_down":
+            vk = rt._BUTTON_VK.get(kwargs["key"], 0)
+            if vk and vk not in state["down"]:
+                state["down"].append(vk)
+            return {"ok": True}
+        if cmd == "mouse_up":
+            vk = rt._BUTTON_VK.get(kwargs["key"], 0)
+            if vk in state["down"]:
+                state["down"].remove(vk)
+            return {"ok": True}
+        if cmd in ("move_relative", "scroll", "swipe", "send_key", "input_text"):
+            return {"ok": True}
+        return {"error": f"unknown command {cmd}"}
+
+    def close(self):
+        self.closed = True
+
+    def names(self):
+        return [cmd for cmd, _ in self.calls]
+
+
+class FakeWindow:
+    def __init__(self):
+        self.hwnd = 0
+        self.visible_monitors = []
+        self.is_child_session = True
+
+
+def make_adapter(client=None):
+    client = client or FakeClient()
+    window = FakeWindow()
+    capture = SimpleNamespace(client=client, hwnd_window=window, capture_hwnd=0)
+    adapter = rt.ChildSessionAdapter(capture, window, client)
+    return adapter, client, window
+
+
+@unittest.skipIf(sys.platform != "win32", "Windows child-session runtime")
+class ChildSessionRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.sleep = patch.object(rt.time, "sleep", return_value=None).start()
+        self.addCleanup(patch.stopall)
+
+    def test_opt_in_config_and_default_unchanged(self):
+        self.assertNotIn("child_session", build_config("test.exe"))
+        cfg = build_config("test.exe", child_session=child_session_config())
+        self.assertEqual(cfg["child_session"], {"resolution": (1920, 1080)})
+        self.assertFalse(cfg["windows"]["start_exe"])
+        for bad in ((1280, 720), (1920,), "1920x1080", (1920, 1080, 1)):
+            with self.assertRaises(ValueError):
+                child_session_config(bad)
+        from src.windows import connect_child_session
+        full = connect_child_session()
+        self.assertIn("child_session", full)
+        self.assertTrue(full["windows"]["start_exe"])
+        self.assertEqual(full["windows"]["capture_method"], ["ChildSession"])
+        self.assertIn(["src.tasks.GameEstateTask", "GameEstateTask"] if False else ["src.tasks.AutoEstateTask", "GameEstateTask"], full["onetime_tasks"])
+
+    def test_child_driver_clicks_mapped_point_with_live_guard(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        self.assertIs(driver.target, window.hwnd)
+        driver.size = (1280, 720)
+        client.state["width"], client.state["height"] = driver.size
+        seen = []
+        def guard():
+            seen.append(driver.point)
+        driver.click_client("activity_hand", (691, 965), guard)
+        self.assertEqual(seen[0], None)
+        self.assertEqual(seen[-1], (461, 643))
+        moves = [kw for cmd, kw in client.calls if cmd == "move"]
+        clicks = [kw for cmd, kw in client.calls if cmd == "click"]
+        self.assertEqual(moves[-1], {"x": 461, "y": 643})
+        self.assertEqual(len(clicks), 1)
+        self.assertEqual((clicks[0]["x"], clicks[0]["y"], clicks[0]["key"], clicks[0]["down_time"]), (461, 643, "left", .06))
+        self.assertEqual(client.state["down"], [])
+        self.assertIn(driver, window.visible_monitors)
+        adapter.on_destroy()
+        self.assertNotIn(driver, window.visible_monitors)
+        self.assertTrue(client.closed)
+
+    def test_foreground_identity_and_manual_input_stop_before_any_input(self):
+        for field, value, needle in [
+                ("foreground", False, "不在前台"), ("match_count", 2, "匹配不唯一"),
+                ("target_matches_spec", False, "身份不明"), ("visible", False, "不可见"),
+                ("elevated", False, "管理员"), ("width", 1280, "客户区"),
+                ("game_exe", "other.exe", "不匹配"), ("title", "Other", "不匹配"),
+                ("game_class", "Other", "不匹配")]:
+            with self.subTest(field=field):
+                adapter, client, window = make_adapter()
+                client.state[field] = value
+                with self.assertRaisesRegex(RuntimeError, needle):
+                    adapter.foreground_input()
+                self.assertFalse(any(cmd in ("move", "click", "key_down", "mouse_down") for cmd in client.names()))
+                self.assertEqual(window.visible_monitors, [])
+
+    def test_manual_key_mouse_f10_and_agent_error_never_click(self):
+        for down, needle in [([69], "手动"), ([81], "手动"), ([2], "手动"), ([0x79], "F10")]:
+            with self.subTest(down=down):
+                adapter, client, window = make_adapter()
+                driver = adapter.foreground_input()
+                client.state["down"] = list(down)
+                with self.assertRaisesRegex(RuntimeError, needle):
+                    driver.click_client("activity_entry", (100, 100), lambda: None)
+                self.assertFalse(any(cmd == "click" for cmd in client.names()))
+                adapter.on_destroy()
+                self.assertNotIn(driver, window.visible_monitors)
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.fail_cmd = "click"
+        with self.assertRaisesRegex(RuntimeError, "click"):
+            driver.click_client("activity_entry", (100, 100), lambda: None)
+        self.assertEqual(client.state["down"], [])
+        self.assertEqual(driver._held_buttons, set())
+
+    def test_occluded_or_drifted_target_never_clicks(self):
+        for field in ("point_clear", "cursor_at_point", "cursor_on_game", "cursor_inside"):
+            with self.subTest(field=field):
+                adapter, client, window = make_adapter()
+                driver = adapter.foreground_input()
+                orig_move = client.call
+                def fake_call(cmd, **kw):
+                    result = orig_move(cmd, **kw)
+                    if cmd == "move":
+                        client.state[field] = False
+                    return result
+                client.call = fake_call
+                with self.assertRaises(RuntimeError):
+                    driver.click_client("activity_entry", (100, 100), lambda: None)
+                self.assertFalse(any(cmd == "click" for cmd in client.names()))
+
+    def test_reward_area_whitelist_and_unknown_action_rejected(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        with self.assertRaisesRegex(RuntimeError, "区域"):
+            driver.send_reward_point("training_tab", (10, 10), lambda: None)
+        with self.assertRaisesRegex(RuntimeError, "不支持"):
+            driver.send_reward_point("not_an_action", (500, 500), lambda: None)
+        self.assertFalse(any(cmd == "move" for cmd in client.names()))
+        driver.send_reward_point("training_tab", (600, 230), lambda: None)
+        self.assertEqual(client.names().count("click"), 1)
+
+    def test_failed_key_down_always_releases_and_failure_is_not_swallowed(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.fail_cmd = "key_down"
+        with self.assertRaisesRegex(RuntimeError, "key_down"):
+            driver.send_key("esc", .06)
+        self.assertEqual(client.names()[-2:], ["key_down", "key_up"])
+        self.assertEqual(driver._held_keys, set())
+        self.assertEqual(client.state["down"], [])
+        client.fail_cmd = "mouse_down"
+        with self.assertRaisesRegex(RuntimeError, "mouse_down"):
+            driver.mouse_down(10, 10, key="left")
+        self.assertEqual(client.names()[-2:], ["mouse_down", "mouse_up"])
+        self.assertEqual(driver._held_buttons, set())
+
+    def test_hold_key_released_when_guard_stops_or_destroy(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        calls = []
+        def guard():
+            calls.append(1)
+            if len(calls) >= 3:
+                raise RuntimeError("暂停")
+        with self.assertRaisesRegex(RuntimeError, "暂停"):
+            driver.activity_keys(("w",), 5.0, guard, release_when=lambda: False)
+        down = [i for i, cmd in enumerate(client.names()) if cmd == "key_down"]
+        up = [i for i, cmd in enumerate(client.names()) if cmd == "key_up"]
+        self.assertEqual(len(down), 1)
+        self.assertGreater(up[0], down[0])
+        self.assertEqual(driver._held_keys, set())
+        self.assertEqual(client.state["down"], [])
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        driver.send_key_down("w")
+        self.assertIn(87, client.state["down"])
+        driver.check()
+        adapter.on_destroy()
+        self.assertEqual(client.state["down"], [])
+        with self.assertRaisesRegex(RuntimeError, "关闭"):
+            driver.check()
+
+    def test_manual_key_interrupts_hold(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        def guard():
+            if "key_down" in client.names():
+                client.state["down"].append(69)
+        with self.assertRaisesRegex(RuntimeError, "手动"):
+            driver.activity_keys(("w",), 5.0, guard, release_when=lambda: False)
+        # Only the owned key is released; a manual key that appeared is left alone.
+        self.assertEqual(client.state["down"], [69])
+        self.assertEqual(client.names().count("key_up"), 1)
+
+    def test_controller_mouse_buttons_and_keyboard_use_agent(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        device, code = driver._key_controller("left")
+        device.press(code)
+        self.assertEqual(driver._held_buttons, {"left"})
+        self.assertIn(1, client.state["down"])
+        driver.check()
+        with self.assertRaisesRegex(RuntimeError, "已按住"):
+            device.press(code)
+        device.release(code)
+        self.assertEqual(driver._held_buttons, set())
+        self.assertEqual(client.state["down"], [])
+        kbd, key = driver._key_controller("shift")
+        kbd.press(key)
+        self.assertEqual(driver._held_keys, {"shift"})
+        driver.check()
+        kbd.release(key)
+        self.assertEqual(client.state["down"], [])
+        self.assertFalse(any(cmd in ("press", "release") for cmd in client.names()))
+
+    def test_turn_scroll_and_recenter_validation(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        client.state["cursor_client"] = [960, 540]
+        guard = Mock()
+        self.assertEqual(driver.training_turn("right", guard), "turned")
+        self.assertEqual([kw for cmd, kw in client.calls if cmd == "move_relative"], [{"dx": 500, "dy": 0}])
+        client.state["cursor_client"] = [10, 540]
+        before = client.names().count("move_relative")
+        original_move = client.call
+        def move_to(cmd, **kw):
+            result = original_move(cmd, **kw)
+            if cmd == "move":
+                client.state["cursor_client"] = [kw["x"], kw["y"]]
+            return result
+        client.call = move_to
+        self.assertEqual(driver.training_turn("left", guard), "recentered")
+        client.call = original_move
+        self.assertEqual(client.names().count("move_relative"), before)
+        self.assertEqual([kw for cmd, kw in client.calls if cmd == "move"][-1], {"x": 960, "y": 540})
+        client.state["point_clear"] = False
+        with self.assertRaises(RuntimeError):
+            driver.training_turn("right", guard)
+        client.state["point_clear"] = True
+        client.state["cursor_client"] = [960, 540]
+        driver.training_scroll((1160, 672), guard)
+        with self.assertRaisesRegex(RuntimeError, "不重复"):
+            driver.training_scroll((1160, 672), guard)
+        for bad in ((100, 100), (1160, 672.0), (1200, 672)):
+            with self.assertRaises(RuntimeError):
+                adapter.foreground_input().training_scroll(bad, guard)
+        for outcome in ("left_small", "right_small", "left", "right"):
+            self.assertEqual(driver.hotel_turn(outcome, guard), "turned")
+        self.assertEqual([kw["dx"] for cmd, kw in client.calls if cmd == "move_relative"][-4:], [-50, 50, -200, 200])
+
+    def test_hotel_sweep_and_reverse_share_guarded_backends(self):
+        from src.estate_live import LiveInput
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        host = SimpleNamespace(_turn_relative=Mock(return_value='turned'))
+        guard = Mock()
+        client.state['cursor_client'] = [600, 540]
+        self.assertEqual(driver.hotel_turn('right_sweep_1000', guard), 'turned')
+        self.assertEqual(LiveInput.hotel_turn(host, 'right_sweep_1000', guard), 'turned')
+        host._turn_relative.assert_called_once_with(1000, guard)
+        self.assertEqual([kw for cmd,kw in client.calls if cmd == 'move_relative'], [{'dx':1000,'dy':0}])
+        for wrong in ('right_sweep_2000','left_sweep_-500','right_sweep_0500'):
+            before = len(client.calls)
+            with self.assertRaises(RuntimeError):
+                driver.hotel_turn(wrong, guard)
+            self.assertEqual(len(client.calls), before)
+        client.calls.clear()
+        driver.hotel_reverse_step(guard)
+        self.assertEqual([cmd for cmd, _ in client.calls if cmd.startswith('key_')], ['key_down','key_up'])
+        self.assertEqual([kw['key'] for cmd, kw in client.calls if cmd.startswith('key_')], ['s','s'])
+        client.calls.clear()
+        with self.assertRaises(RuntimeError):
+            driver.activity_keys(('s',), .12, guard)
+        self.assertFalse(client.calls)
+
+    def test_same_pid_different_window_blocks_input_before_pointer_moves(self):
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        client.state.update(hwnd=202, match_hwnds=[202])
+        with self.assertRaisesRegex(RuntimeError, '窗口身份'):
+            driver.hotel_turn('right_sweep_500', Mock())
+        self.assertNotIn('move', client.names())
+        self.assertNotIn('move_relative', client.names())
+
+    def test_title_wait_rejects_repeated_frame_and_replaced_window(self):
+        adapter, client, _ = make_adapter()
+        adapter._ok_title_clicked_pid = 88
+        adapter._ok_title_clicked_hwnd = 101
+        clock = [0.]
+        repeated = object()
+        with patch.object(rt, '_title_entry_snapshot', return_value=False), \
+             patch.object(rt, '_task_start_page', return_value='home'), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda sec: clock.__setitem__(0, clock[0]+sec)):
+            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认'):
+                rt._wait_after_title_click(adapter, SimpleNamespace(next_frame=lambda: repeated), timeout=1.5)
+            client.state.update(hwnd=202, match_hwnds=[202])
+            with self.assertRaisesRegex(RuntimeError, '窗口已变化'):
+                rt._wait_after_title_click(adapter, SimpleNamespace(next_frame=object), timeout=1.5)
+        self.assertNotIn('click', client.names())
+
+    def test_estate_lock_written_before_click_and_pending_confirmation(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.estate_input()
+        btn = SimpleNamespace(name=BONUS, x=100, y=390, width=20, height=20)
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "pending.txt"
+            with patch.object(rt, "LOCK", lock):
+                seen = []
+                def click(cmd, kw):
+                    seen.append(lock.exists() and driver.pending == BONUS)
+                client.on_click = click
+                driver.send(BONUS, (btn,))
+                self.assertEqual(seen, [True])
+                self.assertTrue(lock.exists())
+                self.assertEqual(driver.pending, BONUS)
+                with self.assertRaises(RuntimeError):
+                    driver.send(INCOME, (SimpleNamespace(name=INCOME, x=320, y=100, width=20, height=20),))
+                with self.assertRaises(RuntimeError):
+                    driver.confirmed(INCOME)
+                self.assertTrue(lock.exists())
+                driver.confirmed(BONUS)
+                self.assertFalse(lock.exists())
+                self.assertIsNone(driver.pending)
+                client.on_click = None
+                client.fail_cmd = "click"
+                with self.assertRaises(RuntimeError):
+                    driver.send(BONUS, (btn,))
+                self.assertTrue(lock.exists())
+                self.assertEqual(driver.pending, BONUS)
+                with self.assertRaisesRegex(RuntimeError, "尚未核验"):
+                    driver.send(BONUS, (btn,))
+
+    def test_existing_lock_blocks_driver_creation(self):
+        adapter, client, window = make_adapter()
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "pending.txt"
+            lock.write_text("pending", encoding="utf8")
+            with patch.object(rt, "LOCK", lock):
+                with self.assertRaisesRegex(RuntimeError, "未核实"):
+                    adapter.estate_input()
+        self.assertFalse(any(cmd in ("move", "key_down", "mouse_down", "click") for cmd in client.names()))
+
+    def test_send_reward_esc_and_receipt_guard(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        guard = Mock()
+        driver.send_reward_esc(guard)
+        self.assertEqual(client.names()[-2:], ["key_down", "key_up"])
+        self.assertEqual([kw["key"] for cmd, kw in client.calls[-2:]], ["esc", "esc"])
+        self.assertEqual(guard.call_count, 1)
+
+    def test_child_riding_guard_uses_agent_state_not_host(self):
+        native = SimpleNamespace(is_child_session=True, manual_keys_pressed=lambda: {87, 160})
+        _manual_guard({"w": (None, "w"), "shift": (None, "shift")}, native)
+        native.manual_keys_pressed = lambda: {87, 160, 161}
+        with self.assertRaisesRegex(RuntimeError, "手动"):
+            _manual_guard({"w": (None, "w"), "shift": (None, "shift")}, native)
+
+    def test_host_f10_and_agent_latch_block_actions(self):
+        adapter, client, window = make_adapter()
+        driver = adapter.foreground_input()
+        with patch.object(rt, "_f10_pressed", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "F10"):
+                driver.check()
+        client.state["safety_stop"] = True
+        with self.assertRaisesRegex(RuntimeError, "安全停止"):
+            driver.check()
+        client.state["safety_stop"] = False
+        client.state["down"] = [87, 69]
+        with self.assertRaisesRegex(RuntimeError, "手动"):
+            driver.click_client("activity_entry", (100, 100), lambda: None)
+        self.assertFalse(any(cmd == "click" for cmd in client.names()))
+
+    def test_agent_wrapper_virtual_keys_own_state_and_latch(self):
+        from src import child_session_agent as agent
+        self.assertEqual(agent._vks_for(None, "w"), {87})
+        self.assertEqual(agent._vks_for(None, "shift"), {16, 160})
+        class FakeAgent:
+            _ok_owned_vk = {87, 160}
+            _ok_stop_latch = False
+        fake = FakeAgent()
+        with patch.object(agent, "_pressed_vks", return_value={87, 160}):
+            self.assertEqual(agent._manual_pressed(fake), set())
+        with patch.object(agent, "_pressed_vks", return_value={87, 160, 161}):
+            self.assertEqual(agent._manual_pressed(fake), {161})
+        with patch.object(agent, "_pressed_vks", return_value={87, 0x79}):
+            self.assertEqual(agent._manual_pressed(fake), {0x79})
+        result = {"exists": True, "foreground": True, "down": []}
+        agent._latch_if_unsafe(fake, result)
+        self.assertFalse(result["safety_stop"])
+        result["foreground"] = False
+        agent._latch_if_unsafe(fake, result)
+        self.assertTrue(result["safety_stop"])
+        result["foreground"] = True
+        agent._latch_if_unsafe(fake, result)
+        self.assertTrue(result["safety_stop"])
+
+    def test_wgc_worker_persistent_sta_retry_and_close(self):
+        from src import child_session_agent as aw
+        class Capture:
+            reset_once = True
+            def __init__(self, fail):
+                self.fail = fail
+                self.closed = 0
+            def do_get_frame_wait(self, timeout):
+                if self.fail and Capture.reset_once:
+                    Capture.reset_once = False
+                    raise RuntimeError("reset")
+                return "frame"
+            def close(self):
+                self.closed += 1
+        class Win:
+            hwnd = 1
+        class Agent:
+            window = Win()
+            def log(self, message):
+                pass
+        captures = []
+        def factory(window):
+            capture = Capture(fail=True)
+            captures.append(capture)
+            return capture
+        worker = aw._WgcCaptureWorker(Agent(), capture_factory=factory)
+        with patch.object(aw, "_init_sta_apartment", return_value=lambda: None):
+            try:
+                self.assertEqual(worker.capture_frame(), "frame")
+                self.assertEqual(worker.capture_frame(), "frame")
+                self.assertEqual(len(captures), 2)
+                self.assertEqual([c.closed for c in captures], [1, 0])
+            finally:
+                worker.close()
+        self.assertEqual(captures[-1].closed, 1)
+        with patch.object(aw, "_init_sta_apartment", return_value=lambda: None):
+            self.assertIsNone(worker.capture_frame())
+
+    def test_title_entry_recognizes_only_announcement_title_screen(self):
+        import numpy as np
+        frame = np.full((1080, 1920, 3), 60, np.uint8)
+        frame[300:500, :, 0] = 110
+        def box(name, x, y, width, height):
+            return SimpleNamespace(name=name, x=x, y=y, width=width, height=height)
+        class Task:
+            executor = None
+            def __init__(self, boxes): self.boxes = boxes
+            def ocr(self, **kwargs): return self.boxes
+        # Exact OCR output observed on the real post-launch screenshot.
+        real_boxes = [
+            box('公告', 1832, 256, 50, 32), box('设置', 1832, 357, 50, 30),
+            box('白银之城', 737, 424, 420, 146), box('登出', 1827, 452, 56, 37),
+            box('修复', 1830, 556, 52, 32),
+            box('批准文号:国新出审(2025)2489号出版物号:ISBN978-7-498-16063-8', 686, 985, 544, 20),
+            box('退出', 1830, 981, 52, 30),
+            box('著作权人:上海乐元素世界科技有限公司出版单位:上海双盟网络科技有限公司', 656, 1009, 606, 19),
+        ]
+        self.assertTrue(rt._title_entry_snapshot(frame, Task(real_boxes)))
+        # Black/loading frames, gameplay-looking frames, and weak partial OCR never match.
+        self.assertFalse(rt._title_entry_snapshot(np.zeros((1080, 1920, 3), np.uint8), Task(real_boxes)))
+        self.assertFalse(rt._title_entry_snapshot(None, Task(real_boxes)))
+        self.assertFalse(rt._title_entry_snapshot(frame, Task([])))
+        self.assertFalse(rt._title_entry_snapshot(frame, Task([box('主界面', 300, 300, 100, 30)])))
+        self.assertFalse(rt._title_entry_snapshot(frame, Task([box('白银之城', 737, 424, 420, 146)])))
+        self.assertFalse(rt._title_entry_snapshot(frame, Task([box('适龄提示', 1800, 90, 80, 30)])))
+        self.assertFalse(rt._title_entry_snapshot(frame, Task([box('批准文号', 686, 985, 300, 20)])))
+        # Real UI OCR failures fail closed (no click).
+        class Broken:
+            executor = None
+            def ocr(self, **kwargs): raise RuntimeError('ocr unavailable')
+        self.assertFalse(rt._title_entry_snapshot(frame, Broken()))
+        # Guard failures and missing right-edge menu buttons never fall through to a click.
+        class GuardError(Task):
+            def ocr(self, **kwargs):
+                raise AssertionError('must not OCR after an ambiguous gameplay guard')
+        task = GuardError(real_boxes)
+        task.executor = SimpleNamespace(feature_set=SimpleNamespace())
+        with patch('src.daily_flow.template_match.unique_hit', side_effect=RuntimeError('ambiguous')):
+            self.assertFalse(rt._title_entry_snapshot(frame, task))
+        partial = [box('公告', 1832, 256, 50, 32), box('别处文字', 200, 200, 100, 30),
+                   box('白银之城', 737, 424, 420, 146),
+                   box('著作权人:上海乐元素世界科技有限公司', 656, 1009, 606, 19),
+                   box('底部文字', 100, 950, 100, 20), box('其他文字', 100, 980, 100, 20)]
+        self.assertFalse(rt._title_entry_snapshot(frame, Task(partial)))
+        # Unknown dimensions are rejected before OCR.
+        self.assertFalse(rt._title_entry_snapshot(np.zeros((720, 1280, 3), np.uint8), Task(real_boxes)))
+        # Any positively recognized gameplay HUD suppresses a title click, even if title text was also present.
+        task = Task(real_boxes)
+        task.executor = SimpleNamespace(feature_set=SimpleNamespace())
+        with patch("src.daily_flow.template_match.unique_hit", return_value=SimpleNamespace(x=1, y=1)) as find:
+            self.assertFalse(rt._title_entry_snapshot(frame, task))
+        self.assertTrue(find.called)
+
+    @staticmethod
+    def _foreground_task():
+        class DailyUnifiedTask:
+            __module__ = 'src.tasks.DailyUnifiedTask'
+        class ActivityTask:
+            __module__ = 'src.tasks.ActivityTask'
+        class AutoEstateTask:
+            __module__ = 'src.tasks.AutoEstateTask'
+        class GameEstateTask:
+            __module__ = 'src.tasks.AutoEstateTask'
+        class PreviewTask:
+            __module__ = 'src.tasks.PreviewTask'
+        return DailyUnifiedTask, ActivityTask, AutoEstateTask, GameEstateTask, PreviewTask
+
+    def test_title_entry_only_for_foreground_game_tasks(self):
+        daily, activity, standalone, game_estate, preview = self._foreground_task()
+        self.assertTrue(rt._task_needs_title_entry(daily()))
+        self.assertTrue(rt._task_needs_title_entry(activity()))
+        self.assertTrue(rt._task_needs_title_entry(game_estate()))
+        self.assertFalse(rt._task_needs_title_entry(standalone()))
+        self.assertFalse(rt._task_needs_title_entry(preview()))
+        self.assertFalse(rt._task_needs_title_entry(None))
+
+    def test_title_entry_clicks_once_through_guarded_click_client(self):
+        daily = self._foreground_task()[0]
+        adapter, client, window = make_adapter()
+        entered = []
+        class Task(daily):
+            __module__ = daily.__module__
+            def __init__(self): self.frames = 0
+            def next_frame(self):
+                self.frames += 1
+                return object()
+        task = Task()
+        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
+             patch.object(rt, '_wait_after_title_click', side_effect=lambda a, t: entered.append(t) or 'home') as wait:
+            self.assertTrue(rt.ensure_title_entered(adapter, task))
+            # Same game process: title cannot be clicked a second time by a later task.
+            self.assertFalse(rt.ensure_title_entered(adapter, task))
+            self.assertEqual(len(entered), 1)
+            self.assertEqual(task.frames, 1)  # confirmed PID returns before reading another frame
+        clicks = [kw for cmd, kw in client.calls if cmd == 'click']
+        moves = [kw for cmd, kw in client.calls if cmd == 'move']
+        self.assertEqual(len(clicks), 1)
+        self.assertEqual((clicks[0]['x'], clicks[0]['y'], clicks[0]['down_time']), (960, 660, 0.06))
+        self.assertEqual((moves[-1]['x'], moves[-1]['y']), (960, 660))
+        probes = [kw for cmd, kw in client.calls if cmd == 'ok_probe']
+        self.assertTrue(any('x' in kw and (kw['x'], kw['y']) == (960, 660) for kw in probes))
+        # Another game process (restarted game) gets one fresh title entry.
+        client.state['game_pid'] = 99
+        with patch.object(rt, '_title_entry_snapshot', return_value=True), patch.object(rt, '_wait_after_title_click', return_value='home'):
+            self.assertTrue(rt.ensure_title_entered(adapter, task))
+        self.assertEqual(len([kw for cmd, kw in client.calls if cmd == 'click']), 2)
+        # Non-title frame or ineligible task: no cursor/click/probe input at all.
+        for real_task in (type('Preview', (), {'__module__': 'src.tasks.PreviewTask', 'next_frame': lambda s: object()}),):
+            adapter2, client2, _ = make_adapter()
+            with patch.object(rt, '_title_entry_snapshot', return_value=True):
+                self.assertFalse(rt.ensure_title_entered(adapter2, real_task()))
+            self.assertEqual(client2.calls, [])
+        adapter2, client2, _ = make_adapter()
+        with patch.object(rt, '_title_entry_snapshot', return_value=False):
+            self.assertFalse(rt.ensure_title_entered(adapter2, task))
+        self.assertEqual(client2.calls, [])
+        # Foreground refusal stops before click and does not mark the process entered.
+        adapter3, client3, _ = make_adapter()
+        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
+             patch.object(rt, '_f10_pressed', return_value=False):
+            client3.state['foreground'] = False
+            with self.assertRaisesRegex(RuntimeError, '标题画面点击失败'):
+                rt.ensure_title_entered(adapter3, task)
+        self.assertFalse(any(cmd == 'click' for cmd in client3.names()))
+        self.assertIsNone(adapter3._ok_title_entered_pid)
+        self.assertEqual(adapter3._drivers, [])
+        self.assertEqual(window.visible_monitors, [])
+        self.assertEqual(client3.state['down'], [])
+        # Manual key state or an occluded landing point also refuses before click.
+        for change in ({'down': [69]}, {'point_clear': False}, {'cursor_on_game': False}):
+            adapter4, client4, _ = make_adapter()
+            client4.state.update(change)
+            with patch.object(rt, '_title_entry_snapshot', return_value=True), patch.object(rt, '_f10_pressed', return_value=False):
+                with self.assertRaisesRegex(RuntimeError, '标题画面点击失败'):
+                    rt.ensure_title_entered(adapter4, task)
+            self.assertFalse(any(cmd == 'click' for cmd in client4.names()))
+            self.assertIsNone(adapter4._ok_title_entered_pid)
+            self.assertEqual(adapter4._drivers, [])
+
+    def test_title_click_waits_for_two_matching_task_start_pages_and_refuses_timeout(self):
+        daily = self._foreground_task()[0]
+        adapter, client, _ = make_adapter()
+        clock = [0.0]
+        pages = iter(['home', None, 'loading', 'home', 'home'])
+        frames = []
+        class Task(daily):
+            __module__ = daily.__module__
+            def next_frame(self):
+                frame = SimpleNamespace(number=len(frames)); frames.append(frame); return frame
+        task = Task()
+        def fake_page(frame, t):
+            return next(pages) if frame.number else 'home'
+        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
+             patch.object(rt, '_task_start_page', side_effect=fake_page), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            self.assertTrue(rt.ensure_title_entered(adapter, task))
+        self.assertEqual(len(frames), 6)  # title + home/None/loading/home/home
+        self.assertEqual(sum(1 for cmd in client.names() if cmd == 'click'), 1)
+        # Never confirm on one transient frame; stop after bounded waiting without further clicks.
+        adapter2, client2, _ = make_adapter()
+        clock[0] = 0.0; frames.clear()
+        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
+             patch.object(rt, '_task_start_page', side_effect=lambda f, t: 'home' if f.number == 1 else None), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认大世界或主菜单'):
+                rt.ensure_title_entered(adapter2, task)
+        self.assertEqual(sum(1 for cmd in client2.names() if cmd == 'click'), 1)
+        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
+        self.assertEqual(adapter2._drivers, [])
+
+    def test_executor_prepare_hook_runs_title_entry_only_for_child_session(self):
+        seen = []
+        def original(executor, is_trigger_task):
+            seen.append(('prepare', is_trigger_task, executor.current_task))
+            return 'prepared'
+        wrapped = rt._wrap_prepare_task_for_run(original)
+        task = SimpleNamespace()
+        child = rt.ChildSessionAdapter.__new__(rt.ChildSessionAdapter)
+        executor = SimpleNamespace(current_task=task, interaction=child)
+        with patch.object(rt, 'ensure_title_entered', return_value=True) as enter:
+            self.assertEqual(wrapped(executor, False), 'prepared')
+            enter.assert_called_once_with(child, task)
+            # on_run preparation happened before the title-screen check.
+            self.assertIs(seen[-1][1], False)
+            enter.reset_mock()
+            self.assertEqual(wrapped(executor, True), 'prepared')
+            enter.assert_not_called()
+        self.assertEqual([item[:2] for item in seen], [('prepare', False), ('prepare', True)])
+        plain = SimpleNamespace(current_task=task, interaction=object())
+        with patch.object(rt, 'ensure_title_entered') as enter:
+            self.assertEqual(wrapped(plain, False), 'prepared')
+            enter.assert_not_called()
+        with patch.object(rt, 'ensure_title_entered') as enter:
+            self.assertEqual(wrapped(SimpleNamespace(current_task=None, interaction=child), False), 'prepared')
+            enter.assert_not_called()
+
+    def test_agent_install_honors_custom_state_dir_with_host(self):
+        import json, os, subprocess
+        from src import child_session_paths as paths
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / 'project'; (project / 'src').mkdir(parents=True)
+            # Isolate the default project-local state dir so this test cannot
+            # observe leftover files from another run in the real checkout.
+            source = Path(__file__).resolve().parents[1]
+            (project / 'src' / '__init__.py').write_text('', encoding='utf8')
+            for name in ('child_session_agent.py', 'child_session_paths.py'):
+                (project / 'src' / name).write_bytes((source / 'src' / name).read_bytes())
+            override = Path(tmp) / 'custom state dir'
+            env = dict(os.environ)
+            env[paths.ENV_NAME] = str(override)
+            # The agent must run the real _install() path in a clean process, not
+            # merely share the host's in-process protocol patch. Host expected
+            # path is computed with the same environment contract.
+            script = (
+                'import json, os, sys; '
+                'project = sys.argv[1]; '
+                'sys.path.insert(0, project); os.chdir(project); '
+                'from src import child_session_agent as aw; aw._PATCHED = False; aw._install(); '
+                'from ok.child_session import protocol; '
+                'print(json.dumps({"dir": protocol.state_dir(), '
+                '"agent": protocol.agent_file(project), "config": protocol.config_file(project)}))'
+            )
+            child_env = dict(env); child_env['PYTHONPATH'] = str(project)
+            proc = subprocess.run([sys.executable, '-X', 'utf8', '-c', script, str(project)],
+                                  cwd=str(project), env=child_env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+            lines = [line for line in proc.stdout.splitlines() if line.startswith('{')]
+            self.assertTrue(lines, proc.stdout[-2000:])
+            agent_paths = json.loads(lines[-1])
+            from ok.child_session import protocol
+            old = protocol.state_dir
+            try:
+                with patch.dict(os.environ, {paths.ENV_NAME: str(override)}):
+                    host_dir = Path(paths.configure(str(project)))
+                    self.assertEqual(host_dir, override)
+                    self.assertEqual(Path(agent_paths['dir']), host_dir)
+                    self.assertEqual(Path(agent_paths['agent']).parent, host_dir)
+                    self.assertEqual(Path(agent_paths['config']).parent, host_dir)
+                    self.assertEqual(Path(protocol.agent_file(str(project))), Path(agent_paths['agent']))
+                    self.assertEqual(Path(protocol.config_file(str(project))), Path(agent_paths['config']))
+                    # The default project-local dir must not have been used.
+                    self.assertFalse((project / paths.DIR_NAME).exists())
+            finally:
+                protocol.state_dir = old
+
+    def test_title_click_timeout_still_blocks_same_pid_but_allows_new_game_process(self):
+        daily = self._foreground_task()[0]
+        adapter, client, _ = make_adapter()
+        clock = [0.0]
+        frames = []
+        class Task(daily):
+            __module__ = daily.__module__
+            def next_frame(self):
+                frame = SimpleNamespace(number=len(frames)); frames.append(frame); return frame
+        task = Task()
+        # First frame is title; every following frame stays loading (no start page).
+        # This exercises the real _wait_after_title_click timeout path.
+        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
+             patch.object(rt, '_task_start_page', return_value=None), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认大世界或主菜单'):
+                rt.ensure_title_entered(adapter, task)
+        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
+        clicks = [kw for cmd, kw in client.calls if cmd == 'click']
+        self.assertEqual(len(clicks), 1)
+        self.assertEqual(adapter._ok_title_clicked_pid, 88)
+        self.assertIsNone(adapter._ok_title_entered_pid)  # sent, but not confirmed
+        # Same PID after a timeout: even if it still looks like the title page, no
+        # second click may be sent. The re-run task waits for the already-clicked
+        # process to reach a confirmed start page, and only then may run.
+        wait_calls = []
+        def pending_wait(a, t, *, error_message=None):
+            wait_calls.append(error_message)
+            return 'home'
+        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
+             patch.object(rt, '_wait_after_title_click', side_effect=pending_wait):
+            self.assertTrue(rt.ensure_title_entered(adapter, task))
+            # Once entry is confirmed for this PID, a later task reports already
+            # confirmed and does not wait again or click again.
+            self.assertFalse(rt.ensure_title_entered(adapter, task))
+        self.assertEqual(wait_calls, [rt.TITLE_PENDING_TIMEOUT_MESSAGE])
+        self.assertEqual(len([kw for cmd, kw in client.calls if cmd == 'click']), 1)
+        self.assertEqual(adapter._ok_title_clicked_pid, 88)
+        self.assertEqual(adapter._ok_title_entered_pid, 88)
+        # A restarted game (new PID) gets its own one-shot entry click.
+        client.state['game_pid'] = 99
+        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
+             patch.object(rt, '_wait_after_title_click', return_value='home'):
+            self.assertTrue(rt.ensure_title_entered(adapter, task))
+        self.assertEqual(len([kw for cmd, kw in client.calls if cmd == 'click']), 2)
+        self.assertEqual(adapter._ok_title_clicked_pid, 99)
+        self.assertEqual(adapter._ok_title_entered_pid, 99)
+
+    def test_title_click_pending_waits_for_entry_and_timeout_reports_without_click_or_task_run(self):
+        daily = self._foreground_task()[0]
+        # 1) Previously clicked, still on title: next task waits, never clicks again.
+        adapter, client, _ = make_adapter()
+        frames = []
+        class Task(daily):
+            __module__ = daily.__module__
+            def next_frame(self):
+                frame = SimpleNamespace(number=len(frames)); frames.append(frame); return frame
+        task = Task()
+        # First call sends the one click and times out during transition.
+        clock = [0.0]
+        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
+             patch.object(rt, '_task_start_page', return_value=None), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认大世界或主菜单'):
+                rt.ensure_title_entered(adapter, task)
+        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
+        self.assertEqual(len([c for c in client.names() if c == 'click']), 1)
+        self.assertEqual(adapter._ok_title_clicked_pid, 88)
+        self.assertIsNone(adapter._ok_title_entered_pid)
+        # Second task starts while title still visible. It waits through loading
+        # until two consecutive frames confirm home/menu; never sends a click.
+        frames.clear(); client.calls.clear(); clock[0] = 1000.0
+        def title_then_start(frame, t):
+            return frame.number == 0
+        with patch.object(rt, '_title_entry_snapshot', side_effect=title_then_start), \
+             patch.object(rt, '_task_start_page', side_effect=lambda f, t: 'home' if f.number >= 4 else None), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            self.assertTrue(rt.ensure_title_entered(adapter, task))
+        self.assertEqual([c for c in client.names() if c == 'click'], [])
+        self.assertEqual(len(frames), 6)  # title, loading x3, home x2
+        self.assertEqual(adapter._ok_title_entered_pid, 88)
+        # 2) Previously clicked and still not confirmed within timeout: explicit message,
+        #    no second click, and the task body is never reached by the executor hook.
+        adapter2, client2, _ = make_adapter()
+        adapter2._ok_title_clicked_pid = 88
+        clock = [0.0]
+        frames.clear()
+        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: True), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            with self.assertRaisesRegex(RuntimeError, '本次没有重复点击'):
+                rt.ensure_title_entered(adapter2, task)
+        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
+        self.assertEqual([c for c in client2.names() if c == 'click'], [])
+        self.assertEqual(client2.names().count('ok_probe'), 1)  # only the initial pid check
+        self.assertIsNone(adapter2._ok_title_entered_pid)
+        # Executor hook with the real pending path: the timeout propagates from
+        # _prepare_task_for_run before TaskExecutor reaches task.run(); no click.
+        class Executor(daily):
+            __module__ = daily.__module__
+            interaction = adapter2
+            def __init__(self, task):
+                self.current_task = task; self.prepared = []; self.ran = []
+            def original_prepare(self, is_trigger): self.prepared.append(is_trigger)
+        executor = Executor(task)
+        wrapped = rt._wrap_prepare_task_for_run(Executor.original_prepare)
+        clock[0] = 2000.0; frames.clear()
+        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: True), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            with self.assertRaisesRegex(RuntimeError, '本次没有重复点击'):
+                wrapped(executor, False)
+                executor.ran.append('task.run')
+        self.assertEqual(executor.prepared, [False])
+        self.assertEqual(executor.ran, [])
+        self.assertEqual([c for c in client2.names() if c == 'click'], [])
+        self.assertIsNone(adapter2._ok_title_entered_pid)
+        # 3) Unconfirmed prior click but no verifiable PID: fail closed without click/wait/start.
+        adapter3, client3, _ = make_adapter()
+        adapter3._ok_title_clicked_pid = 88
+        client3.state['game_pid'] = 0
+        with patch.object(rt, '_wait_after_title_click', side_effect=AssertionError('must not wait without pid')), \
+             patch.object(rt, '_title_entry_snapshot', side_effect=AssertionError('must not OCR/click without pid')):
+            with self.assertRaisesRegex(RuntimeError, '无法确认当前游戏进程'):
+                rt.ensure_title_entered(adapter3, task)
+        self.assertEqual([c for c in client3.names() if c != 'ok_probe'], [])
+
+    def test_child_session_state_dir_is_project_local_and_env_overridable(self):
+        from src import child_session_paths as paths
+        from ok.child_session import protocol
+        old = protocol.state_dir
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "project"
+                root.mkdir()
+                target = paths.configure(str(root))
+                self.assertEqual(Path(target), root / paths.DIR_NAME)
+                self.assertEqual(Path(protocol.agent_file(str(root))).parent, Path(target))
+                with patch.dict("os.environ", {paths.ENV_NAME: str(Path(tmp) / "env-state")}):
+                    target2 = paths.configure(str(root))
+                    self.assertEqual(Path(target2), Path(tmp) / "env-state")
+                    self.assertEqual(Path(protocol.agent_file(str(root))).parent, Path(target2))
+        finally:
+            protocol.state_dir = old
+
+    def test_find_launcher_from_game_tree_and_env_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game_dir = root / "app" / "SilverPalace" / "Binaries" / "Win64"
+            game_dir.mkdir(parents=True)
+            game = game_dir / GAME_EXE
+            game.write_bytes(b"")
+            launcher_dir = root / "app" / "1.2.8"
+            launcher_dir.mkdir()
+            launcher = launcher_dir / "SilverPalaceLauncherCN.exe"
+            launcher.write_bytes(b"")
+            self.assertEqual(Path(rt.find_launcher(str(game), env={})), launcher)
+            explicit = root / "Launcher.exe"
+            explicit.write_bytes(b"")
+            self.assertEqual(Path(rt.find_launcher(str(game), env={rt.LAUNCHER_ENV: str(explicit)})), explicit)
+            bad = root / "notepad.exe"
+            bad.write_bytes(b"")
+            with self.assertRaises(RuntimeError):
+                rt.find_launcher(str(game), env={rt.LAUNCHER_ENV: str(bad)})
+            with tempfile.TemporaryDirectory() as empty_tmp:
+                self.assertIsNone(rt.find_launcher(str(Path(empty_tmp) / "missing.exe"), env={}))
+            self.assertIsNone(rt.find_launcher("", env={}))
+
+    def test_launcher_start_flow_launches_waits_and_clicks_only_when_startable(self):
+        calls = []
+        class Client:
+            def __init__(self, infos):
+                self.infos = list(infos)
+                self.calls = calls
+            def call(self, cmd, **kwargs):
+                calls.append((cmd, kwargs))
+                if cmd == "launcher_info":
+                    return self.infos.pop(0) if len(self.infos) > 1 else self.infos[0]
+                if cmd == "launch":
+                    return {"ok": True}
+                if cmd == "launcher_start":
+                    return {"ok": True, "invoked": True, "point": [1427, 738]}
+                raise AssertionError(cmd)
+        class Controller:
+            start_timeout = 5
+            exit_event = __import__("threading").Event()
+            def _cancelled(self):
+                return False
+            def _wait_until_started_window_stable(self):
+                calls.append(("stable", {}))
+                return True
+            def tr(self, m):
+                return m
+        device = {"device": "windows"}
+        dm = SimpleNamespace(
+            get_exe_path=lambda d: "D:/Game/Silver Palace/SilverPalace/Binaries/Win64/" + GAME_EXE,
+            do_refresh=lambda refresh: None,
+            hwnd_window=SimpleNamespace(exists=True),
+        )
+        startable = {"ok": True, "launcher_found": True, "startable": True,
+                     "status": "开始游戏", "invoked": False}
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = Path(tmp) / "SilverPalaceLauncherCN.exe"
+            launcher.write_bytes(b"")
+            self.enterContext(patch.object(rt, "find_launcher", return_value=str(launcher)))
+            self.enterContext(patch.object(rt.time, "monotonic", side_effect=lambda: 100.0))
+            self.enterContext(patch.object(rt.time, "sleep", return_value=None))
+            import ok.core.events as events
+            emitted = []
+            self.enterContext(patch.object(events.communicate.starting_emulator, "emit",
+                                           side_effect=lambda *a: emitted.append(a)))
+            self.enterContext(patch("ok.og", SimpleNamespace(device_manager=dm)))
+            # Not found -> launch launcher, then wait until startable, then click.
+            client = Client([{"ok": True, "launcher_found": False}, startable])
+            self.assertTrue(rt.start_game_via_launcher(Controller(), client, device))
+            self.assertEqual([c[0] for c in calls], ["launcher_info", "launch", "launcher_info", "launcher_start", "stable"])
+            self.assertEqual(calls[1][1]["path"], str(launcher))
+            # Already idle -> no duplicate launcher launch; click once.
+            calls.clear()
+            client = Client([startable])
+            self.assertTrue(rt.start_game_via_launcher(Controller(), client, device))
+            self.assertEqual([c[0] for c in calls], ["launcher_info", "launcher_start", "stable"])
+            # Running -> never clicks start, proceeds to wait for existing game window.
+            calls.clear()
+            running = {"ok": True, "launcher_found": True, "startable": False, "status": "游戏运行中", "invoked": False}
+            client = Client([running])
+            self.assertTrue(rt.start_game_via_launcher(Controller(), client, device))
+            self.assertEqual([c[0] for c in calls], ["launcher_info", "stable"])
+            # Covered/foreground refusal -> false, no stable wait.
+            calls.clear()
+            refused = {"ok": True, "launcher_found": True, "startable": True, "status": "开始游戏", "invoked": False}
+            class Refuse(Client):
+                def call(self, cmd, **kwargs):
+                    calls.append((cmd, kwargs))
+                    if cmd == "launcher_info": return refused
+                    if cmd == "launcher_start": return {"ok": True, "invoked": False, "reason": "launcher window is not in front"}
+                    return {"ok": True}
+            self.assertFalse(rt.start_game_via_launcher(Controller(), Refuse([refused]), device))
+            self.assertNotIn("stable", [c[0] for c in calls])
+
+    def test_launcher_start_flow_never_clicks_while_running_or_when_unavailable(self):
+        calls = []
+        clock = [0.0]
+        def tick(seconds=0):
+            clock[0] += seconds
+        class Client:
+            def __init__(self, reply):
+                self.reply = reply
+            def call(self, cmd, **kwargs):
+                calls.append((cmd, kwargs))
+                if cmd == "launcher_info":
+                    return self.reply
+                if cmd == "launcher_start":
+                    return {"ok": True, "invoked": False, "reason": "busy"}
+                raise AssertionError(cmd)
+        class Controller:
+            start_timeout = 60
+            exit_event = __import__("threading").Event()
+            def _cancelled(self): return False
+            def _wait_until_started_window_stable(self):
+                calls.append(("stable", {}))
+                return True
+            def tr(self, m): return m
+        device = {"device": "windows"}
+        dm = SimpleNamespace(get_exe_path=lambda d: "D:/Game/SilverPalace/" + GAME_EXE,
+                             do_refresh=lambda refresh: None,
+                             hwnd_window=SimpleNamespace(exists=True))
+        with patch.object(rt, "find_launcher", return_value="D:/Game/Launcher.exe"), \
+             patch("ok.og", SimpleNamespace(device_manager=dm)), \
+             patch.object(rt.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(rt.time, "sleep", side_effect=tick):
+            import ok.core.events as events
+            emitted = []
+            with patch.object(events.communicate.starting_emulator, "emit", side_effect=lambda *a: emitted.append(a)):
+                clock[0] = 0.0
+                # Running game: no launcher_start command, still wait for the actual game window.
+                calls.clear()
+                running = {"ok": True, "launcher_found": True, "startable": False, "status": "游戏运行中"}
+                self.assertTrue(rt.start_game_via_launcher(Controller(), Client(running), device))
+                self.assertEqual([c[0] for c in calls], ["launcher_info", "stable"])
+                # Busy/not-startable: bounded wait expires, error is reported, no click.
+                calls.clear()
+                busy = {"ok": True, "launcher_found": True, "startable": False, "status": "正在更新"}
+                self.assertFalse(rt.start_game_via_launcher(Controller(), Client(busy), device))
+                self.assertTrue(calls and all(c[0] == "launcher_info" for c in calls))
+                self.assertGreater(len(calls), 1)
+                self.assertTrue(any("尚未就绪" in str(a[1]) for a in emitted))
+                # Launcher missing and cannot be launched: report and do not wait for game.
+                calls.clear()
+                class Down(Client):
+                    def call(self, cmd, **kwargs):
+                        calls.append((cmd, kwargs))
+                        if cmd == "launcher_info": return {"ok": False, "launcher_found": False}
+                        if cmd == "launch": return {"ok": True}
+                        return {"ok": True}
+                self.assertFalse(rt.start_game_via_launcher(Controller(), Down({}), device))
+                self.assertEqual(calls[0][0], "launcher_info")
+                self.assertEqual(calls[1][0], "launch")
+                self.assertTrue(all(c[0] in ("launcher_info", "launch") for c in calls))
+                self.assertTrue(any("未就绪" in str(a[1]) for a in emitted))
+
+    def test_start_controller_wrapper_extends_timeout_restores_it_and_delegates(self):
+        seen = []
+        def original(controller, device, initial_refresh_done):
+            seen.append((controller.start_timeout, device, initial_refresh_done))
+            return "upstream-result"
+        wrapped = rt._wrap_start_child_session(original)
+        class Client:
+            def __init__(self, ping):
+                self.ping = ping
+            def try_call(self, cmd):
+                self.assert_cmd = cmd
+                return {"ok": True} if self.ping else None
+        class Controller:
+            start_timeout = 60
+            exit_event = __import__("threading").Event()
+            def _cancelled(self): return False
+            def tr(self, m): return m
+        for exists, ping, launcher_ok, expected_original, expected_launcher in [
+                (False, True, True, "upstream-result", 1),
+                (False, True, False, False, 1),
+                (True, True, False, "upstream-result", 0),
+                (False, False, True, "upstream-result", 0)]:
+            with self.subTest(exists=exists, ping=ping, launcher_ok=launcher_ok):
+                seen.clear()
+                launches = []
+                client = Client(ping)
+                dm = SimpleNamespace(
+                    child_session_client=lambda: client,
+                    do_refresh=lambda refresh: None,
+                    hwnd_window=SimpleNamespace(exists=exists))
+                controller = Controller()
+                def fake_launch(c, cl, device):
+                    launches.append(c.start_timeout)
+                    return launcher_ok
+                with patch("ok.og", SimpleNamespace(device_manager=dm)), \
+                     patch.object(rt, "start_game_via_launcher", fake_launch):
+                    result = wrapped(controller, {"device": "windows"}, True)
+                self.assertEqual(result, expected_original)
+                self.assertEqual(len(launches), expected_launcher)
+                self.assertEqual(len(seen), 1 if expected_original else 0)
+                if launches:
+                    self.assertGreaterEqual(launches[0], rt.CHILD_START_TIMEOUT)
+                if seen:
+                    self.assertGreaterEqual(seen[0][0], rt.CHILD_START_TIMEOUT)
+                self.assertEqual(controller.start_timeout, 60)
+
+    def test_auto_start_game_once_after_ready_child_session_and_skip_other_states(self):
+        import threading as _threading
+        rt.install()
+        spawned = []
+        class FakeThread:
+            def __init__(self, target=None, name=None, daemon=None):
+                self.target = target
+                self.name = name
+                self.daemon = daemon
+                self._alive = False
+            def start(self):
+                spawned.append(self)
+            def is_alive(self):
+                return self._alive
+        class Client:
+            pass
+        class DM:
+            def __init__(self):
+                self.client = Client()
+                self.device = {'device': 'windows'}
+            def get_preferred_device(self): return self.device
+            def get_exe_path(self, device): return 'D:/Game/' + GAME_EXE
+            def child_session_client(self): return self.client
+        class Controller:
+            starting = False
+        class Tab:
+            _disposed = False
+            _starting = False
+            _agent_ready = True
+            settings = {}
+            _ok_user_connect = True
+            _ok_consent_generation = None
+            _launch_generation = None
+            def __init__(self):
+                self.view = SimpleNamespace(is_connected=True)
+                self.device_manager = DM()
+        status = {'session': 31, 'agent': {'exists': False, 'elevated': True}}
+        tab = Tab(); tab._status = status
+        fake_og = SimpleNamespace(app=SimpleNamespace(start_controller=Controller()), device_manager=tab.device_manager)
+        with patch('ok.og', fake_og), patch.object(rt.threading, 'Thread', FakeThread):
+            self.assertTrue(rt.maybe_auto_start_child_game(tab, status))
+            self.assertEqual(len(spawned), 1)
+            self.assertEqual(spawned[0].name, 'ChildSessionAutoGame-31')
+            self.assertTrue(tab._ok_autostart_running)
+            # One launch per session while the worker runs.
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            self.assertEqual(len(spawned), 1)
+            # Still never twice even if the previous worker stopped for this session.
+            tab._ok_autostart_running = False
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+        # Other conditions never spawn.
+        for mutate in (
+                lambda t, s: setattr(t, '_disposed', True),
+                lambda t, s: setattr(t, '_starting', True),
+                lambda t, s: setattr(t, '_agent_ready', False),
+                lambda t, s: setattr(t.view, 'is_connected', False),
+                lambda t, s: setattr(t, '_status', {}),
+                lambda t, s: setattr(t, 'settings', {'auto_start_game': False}),
+                lambda t, s: s['agent'].update({'exists': True}),
+                lambda t, s: s.update({'session': None}),
+                lambda t, s: setattr(t, '_ok_autostart_session', 31)):
+            t = Tab(); st = {'session': 31, 'agent': {'exists': False}}; t._status = st
+            mutate(t, st)
+            spawned.clear()
+            with patch('ok.og', fake_og), patch.object(rt.threading, 'Thread', FakeThread):
+                self.assertFalse(rt.maybe_auto_start_child_game(t, st))
+            self.assertEqual(spawned, [])
+        # Explicit StartController launch in progress: defer to it.
+        t = Tab(); st = {'session': 32, 'agent': {'exists': False}}; t._status = st
+        spawned.clear()
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=True)), device_manager=t.device_manager)), patch.object(rt.threading, 'Thread', FakeThread):
+            self.assertFalse(rt.maybe_auto_start_child_game(t, st))
+        self.assertEqual(spawned, [])
+        # Worker uses a silent controller so it never overwrites an explicit launch progress message.
+        class EndController:
+            _ok_silent_start = True
+            exit_event = _threading.Event()
+            start_timeout = 5
+            def _cancelled(self): return False
+            def tr(self, m): return m
+            def _wait_until_started_window_stable(self): return True
+        emitted = []
+        calls = []
+        class C:
+            def call(self, cmd, **kw):
+                calls.append(cmd)
+                if cmd == 'launcher_info':
+                    return {'ok': True, 'launcher_found': True, 'startable': True, 'status': '开始游戏'}
+                if cmd == 'launcher_start':
+                    return {'ok': True, 'invoked': True, 'point': [10, 10]}
+                raise AssertionError(cmd)
+        import ok.core.events as events
+        with patch.object(rt, 'find_launcher', return_value='D:/Game/Launcher.exe'), \
+             patch.object(rt, 'start_game_via_launcher', wraps=rt.start_game_via_launcher), \
+             patch('ok.og', SimpleNamespace(device_manager=SimpleNamespace(get_exe_path=lambda d: 'D:/Game/' + GAME_EXE))), \
+             patch.object(rt.time, 'monotonic', return_value=0.0), \
+             patch.object(events.communicate.starting_emulator, 'emit', side_effect=lambda *a: emitted.append(a)):
+            self.assertTrue(rt.start_game_via_launcher(EndController(), C(), {'device': 'windows'}))
+        self.assertEqual(calls, ['launcher_info', 'launcher_start'])
+        self.assertEqual(emitted, [])
+
+    def test_child_session_startup_is_manual_not_automatic(self):
+        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
+        rt.install()
+        # app launch / periodic refresh: never auto sign in a child session.
+        tab = ChildSessionTab.__new__(ChildSessionTab)
+        tab._disposed = False; tab._auto_start_checked = False; tab._starting = False
+        tab.view = SimpleNamespace(is_connected=False)
+        tab.window = lambda: SimpleNamespace()
+        tab.settings = {'auto_connect': True}
+        tab._launch_generation = 0
+        tab.device_manager = SimpleNamespace(
+            get_preferred_device=lambda: {'device': 'windows'},
+            uses_child_session=lambda: True,
+            get_exe_path=lambda d: 'D:/Game/' + GAME_EXE,
+            child_session_client=lambda: SimpleNamespace())
+        tab.start_session = Mock(side_effect=AssertionError('must not auto start'))
+        tab._maybe_auto_start()
+        self.assertTrue(tab._auto_start_checked)
+        tab.start_session.assert_not_called()
+        self.assertFalse(getattr(tab, '_ok_user_connect', False))
+        # A connected ChildSession page still cannot start the game without explicit user/task consent.
+        status = {'session': 44, 'agent': {'exists': False}}
+        tab._status = status; tab._agent_ready = True; tab.view.is_connected = True
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)), device_manager=None)), patch.object(rt.threading, 'Thread') as thread:
+            tab.device_manager.get_exe_path = lambda d: 'D:/Game/' + GAME_EXE
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            thread.assert_not_called()
+        # Explicit Child Session page connect gives consent for the current launch generation only.
+        tab._launch_generation = 7; tab._ok_user_connect = True; tab._ok_consent_generation = 7
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)), device_manager=None)), patch.object(rt.threading, 'Thread') as thread:
+            self.assertTrue(rt.maybe_auto_start_child_game(tab, status))
+            self.assertEqual(thread.call_args.kwargs['name'], 'ChildSessionAutoGame-44')
+            # The consent is consumed: a later reconnect/new status in another generation cannot reuse it.
+            tab._ok_autostart_session = None; tab._ok_autostart_running = False
+            tab._launch_generation = 8; status['session'] = 45
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            self.assertEqual(thread.call_count, 1)
+        # Explicit task-start signal is consent for the next ready status only.
+        tab._ok_explicit_task_start = True; tab._ok_user_connect = False; tab._ok_consent_generation = None
+        status['agent'] = {'exists': False}
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)), device_manager=None)), patch.object(rt.threading, 'Thread') as thread:
+            self.assertTrue(rt.maybe_auto_start_child_game(tab, status))
+            self.assertFalse(tab._ok_explicit_task_start)
+        # User can disable automatic game launch after manual page connect.
+        tab._ok_user_connect = True; tab._ok_consent_generation = tab._launch_generation; tab._ok_autostart_session = None; tab._ok_autostart_running = False; tab.settings = {'auto_start_game': False}; status['session'] = 46
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)), device_manager=None)), patch.object(rt.threading, 'Thread') as thread:
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            thread.assert_not_called()
+        # Calling the installed explicit Start/Stop hooks records consent for the
+        # actual new launch generation and clears it on Stop or a disconnect.
+        class FakeTab:
+            _error_toast = None; _startup_guard = None; _asking_password = False
+            _used_saved_password = False; _tried_passwordless = False; _logged_in = False
+            settings_group = SimpleNamespace(setVisible=lambda visible: None)
+            windows_config = {}; project = 'D:/Game/project'; resolution = (1920, 1080)
+            _ok_explicit_task_start = False
+            def __init__(self):
+                self._launch_generation = 3; self._starting = False
+                self._ok_user_connect = False; self._ok_consent_generation = None
+                self.view = SimpleNamespace(is_connected=False, connect_session=Mock())
+                self.device_manager = SimpleNamespace(mark_child_session_started=Mock())
+                self.settings = {'view_only': True}
+            def window(self): return SimpleNamespace()
+            def _clear_error_toast(self): self._error_toast = None
+            def _release_startup_guard(self): self._startup_guard = None
+            def forget_password(self): pass
+            def _release_audio(self): pass
+            def refresh(self): pass
+        tab2 = FakeTab()
+        # Upstream start_session increments the launch generation and asks the view
+        # to connect. The wrapper records consent against that actual new generation.
+        with patch('ok.ui.qt.child_session.child_session_tab.win_api.is_enabled', return_value=True), \
+             patch('ok.ui.qt.child_session.child_session_tab.host.sync_agent_config', return_value=None), \
+             patch('ok.ui.qt.child_session.child_session_tab.host.remove_autostart', return_value=None), \
+             patch('ok.ui.qt.child_session.child_session_tab.credentials.load_for_connect', return_value=(None, None)), \
+             patch('ok.ui.qt.child_session.child_session_tab.host.StartupAppsLogonGuard', return_value=SimpleNamespace(restore=lambda: None)):
+            ChildSessionTab.start_session(tab2)
+            self.assertTrue(tab2._ok_user_connect)
+            self.assertEqual(tab2._ok_consent_generation, tab2._launch_generation)
+            self.assertEqual(tab2._launch_generation, 4)
+            tab2.view.connect_session.assert_called_once()
+        # Disconnect clears both flags and consent generation; no automatic reconnect.
+        with patch('ok.ui.qt.child_session.child_session_tab._ensure_own_audio_muted', return_value=None), \
+             patch('ok.ui.qt.child_session.child_session_tab.show_toast', return_value=None):
+            ChildSessionTab._on_disconnected(tab2, 0)
+        self.assertFalse(tab2._ok_user_connect)
+        self.assertIsNone(tab2._ok_consent_generation)
+        # Starting a task is explicit consent; the installed upstream signal wrapper
+        # marks it and delegates to _on_start_requested (which calls start_session).
+        tab3 = ChildSessionTab.__new__(ChildSessionTab)
+        tab3._ok_explicit_task_start = False
+        tab3.view = SimpleNamespace(is_connected=False)
+        started = []
+        tab3.start_session = lambda: started.append(True)
+        ChildSessionTab._on_start_requested(tab3)
+        self.assertTrue(tab3._ok_explicit_task_start)
+        self.assertEqual(started, [True])
+        # Clicking the toggle while already connected goes to upstream stop (not a new start).
+        tab4 = FakeTab(); tab4._ok_user_connect = True; tab4._ok_consent_generation = 4; tab4._launch_generation = 4
+        tab4.view.is_connected = True
+        stopped = []
+        tab4.stop_session = lambda: stopped.append(True)
+        ChildSessionTab.toggle_session(tab4)
+        self.assertEqual(stopped, [True])
+        self.assertFalse(tab4._ok_user_connect)
+        self.assertIsNone(tab4._ok_consent_generation)
+        # Installed wrappers are present.
+        self.assertEqual(ChildSessionTab.start_session.__name__, 'start_session_manual')
+        self.assertEqual(ChildSessionTab.toggle_session.__name__, 'toggle_session_manual')
+        self.assertEqual(ChildSessionTab._maybe_auto_start.__name__, 'maybe_auto_start_disabled')
+        self.assertEqual(ChildSessionTab._on_start_requested.__name__, 'on_start_requested_wrapper')
+        self.assertEqual(ChildSessionTab._on_disconnected.__name__, 'on_disconnected_reset')
+
+    def test_launcher_window_discovery_requires_one_verified_visible_launcher(self):
+        from src import child_session_agent as aw
+        windows = {1: (True, 'Qt693QWindowOwnDCIcon', '白银之城'),
+                   2: (True, 'Qt693QWindowOwnDCIcon', '白银之城 - 其他'),
+                   3: (False, 'Qt693QWindowOwnDCIcon', '白银之城'),
+                   4: (True, 'OtherClass', '白银之城')}
+        def enum(callback, _):
+            for hwnd in windows: callback(hwnd, None)
+        gui = SimpleNamespace(EnumWindows=enum,
+                              IsWindowVisible=lambda h: windows[h][0],
+                              GetClassName=lambda h: windows[h][1],
+                              GetWindowText=lambda h: windows[h][2])
+        process = SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, 100 + h))
+        def proc(pid):
+            if pid == 101: return SimpleNamespace(exe=lambda: r'C:\Game\SilverPalaceLauncherCN.exe')
+            if pid == 102: return SimpleNamespace(exe=lambda: r'D:\Other\Launcher.exe')
+            if pid == 105: raise OSError('process exited while enumerating')
+            return SimpleNamespace(exe=lambda: r'C:\Game\SilverPalaceClient-Win64-Shipping.exe')
+        ps = SimpleNamespace(Process=proc)
+        found = aw._visible_launcher_windows(gui, process, ps)
+        self.assertEqual([item[0] for item in found], [1, 2])
+        self.assertEqual(found[0], (1, 'silverpalacelaunchercn.exe', '白银之城'))
+        self.assertEqual(found[1], (2, 'launcher.exe', '白银之城 - 其他'))
+        # A second window with matching class/title whose process identity cannot
+        # be read is reported as a sentinel, which makes the target ambiguous.
+        process5 = SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, 101 if h == 1 else 105))
+        def proc5(pid):
+            if pid == 105: raise OSError('process exited while enumerating')
+            return SimpleNamespace(exe=lambda: r'C:\Game\SilverPalaceLauncherCN.exe')
+        found5 = aw._visible_launcher_windows(gui, process5, SimpleNamespace(Process=proc5))
+        self.assertEqual(found5, [(1, 'silverpalacelaunchercn.exe', '白银之城'), (0, '', '')])
+        # Two real launchers plus a non-launcher process: only the two launchers remain.
+        process2 = SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, 101 if h in (1, 2) else 105))
+        def proc2(pid): return SimpleNamespace(exe=lambda: r'C:\Game\SilverPalaceLauncherCN.exe')
+        found2 = aw._visible_launcher_windows(gui, process2, SimpleNamespace(Process=proc2))
+        self.assertEqual(len(found2), 2)
+        self.assertEqual({item[0] for item in found2}, {1, 2})
+        # Zero matches.
+        process3 = SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, 999))
+        proc3 = lambda pid: SimpleNamespace(exe=lambda: r'C:\Game\other.exe')
+        self.assertEqual(aw._visible_launcher_windows(gui, process3, SimpleNamespace(Process=proc3)), [])
+
+    def test_agent_launcher_control_refuses_ambiguous_windows_before_uia_or_click(self):
+        from src import child_session_agent as aw
+        invoked = []
+        two = [(101, 'silverpalacelaunchercn.exe', '白银之城'), (202, 'launcher.exe', '白银之城')]
+        with patch.object(aw, '_visible_launcher_windows', return_value=two), \
+             patch('comtypes.client.GetModule', side_effect=AssertionError('must not touch UIAutomation when ambiguous')), \
+             patch('ctypes.windll.user32.mouse_event', side_effect=lambda *a: invoked.append(a)):
+            for want_click in (False, True):
+                result = aw._launcher_control_on_sta(want_click)
+                self.assertFalse(result['ok'])
+                self.assertTrue(result['ambiguous'])
+                self.assertEqual(result['match_count'], 2)
+                self.assertEqual(result['hwnds'], [101, 202])
+                self.assertFalse(result['invoked'])
+                self.assertIn('multiple matching', result['reason'])
+        self.assertEqual(invoked, [])
+        # Malformed/unreadable identity is also refused rather than picking another window.
+        malformed = [(101, 'silverpalacelaunchercn.exe', '白银之城'), (0, '', '')]
+        with patch.object(aw, '_visible_launcher_windows', return_value=malformed), \
+             patch('comtypes.client.GetModule', side_effect=AssertionError('must not touch UIAutomation')), \
+             patch('ctypes.windll.user32.mouse_event', side_effect=lambda *a: invoked.append(a)):
+            result = aw._launcher_control_on_sta(True)
+            self.assertFalse(result['ok']); self.assertTrue(result['ambiguous']); self.assertFalse(result['invoked'])
+        self.assertEqual(invoked, [])
+
+    def test_start_flow_stops_on_ambiguous_launcher_without_launch_or_click(self):
+        calls = []
+        class Client:
+            def __init__(self, reply): self.reply = reply
+            def call(self, cmd, **kwargs): calls.append(cmd); return self.reply
+        class Controller:
+            start_timeout = 60; exit_event = __import__('threading').Event()
+            _ok_silent_start = False
+            def _cancelled(self): return False
+            def tr(self, m): return m
+        ambiguous = {'ok': False, 'launcher_found': True, 'ambiguous': True, 'match_count': 2,
+                     'hwnds': [101, 202], 'reason': 'multiple matching launcher windows are visible'}
+        emitted = []
+        dm = SimpleNamespace(get_exe_path=lambda d: 'D:/Game/' + GAME_EXE)
+        import ok.core.events as events
+        for reply in (ambiguous, {'ok': True, 'launcher_found': False}):
+            calls.clear()
+            with patch.object(rt, 'find_launcher', return_value='D:/Game/Launcher.exe'), \
+                 patch('ok.og', SimpleNamespace(device_manager=dm)), \
+                 patch.object(events.communicate.starting_emulator, 'emit', side_effect=lambda *a: emitted.append(a)):
+                if reply.get('launcher_found'):
+                    self.assertFalse(rt.start_game_via_launcher(Controller(), Client(reply), {'device': 'windows'}))
+                    self.assertEqual(calls, ['launcher_info'])
+                else:
+                    # Initial not-found is the only case that may launch the launcher; if the
+                    # launcher then reports ambiguity, waiting stops without any start click.
+                    class LaunchThenAmbiguous(Client):
+                        def call(self, cmd, **kwargs):
+                            calls.append(cmd)
+                            if cmd == 'launcher_info': return {'ok': True, 'launcher_found': False} if calls.count('launcher_info') == 1 else ambiguous
+                            return {'ok': True}
+                    with patch.object(rt.time, 'monotonic', side_effect=[100.0, 100.0, 100.0, 2000.0]), \
+                         patch.object(rt.time, 'sleep', return_value=None):
+                        self.assertFalse(rt.start_game_via_launcher(Controller(), LaunchThenAmbiguous(reply), {'device': 'windows'}))
+                    self.assertNotIn('launcher_start', calls)
+                    self.assertEqual(calls[:2], ['launcher_info', 'launch'])
+            self.assertNotIn('launcher_start', calls)
+        self.assertTrue(any('多个白银之城启动器窗口' in str(item) for item in emitted))
+
+    def test_create_app_does_not_require_host_game_window_in_child_mode(self):
+        import importlib
+        main = importlib.import_module("main")
+        seen = {}
+        class App:
+            def __init__(self, config):
+                self.config = config
+                self.device_manager = SimpleNamespace(
+                    child_session_config=config.get("child_session"), interaction=None,
+                    capture_method=None, hwnd_window=None, _temp_capture=None,
+                    _temp_interaction=None, get_exe_path=lambda device: None)
+                self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"})
+        def fake_ok(config):
+            seen["config"] = config
+            from ok.child_session import host
+            seen["agent"] = host.agent_script()
+            return App(config)
+        basic = SimpleNamespace(name="ok-sp")
+        with patch("pyappify.is_package_install", return_value=True), \
+             patch("ok.OK", side_effect=fake_ok), patch("ok.ConfigOption"), \
+             patch("ok.util.GlobalConfig.basic_options", basic), \
+             patch("ok.util.GlobalConfig.CREATE_DESKTOP_SHORTCUT", "d"), \
+             patch("ok.util.GlobalConfig.CREATE_START_MENU_SHORTCUT", "m"), \
+             patch("ok.ui.qt.common.config.cfg", SimpleNamespace(path="exists")), \
+             patch("ok.ui.qt.common.config.Language", SimpleNamespace(CHINESE_SIMPLIFIED=1)), \
+             patch.object(Path, "exists", return_value=True):
+            app = main.create_app(build_config("x.exe", child_session=child_session_config()))
+        self.assertTrue(seen["agent"].endswith("child_session_agent.py"))
+        self.assertEqual(app.device_manager._temp_capture, "ChildSession")
+        self.assertEqual(app.device_manager._temp_interaction, "ChildSession")
+        self.assertIs(app.device_manager.win_interaction_class, rt.ChildSessionAdapter)
+
+    def test_main_child_session_flag_skips_host_window_discovery(self):
+        import importlib
+        main = importlib.import_module("main")
+        argv = ["main.py", "--child-session", "--activities"]
+        launched = {}
+        class FakeApp:
+            def start(self):
+                launched["started"] = True
+        with patch.object(sys, "argv", argv), \
+             patch("pyappify.is_package_install", return_value=False), \
+             patch("src.windows.choose", side_effect=AssertionError("must not choose host window")), \
+             patch.object(main, "create_app", return_value=FakeApp()) as create:
+            with patch("os.chdir"):
+                main.main()
+        config = create.call_args.args[0]
+        self.assertEqual(config["windows"]["capture_method"], ["ChildSession"])
+        self.assertIn(["src.tasks.ActivityTask", "CoffeeTask"], config["onetime_tasks"])
+        self.assertNotIn("--child-session", sys.argv)
+        self.assertTrue(launched.get("started"))
+
+    def test_install_provides_probe_and_monitor_list(self):
+        import numpy as np
+        from ok.child_session import host
+        from ok.device.capture_methods.child_session import ChildSessionCaptureMethod, ChildSessionWindow
+        from ok.device import DeviceManager as dm_module
+        rt.install()
+        self.assertTrue(host.agent_script().endswith("child_session_agent.py"))
+        self.assertIs(dm_module.ChildSessionInteraction, rt.ChildSessionAdapter)
+        client = FakeClient()
+        window = ChildSessionWindow(client, __import__("threading").Event())
+        self.assertEqual(window.visible_monitors, [])
+        capture = ChildSessionCaptureMethod(client, window, __import__("threading").Event())
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        client.frame = lambda: frame
+        self.assertIs(capture.get_frame_for_probe(.04), frame)
+        def broken():
+            raise OSError("agent lost")
+        client.frame = broken
+        self.assertIsNone(capture.get_frame_for_probe(.04))
+        from src import child_session_agent as agent_wrapper
+        from ok.child_session import agent_input, agent_server
+        agent_wrapper._install()
+        self.assertEqual(agent_input.Input.click.__name__, "safe_click")
+        self.assertEqual(agent_input.Input.mouse_down.__name__, "mouse_down")
+        self.assertEqual(agent_server.Agent.__init__.__name__, "agent_init")
+        from ok.core.start_controller import StartController
+        self.assertTrue(callable(getattr(StartController._start_child_session, "__wrapped__", None)))
+
+    def test_agent_wrapper_routes_launcher_commands_without_moving_cursor_for_info(self):
+        from src import child_session_agent as aw
+        from ok.child_session import agent_server
+        aw._install()
+        calls = []
+        def fake_control(invoke=False):
+            calls.append(invoke)
+            return {"ok": True, "launcher_found": True, "invoked": invoke}
+        agent = SimpleNamespace(_ok_stop_latch=False)
+        with patch.object(aw, "_launcher_control", side_effect=fake_control):
+            reply, payload = agent_server.Agent.handle(agent, "launcher_info", {})
+            self.assertEqual(reply, {"ok": True, "launcher_found": True, "invoked": False})
+            self.assertIsNone(payload)
+            reply, payload = agent_server.Agent.handle(agent, "launcher_start", {})
+            self.assertEqual(reply, {"ok": True, "launcher_found": True, "invoked": True})
+            self.assertIsNone(payload)
+        self.assertEqual(calls, [False, True])
+
+    def test_launcher_control_uses_one_persistent_sta_worker_thread(self):
+        from src import child_session_agent as aw
+        seen = []
+        ready = __import__("threading").Event()
+        def fake_control(invoke=False):
+            import threading as _threading
+            self.assertNotEqual(_threading.get_ident(), main_thread)
+            seen.append((invoke, _threading.get_ident()))
+            ready.set()
+            return {"ok": True, "invoked": invoke}
+        import threading as _threading
+        main_thread = _threading.get_ident()
+        original_thread = aw._LAUNCHER_THREAD
+        aw._LAUNCHER_THREAD = None
+        try:
+            with patch.object(aw, "_launcher_control_on_sta", side_effect=fake_control):
+                self.assertEqual(aw._launcher_control(False), {"ok": True, "invoked": False})
+                first_thread = aw._LAUNCHER_THREAD
+                self.assertTrue(first_thread and first_thread.is_alive())
+                self.assertEqual(aw._launcher_control(True), {"ok": True, "invoked": True})
+                self.assertIs(aw._LAUNCHER_THREAD, first_thread)
+            self.assertEqual([item[0] for item in seen], [False, True])
+            self.assertEqual(seen[0][1], seen[1][1])
+        finally:
+            thread = aw._LAUNCHER_THREAD
+            if thread is not None:
+                reply_q = __import__("queue").Queue(maxsize=1)
+                aw._LAUNCHER_QUEUE.put(("close", reply_q))
+                try:
+                    reply_q.get(timeout=5)
+                except Exception:
+                    pass
+                thread.join(timeout=2)
+            aw._LAUNCHER_THREAD = original_thread
+
+
+if __name__ == "__main__":
+    unittest.main()

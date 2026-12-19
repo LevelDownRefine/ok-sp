@@ -50,8 +50,23 @@ class 地产前台键鼠(只读):
 
 
 def configure(config):
+    if config.get('child_session'):
+        from src.child_session_runtime import install as install_child_session
+        install_child_session()
+        config['windows']['interaction'] = [只读]
+        config['windows']['capture_method'] = ['ChildSession']
     win32_window.get_exe_by_hwnd = image_path
     config['windows'].setdefault('interaction', [只读])
+
+
+def connect_child_session():
+    """Build the opt-in configuration without touching any host game window."""
+    from src.config import build_config, child_session_config, GAME_CLASS, GAME_EXE
+    config = build_config(GAME_EXE, GAME_CLASS, 'SilverPalace', child_session=child_session_config())
+    config['windows']['start_exe'] = True
+    config['windows']['capture_method'] = ['ChildSession']
+    config['windows']['interaction'] = [只读]
+    return config
 
 
 def connect_game(*, diagnostics=False):
