@@ -7,14 +7,28 @@ _ALLOWED = (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift'),
             ('w', 'a', 'shift'), ('w', 'd', 'shift'))
 
 
-def _manual_guard(owned):
+_OWNED_VK = {
+    'w': {87}, 'a': {65}, 'd': {68}, 'shift': {16, 160},
+}
+_BLOCKED_VK = [1, 2, 4, 5, 6, 17, 18, 27, 32, 69, 70, 81, 83, 91, 92, 161, 0x79]
+
+
+def _manual_guard(owned, native=None):
+    # OK 的 shift 在 Windows 上使用左 Shift。右 Shift 始终视为人工介入。
+    if getattr(native, 'is_child_session', False):
+        # The child-session probe reports held keys in the game's session, not the host.
+        # Keys the driver itself holds are passed as owned; anything else stops.
+        down = set(native.manual_keys_pressed())
+        allowed = set()
+        for key in owned:
+            allowed |= _OWNED_VK.get(key, set())
+        if down - allowed:
+            raise RuntimeError('检测到手动按键或鼠标操作，停止骑术控制')
+        return
     from win32api import GetAsyncKeyState
 
-    # OK 的 shift 在 Windows 上使用左 Shift。右 Shift 始终视为人工介入。
-    blocked = [1, 2, 4, 17, 18, 27, 32, 70, 83, 91, 92, 0xA1]
-    if 'shift' not in owned:
-        blocked.extend((16, 0xA0))
-    blocked.extend(code for key, code in (('w', 87), ('a', 65), ('d', 68)) if key not in owned)
+    blocked = list(_BLOCKED_VK)
+    blocked.extend(code for key, codes in _OWNED_VK.items() if key not in owned for code in codes)
     if any(GetAsyncKeyState(code) & 0x8000 for code in blocked):
         raise RuntimeError('检测到手动按键或鼠标操作，停止骑术控制')
 
@@ -75,7 +89,7 @@ class RaceKeys:
                     continue
                 try:
                     self.guard()
-                    _manual_guard(self._held)
+                    _manual_guard(self._held, self.native)
                     self._checked = now
                 except BaseException as exc:
                     self._error = exc
@@ -101,7 +115,7 @@ class RaceKeys:
                 if self._held and self._checked >= self._until:
                     self._drop()
                     self._check()
-                _manual_guard(self._held)
+                _manual_guard(self._held, self.native)
                 self._drop(keys)
                 self._check()
                 if self._thread is None:
@@ -121,7 +135,7 @@ class RaceKeys:
                     if monotonic() >= self._until:
                         self._drop()
                         return
-                    _manual_guard(self._held)
+                    _manual_guard(self._held, self.native)
                     self._held[key] = device, code
                     if len(self._held) == 1:
                         self._cv.notify()
