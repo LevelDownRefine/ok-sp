@@ -1023,13 +1023,16 @@ def _run_auto_launch_game(tab, session_id, client, device, game_path):
 
 
 def maybe_auto_start_child_game(tab, status):
-    """Start the game once per ready child session after it connects.
+    """Start the game once per ready child session after the user starts the child session or task.
 
-    The child-session Start button signs in the session and attaches the agent.
-    A user who clicks Start expects the game to run there too, so once the
-    agent is ready and no game window exists, start the official launcher
-    through the same guarded foreground-button flow. Never launches while an
-    explicit StartController launch is in progress, nor twice for one session.
+    Merely opening ok-sp with --child-session must not sign in a child session.
+    A user who explicitly connects the Child Session page (or explicitly starts
+    a foreground task, which asks the Child Session page to connect) expects the
+    game to run there too. Once the agent is ready and no game window exists,
+    start the official launcher through the same guarded foreground-button flow.
+    Never launches while an explicit StartController launch is in progress, nor
+    twice for one session. Set auto_start_game=false to require the top bar
+    Start button as well.
     """
     from ok import og
     from ok.util.logger import Logger
@@ -1045,8 +1048,16 @@ def maybe_auto_start_child_game(tab, status):
     if not getattr(tab, "_agent_ready", False):
         return False
     settings = getattr(tab, "settings", None)
-    if settings is not None and hasattr(settings, "get") and settings.get("auto_start_game", True) is False:
+    auto_game = settings.get("auto_start_game", True) if settings is not None and hasattr(settings, "get") else True
+    if auto_game is False:
         return False
+    task_consent = bool(getattr(tab, "_ok_explicit_task_start", False))
+    user_generation = getattr(tab, "_ok_consent_generation", None)
+    manual_consent = bool(getattr(tab, "_ok_user_connect", False)
+                          and user_generation == getattr(tab, "_launch_generation", None))
+    if not manual_consent and not task_consent:
+        return False
+    tab._ok_explicit_task_start = False
     session_id = status.get("session")
     info = status.get("agent")
     if session_id is None or not isinstance(info, dict) or info.get("exists"):
@@ -1369,6 +1380,43 @@ def install():
         ChildSessionTab = None
     if ChildSessionTab is not None:
         original_apply_status = ChildSessionTab._apply_status
+        original_start_session = ChildSessionTab.start_session
+        original_toggle_session = ChildSessionTab.toggle_session
+        original_maybe_auto_start = getattr(ChildSessionTab, "_maybe_auto_start", None)
+        original_on_start_requested = ChildSessionTab._on_start_requested
+        original_start_requested = getattr(original_start_session, "__wrapped__", None)
+
+        def start_session_manual(self, *args, **kwargs):
+            # Explicit Start/retry-password click (or an explicit task-start signal
+            # which asks this page to connect) is user intent; the game may then
+            # start once the agent is ready. Record the new launch generation after
+            # upstream increments it, so stale consent cannot outlive a disconnect.
+            self._ok_user_connect = True
+            try:
+                result = original_start_session(self, *args, **kwargs)
+            except BaseException:
+                self._ok_user_connect = False
+                self._ok_consent_generation = None
+                raise
+            self._ok_consent_generation = getattr(self, "_launch_generation", None)
+            return result
+
+        def maybe_auto_start_disabled(self, *args, **kwargs):
+            # Opening ok-sp with --child-session must not sign in a Windows child
+            # session. Upstream called this from refresh/timer/parent-change; the
+            # explicit Start button and task-start signal call start_session directly.
+            self._auto_start_checked = True
+            return None
+
+        def on_start_requested_wrapper(self, *args, **kwargs):
+            # Starting a foreground task is explicit user intent; note it before
+            # the page connects. This signal is not emitted by startup or refresh.
+            self._ok_explicit_task_start = True
+            try:
+                return original_on_start_requested(self, *args, **kwargs)
+            except BaseException:
+                self._ok_explicit_task_start = False
+                raise
 
         def apply_status_and_auto_start(self, status):
             result = original_apply_status(self, status)
@@ -1380,7 +1428,32 @@ def install():
                     f"child session auto game start hook failed: {exc}")
             return result
 
+        def toggle_session_manual(self, *args, **kwargs):
+            # Stop through upstream as before; clear consent because the session
+            # generation changes. Starting delegates back to start_session_manual
+            # through self.start_session(), which records fresh consent.
+            if getattr(self, "view", None) is not None and (getattr(self.view, "is_connected", False) or getattr(self, "_starting", False)):
+                self._ok_user_connect = False
+                self._ok_explicit_task_start = False
+                self._ok_consent_generation = None
+            return original_toggle_session(self, *args, **kwargs)
+
+        def on_disconnected_reset(self, *args, **kwargs):
+            # A failed manual login must be retried only if the user asks; do not
+            # auto-enter a new Windows session unprompted.
+            self._ok_user_connect = False
+            self._ok_explicit_task_start = False
+            self._ok_consent_generation = None
+            return original_on_disconnected(self, *args, **kwargs)
+
+        original_on_disconnected = ChildSessionTab._on_disconnected
+        ChildSessionTab.start_session = start_session_manual
+        ChildSessionTab.toggle_session = toggle_session_manual
+        if original_maybe_auto_start is not None:
+            ChildSessionTab._maybe_auto_start = maybe_auto_start_disabled
+        ChildSessionTab._on_start_requested = on_start_requested_wrapper
         ChildSessionTab._apply_status = apply_status_and_auto_start
+        ChildSessionTab._on_disconnected = on_disconnected_reset
 
     from ok.task.TaskExecutor import TaskExecutor
     TaskExecutor._prepare_task_for_run = _wrap_prepare_task_for_run(
