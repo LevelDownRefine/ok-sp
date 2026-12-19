@@ -350,7 +350,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.assertIs(gate.accept(frame, client_size=(1280, 720)), frame)
         with self.assertRaisesRegex(RuntimeError, '不一致'):
             FrameGate().accept(frame, client_size=(1920, 1080))
-        with self.assertRaisesRegex(RuntimeError, '不一致'):
+        with self.assertRaisesRegex(RuntimeError, '不是 16:9'):
             FrameGate().accept(SimpleNamespace(shape=(800, 1280, 3)),
                                client_size=(1280, 800))
 
