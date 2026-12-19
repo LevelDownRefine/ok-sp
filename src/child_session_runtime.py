@@ -1122,6 +1122,8 @@ def maybe_auto_start_child_game(tab, status):
 TITLE_OCR_THRESHOLD = 0.8
 TITLE_ENTRY_CENTER = (960, 660)
 TITLE_LOAD_TIMEOUT = 120.0
+TITLE_PENDING_TIMEOUT_MESSAGE = '此前已发送过进入游戏的点击，但等待后仍未确认进入大世界或主菜单；本次没有重复点击，也不会开始任务。请确认游戏已经进入后再运行任务。'
+TITLE_PENDING_UNKNOWN_PID_MESSAGE = '此前已发送过进入游戏的点击，但无法确认当前游戏进程；本次没有重复点击，也不会开始任务。请稍后重新运行任务。'
 TITLE_BUTTON_TEXT = ('公告', '设置', '登出', '退出', '修复', '注销')
 TITLE_ENTRY_TASKS = ('src.tasks.DailyUnifiedTask', 'src.tasks.ActivityTask',
                      'src.tasks.CombatTask', 'src.tasks.TrainingTask',
@@ -1211,7 +1213,7 @@ def _task_start_page(frame, task):
     return view.page if view.page in (HOME, MENU) else None
 
 
-def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT):
+def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT, error_message=None):
     """Wait until the title has left and two consecutive frames agree on a task start page."""
     deadline = time.monotonic() + timeout
     previous = None
@@ -1234,7 +1236,7 @@ def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT):
             return page
         previous = page
         time.sleep(.4)
-    raise RuntimeError('已从子会话标题画面点击进入，但未在限定时间内确认大世界或主菜单；任务已停止，避免在加载画面盲点。')
+    raise RuntimeError(error_message or '已从子会话标题画面点击进入，但未在限定时间内确认大世界或主菜单；任务已停止，避免在加载画面盲点。')
 
 
 def ensure_title_entered(adapter, task=None, *, wait=True):
@@ -1251,20 +1253,60 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
     from ok.util.logger import Logger
     logger = Logger.get_logger(__name__)
     driver = None
+    clicked_pid = getattr(adapter, '_ok_title_clicked_pid', None)
+    entered_pid = getattr(adapter, '_ok_title_entered_pid', None)
+    if clicked_pid:
+        # A click was already sent by an earlier task on this adapter. Check
+        # the current game PID before touching frames or sending any input.
+        probe = None
+        try:
+            probe = adapter.client.call('ok_probe')
+        except Exception:
+            pass
+        pid = int((probe or {}).get('game_pid') or 0) if isinstance(probe, dict) else 0
+        if pid > 0 and entered_pid == pid:
+            # Entry for this game process is already confirmed: run the task.
+            return False
+        if pid > 0 and clicked_pid == pid:
+            # Same process as the already-clicked title: never click again and
+            # never let the task start against loading/title frames. Wait for a
+            # confirmed start page; if that times out, raise a clear error so
+            # the task does not run.
+            logger.info(f'child session title entry already clicked pid={pid}; waiting for confirmed start page')
+            adapter._ok_title_entered_pid = None
+            page = _wait_after_title_click(adapter, task,
+                                           error_message=TITLE_PENDING_TIMEOUT_MESSAGE)
+            adapter._ok_title_entered_pid = pid
+            logger.info(f'child session title entry confirmed after earlier click page={page}')
+            return True
+        if pid <= 0:
+            # Unconfirmed prior click and the game process cannot be verified.
+            # Do not guess, click again, or start a task in an unknown state.
+            adapter._ok_title_entered_pid = None
+            raise RuntimeError(TITLE_PENDING_UNKNOWN_PID_MESSAGE)
+        # A different game process is running (the game was restarted). Treat
+        # it like a fresh launch: only a positively recognized title screen gets
+        # the one allowed guarded click below.
     frame = task.next_frame()
     if not _title_entry_snapshot(frame, task):
+        return False
+    executor = getattr(task, 'executor', None)
+    if executor is not None and getattr(executor, 'blocked_by_pause', lambda: False)():
         return False
     try:
         probe = adapter.client.call('ok_probe')
     except Exception:
         probe = None
     pid = int((probe or {}).get('game_pid') or 0) if isinstance(probe, dict) else 0
-    if (pid > 0 and (getattr(adapter, '_ok_title_clicked_pid', None) == pid
-                     or getattr(adapter, '_ok_title_entered_pid', None) == pid)):
+    if pid > 0 and entered_pid == pid:
         return False
-    executor = getattr(task, 'executor', None)
-    if executor is not None and getattr(executor, 'blocked_by_pause', lambda: False)():
-        return False
+    if pid > 0 and clicked_pid == pid:
+        # Defensive: state changed while reading the frame. Re-enter the pending
+        # wait path without sending another click.
+        adapter._ok_title_entered_pid = None
+        page = _wait_after_title_click(adapter, task, error_message=TITLE_PENDING_TIMEOUT_MESSAGE)
+        adapter._ok_title_entered_pid = pid
+        return True
     try:
         driver = adapter._new(False)
         driver.click_client('title_entry', TITLE_ENTRY_CENTER, lambda: True)
@@ -1298,7 +1340,8 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
     if wait:
         page = _wait_after_title_click(adapter, task)
         logger.info(f'child session entered task start page={page}')
-    adapter._ok_title_entered_pid = pid
+    if pid > 0:
+        adapter._ok_title_entered_pid = pid
     return True
 
 
