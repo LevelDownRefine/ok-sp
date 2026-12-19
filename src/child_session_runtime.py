@@ -16,6 +16,7 @@ import threading
 import time
 
 from src.config import GAME_CLASS, GAME_EXE
+from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
 from src.resolution import client_point, supported_size
@@ -167,7 +168,8 @@ class ChildInputBase:
         self._validate_basic(probe)
         if int(probe.get("session") or -1) != self.identity.session or int(probe.get("agent_pid") or 0) != self.identity.agent_pid:
             raise RuntimeError("子会话或 agent 已切换，请重启任务。")
-        if (int(probe.get("game_pid") or 0) != self.identity.pid
+        if (int(probe.get("hwnd") or 0) != self.identity.hwnd
+                or int(probe.get("game_pid") or 0) != self.identity.pid
                 or str(probe.get("game_exe") or "").casefold() != self.identity.exe.casefold()
                 or str(probe.get("game_class") or "") != self.identity.cls
                 or str(probe.get("title") or "").strip() != self.identity.title
@@ -507,10 +509,7 @@ class ChildInputBase:
         return self._turn_relative(round(step / divisor), guard)
 
     def hotel_turn(self, direction, guard):
-        step = {"left": -200, "right": 200, "left_small": -50, "right_small": 50}.get(direction)
-        if step is None:
-            raise RuntimeError("旅馆视角方向不明")
-        return self._turn_relative(step, guard)
+        return self._turn_relative(hotel_turn_delta(direction), guard)
 
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
@@ -616,6 +615,9 @@ class ChildInputBase:
             self._require_front(probe, check_blocked=True)
             return set(probe.get("down") or [])
 
+    def hotel_reverse_step(self, guard):
+        self._guarded_activity_keys(('s',), .12, guard, None)
+
     def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ("space",):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
@@ -629,6 +631,9 @@ class ChildInputBase:
             allowed = keys in (("w",), ("w", "a"), ("w", "d"), ("w", "shift")) and 0 < seconds <= .12
         if not allowed:
             raise RuntimeError("不支持的操作")
+        self._guarded_activity_keys(keys, seconds, guard, release_when)
+
+    def _guarded_activity_keys(self, keys, seconds, guard, release_when):
         self.point = None
         guard()
         self.clickable()
@@ -1216,13 +1221,22 @@ def _task_start_page(frame, task):
 def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT, error_message=None):
     """Wait until the title has left and two consecutive frames agree on a task start page."""
     deadline = time.monotonic() + timeout
-    previous = None
+    previous = last_frame = None
+    expected_pid = getattr(adapter, '_ok_title_clicked_pid', None)
+    expected_hwnd = getattr(adapter, '_ok_title_clicked_hwnd', None)
     while time.monotonic() < deadline:
+        if _f10_pressed():
+            raise RuntimeError('按下 F10，停止等待进入游戏。')
         if getattr(adapter, '_disposed', False):
             raise RuntimeError('子会话连接已关闭，停止等待进入游戏。')
         from ok.task.exceptions import FinishedException, TaskDisabledException
         try:
             frame = task.next_frame()
+            if frame is None or frame is last_frame:
+                previous = None
+                time.sleep(.4)
+                continue
+            last_frame = frame
             if _title_entry_snapshot(frame, task):
                 previous = None
                 time.sleep(.4)
@@ -1233,6 +1247,13 @@ def _wait_after_title_click(adapter, task, timeout=TITLE_LOAD_TIMEOUT, error_mes
         except Exception:
             page = None
         if page in ('home', 'menu') and page == previous:
+            if expected_pid:
+                probe = adapter.client.call('ok_probe')
+                if (not isinstance(probe, dict) or probe.get('game_pid') != expected_pid
+                        or (expected_hwnd and probe.get('hwnd') != expected_hwnd)):
+                    raise RuntimeError('等待期间子会话游戏窗口已变化，任务未启动。')
+                if probe.get('safety_stop') or F10_VK in (probe.get('down') or ()) or _f10_pressed():
+                    raise RuntimeError('子会话已安全停止，任务未启动。')
             return page
         previous = page
         time.sleep(.4)
@@ -1316,6 +1337,7 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
         # transition timeout. Confirmation is tracked separately below.
         if pid > 0:
             adapter._ok_title_clicked_pid = pid
+            adapter._ok_title_clicked_hwnd = driver.target
         logger.info('child session title screen entered with guarded center click')
     except Exception as exc:
         if driver is not None:
@@ -1340,8 +1362,8 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
     if wait:
         page = _wait_after_title_click(adapter, task)
         logger.info(f'child session entered task start page={page}')
-    if pid > 0:
-        adapter._ok_title_entered_pid = pid
+        if pid > 0:
+            adapter._ok_title_entered_pid = pid
     return True
 
 

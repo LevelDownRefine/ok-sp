@@ -14,6 +14,7 @@ from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMet
 from ok.device.interaction_methods.pynput import PynputInteraction
 
 from src.config import GAME_CLASS, GAME_EXE
+from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size
 
@@ -246,11 +247,7 @@ class LiveInput(PynputInteraction):
         return self._turn_relative(round(step/divisor), guard)
 
     def hotel_turn(self, direction, guard):
-        # 旅馆门的微调不能继承历练远距离找箱的步长。
-        step = {'left': -200, 'right': 200, 'left_small': -50, 'right_small': 50}.get(direction)
-        if step is None:
-            raise RuntimeError('旅馆视角方向不明')
-        return self._turn_relative(step, guard)
+        return self._turn_relative(hotel_turn_delta(direction), guard)
 
     def _turn_relative(self, step, guard):
         if not supported_size(self.size):
@@ -349,6 +346,9 @@ class LiveInput(PynputInteraction):
         finally:
             self.point = None
 
+    def hotel_reverse_step(self, guard):
+        LiveInput._guarded_activity_keys(self, ('s',), .12, guard, None)
+
     def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ('space',):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
@@ -362,10 +362,14 @@ class LiveInput(PynputInteraction):
             allowed = keys in (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift')) and 0 < seconds <= .12
         if not allowed:
             raise RuntimeError('不支持的操作')
+        LiveInput._guarded_activity_keys(self, keys, seconds, guard, release_when)
+
+    def _guarded_activity_keys(self, keys, seconds, guard, release_when):
         self.point = None
         guard()
         self.clickable()
-        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 87)):
+        watched = (32, 65, 68, 70, 87, 83) if keys == ('s',) else (32, 65, 68, 70, 87)
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in watched):
             raise RuntimeError('检测到手动按键，停止活动输入')
         from src.daily_flow.key_runtime import hold_keys
         hold_keys(self._key_controller, keys, seconds, guard, release_when)

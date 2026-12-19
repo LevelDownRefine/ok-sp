@@ -304,6 +304,57 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             self.assertEqual(driver.hotel_turn(outcome, guard), "turned")
         self.assertEqual([kw["dx"] for cmd, kw in client.calls if cmd == "move_relative"][-4:], [-50, 50, -200, 200])
 
+    def test_hotel_sweep_and_reverse_share_guarded_backends(self):
+        from src.estate_live import LiveInput
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        host = SimpleNamespace(_turn_relative=Mock(return_value='turned'))
+        guard = Mock()
+        client.state['cursor_client'] = [600, 540]
+        self.assertEqual(driver.hotel_turn('right_sweep_1000', guard), 'turned')
+        self.assertEqual(LiveInput.hotel_turn(host, 'right_sweep_1000', guard), 'turned')
+        host._turn_relative.assert_called_once_with(1000, guard)
+        self.assertEqual([kw for cmd,kw in client.calls if cmd == 'move_relative'], [{'dx':1000,'dy':0}])
+        for wrong in ('right_sweep_2000','left_sweep_-500','right_sweep_0500'):
+            before = len(client.calls)
+            with self.assertRaises(RuntimeError):
+                driver.hotel_turn(wrong, guard)
+            self.assertEqual(len(client.calls), before)
+        client.calls.clear()
+        driver.hotel_reverse_step(guard)
+        self.assertEqual([cmd for cmd, _ in client.calls if cmd.startswith('key_')], ['key_down','key_up'])
+        self.assertEqual([kw['key'] for cmd, kw in client.calls if cmd.startswith('key_')], ['s','s'])
+        client.calls.clear()
+        with self.assertRaises(RuntimeError):
+            driver.activity_keys(('s',), .12, guard)
+        self.assertFalse(client.calls)
+
+    def test_same_pid_different_window_blocks_input_before_pointer_moves(self):
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        client.state.update(hwnd=202, match_hwnds=[202])
+        with self.assertRaisesRegex(RuntimeError, '窗口身份'):
+            driver.hotel_turn('right_sweep_500', Mock())
+        self.assertNotIn('move', client.names())
+        self.assertNotIn('move_relative', client.names())
+
+    def test_title_wait_rejects_repeated_frame_and_replaced_window(self):
+        adapter, client, _ = make_adapter()
+        adapter._ok_title_clicked_pid = 88
+        adapter._ok_title_clicked_hwnd = 101
+        clock = [0.]
+        repeated = object()
+        with patch.object(rt, '_title_entry_snapshot', return_value=False), \
+             patch.object(rt, '_task_start_page', return_value='home'), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda sec: clock.__setitem__(0, clock[0]+sec)):
+            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认'):
+                rt._wait_after_title_click(adapter, SimpleNamespace(next_frame=lambda: repeated), timeout=1.5)
+            client.state.update(hwnd=202, match_hwnds=[202])
+            with self.assertRaisesRegex(RuntimeError, '窗口已变化'):
+                rt._wait_after_title_click(adapter, SimpleNamespace(next_frame=object), timeout=1.5)
+        self.assertNotIn('click', client.names())
+
     def test_estate_lock_written_before_click_and_pending_confirmation(self):
         adapter, client, window = make_adapter()
         driver = adapter.estate_input()
