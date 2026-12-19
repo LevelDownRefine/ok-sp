@@ -1,0 +1,34 @@
+# 代码结构
+
+记录入口、边界和不变量。细节以源码为准，改动入口或接口时同步更新本页。
+
+## 入口
+
+- `main.py` + `src/config.py`：OK（ok-script 3.0.26）应用入口与配置；`--tools` 进入本地工具，`--child-session` 打开可选的 Windows 子会话。
+- `src/windows.py`：自动绑定游戏窗口；只在自动任务运行时创建带窗口校验的键鼠实例。升级 ok-script 时复核其中替换的窗口元数据查询。
+- `src/tasks/`：OK 原生任务入口（BaseTask），每个文件一项任务，例如 `DailyUnifiedTask.py`（一键日常）、`CombatTask.py`、`TrainingTask.py`、`ActivityTask.py`、`AutoEstateTask.py`。
+
+## 一键日常与功能模块
+
+- `src/daily_flow/orchestrator.py` 的 `DailyOrchestrator` 只编排已有能力，不另建截图、OCR、输入或任务队列。
+- `src/daily_flow/contracts.py` 是公共协议：`EvidenceLevel`（只有 `AUTO_EVIDENCE` 中的等级允许自动输入）、`ModuleStatus`、`DailyModule`、`ModuleResult`。改这里属于公共接口变动。
+- `src/daily_flow/actions.py`：输入网关与窗口租约（任务互斥）。
+- `src/daily_flow/journal.py`：领取前的待核记录（`configs/daily-pending.json`，旧版地产为 `configs/estate-pending.txt`）。结果不明时保留，任何模块都不得自动清除。
+- `src/daily_flow/template_match.py`、`ocr.py`、`frame_gate.py`：模板匹配、OCR 与画面确认的公共实现，功能模块复用，不重复封装。
+- `src/daily_flow/modules/`：各功能模块，按前缀分组（`training_*` 历练，`coffee_*` 咖啡工坊，`riding_*` 骑术，`vine_*` 红藤秘弈，`hotel_*` 希尔伯特旅馆，以及 `signin`、`mail`、`roam`、`detective`、`estate` 等）。
+- `tests/test_architecture_interfaces.py` 检查模块间共用的接口。
+
+## 模板与发布
+
+- 识别模板在 `assets/templates/`，只有 `assets/templates.sha256` 清单内获准分发的裁图会进入发布包（自 v0.0.28 起 398 张）。图片本身被 `.gitignore` 忽略。
+- `tools/verify_release.py` 校验 Release 的 PyAppify 索引和公开包，其中写死了清单的哈希；清单变动时需要同时更新。
+- `tools/build_portable.py` 构建便携包；`.github/workflows/` 负责 PyAppify 打包和 Mirror 酱发布。
+
+## 测试
+
+- 离线单测：`py -3.12 -m unittest discover -s tests -v`（Windows x64，CPython 3.12）。
+- 合成窗口与回放工具在 `tools/`（如 `mail_synthetic_window.py`、`signin_synthetic_window.py`、`combat_replay.py`）。实测范围见 `TEST-RESULT.txt`。
+
+## 本地、不入库
+
+`configs/`、`logs/`、`screenshots/`、`reports/`、`cache/` 由 `.gitignore` 排除，可能含账号信息，不要提交或贴进 Issue。
