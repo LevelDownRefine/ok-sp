@@ -522,11 +522,11 @@ def _install():
     from ok.child_session import agent_input, agent_server, host
     host.agent_script = lambda: _SCRIPT
     # The child-session profile may deny writes; both sides share this locator.
+    # configure_child_state() honors OK_SP_CHILD_STATE_DIR; do not overwrite it
+    # with a fixed directory here or the host and agent will use different files.
     from src.child_session_paths import configure as configure_child_state
     project = os.path.abspath(os.getcwd())
     configure_child_state(project)
-    from ok.child_session import protocol as session_protocol
-    session_protocol.state_dir = lambda: os.path.join(project, ".child_session_state")
     Input = agent_input.Input
     NotInFront = agent_input.NotInFront
     original = {"key_down": Input.key_down, "key_up": Input.key_up,

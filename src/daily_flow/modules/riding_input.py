@@ -10,7 +10,6 @@ _ALLOWED = (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift'),
 _OWNED_VK = {
     'w': {87}, 'a': {65}, 'd': {68}, 'shift': {16, 160},
 }
-_BLOCKED_VK = [1, 2, 4, 5, 6, 17, 18, 27, 32, 69, 70, 81, 83, 91, 92, 161, 0x79]
 
 
 def _manual_guard(owned, native=None):
@@ -27,8 +26,13 @@ def _manual_guard(owned, native=None):
         return
     from win32api import GetAsyncKeyState
 
-    blocked = list(_BLOCKED_VK)
-    blocked.extend(code for key, codes in _OWNED_VK.items() if key not in owned for code in codes)
+    # Keep the ordinary host-mode guard exactly as upstream: only the original
+    # blocked keys and unowned driving keys. Do not widen it with E/Q, side
+    # mouse buttons or F10 here.
+    blocked = [1, 2, 4, 17, 18, 27, 32, 70, 83, 91, 92, 0xA1]
+    if 'shift' not in owned:
+        blocked.extend((16, 0xA0))
+    blocked.extend(code for key, code in (('w', 87), ('a', 65), ('d', 68)) if key not in owned)
     if any(GetAsyncKeyState(code) & 0x8000 for code in blocked):
         raise RuntimeError('检测到手动按键或鼠标操作，停止骑术控制')
 

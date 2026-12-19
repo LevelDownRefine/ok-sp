@@ -639,6 +639,94 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             self.assertEqual(wrapped(SimpleNamespace(current_task=None, interaction=child), False), 'prepared')
             enter.assert_not_called()
 
+    def test_agent_install_honors_custom_state_dir_with_host(self):
+        import json, os, subprocess
+        from src import child_session_paths as paths
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / 'project'; (project / 'src').mkdir(parents=True)
+            # Isolate the default project-local state dir so this test cannot
+            # observe leftover files from another run in the real checkout.
+            source = Path(__file__).resolve().parents[1]
+            (project / 'src' / '__init__.py').write_text('', encoding='utf8')
+            for name in ('child_session_agent.py', 'child_session_paths.py'):
+                (project / 'src' / name).write_bytes((source / 'src' / name).read_bytes())
+            override = Path(tmp) / 'custom state dir'
+            env = dict(os.environ)
+            env[paths.ENV_NAME] = str(override)
+            # The agent must run the real _install() path in a clean process, not
+            # merely share the host's in-process protocol patch. Host expected
+            # path is computed with the same environment contract.
+            script = (
+                'import json, os, sys; '
+                'project = sys.argv[1]; '
+                'sys.path.insert(0, project); os.chdir(project); '
+                'from src import child_session_agent as aw; aw._PATCHED = False; aw._install(); '
+                'from ok.child_session import protocol; '
+                'print(json.dumps({"dir": protocol.state_dir(), '
+                '"agent": protocol.agent_file(project), "config": protocol.config_file(project)}))'
+            )
+            child_env = dict(env); child_env['PYTHONPATH'] = str(project)
+            proc = subprocess.run([sys.executable, '-X', 'utf8', '-c', script, str(project)],
+                                  cwd=str(project), env=child_env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+            lines = [line for line in proc.stdout.splitlines() if line.startswith('{')]
+            self.assertTrue(lines, proc.stdout[-2000:])
+            agent_paths = json.loads(lines[-1])
+            from ok.child_session import protocol
+            old = protocol.state_dir
+            try:
+                with patch.dict(os.environ, {paths.ENV_NAME: str(override)}):
+                    host_dir = Path(paths.configure(str(project)))
+                    self.assertEqual(host_dir, override)
+                    self.assertEqual(Path(agent_paths['dir']), host_dir)
+                    self.assertEqual(Path(agent_paths['agent']).parent, host_dir)
+                    self.assertEqual(Path(agent_paths['config']).parent, host_dir)
+                    self.assertEqual(Path(protocol.agent_file(str(project))), Path(agent_paths['agent']))
+                    self.assertEqual(Path(protocol.config_file(str(project))), Path(agent_paths['config']))
+                    # The default project-local dir must not have been used.
+                    self.assertFalse((project / paths.DIR_NAME).exists())
+            finally:
+                protocol.state_dir = old
+
+    def test_title_click_timeout_still_blocks_same_pid_but_allows_new_game_process(self):
+        daily = self._foreground_task()[0]
+        adapter, client, _ = make_adapter()
+        clock = [0.0]
+        frames = []
+        class Task(daily):
+            __module__ = daily.__module__
+            def next_frame(self):
+                frame = SimpleNamespace(number=len(frames)); frames.append(frame); return frame
+        task = Task()
+        # First frame is title; every following frame stays loading (no start page).
+        # This exercises the real _wait_after_title_click timeout path.
+        with patch.object(rt, '_title_entry_snapshot', side_effect=lambda f, t: f.number == 0), \
+             patch.object(rt, '_task_start_page', return_value=None), \
+             patch.object(rt.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(rt.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            with self.assertRaisesRegex(RuntimeError, '未在限定时间内确认大世界或主菜单'):
+                rt.ensure_title_entered(adapter, task)
+        self.assertGreaterEqual(clock[0], rt.TITLE_LOAD_TIMEOUT)
+        clicks = [kw for cmd, kw in client.calls if cmd == 'click']
+        self.assertEqual(len(clicks), 1)
+        self.assertEqual(adapter._ok_title_clicked_pid, 88)
+        self.assertIsNone(adapter._ok_title_entered_pid)  # sent, but not confirmed
+        # Same PID after a timeout: even if it still looks like the title page, no
+        # second click or second transition wait may be started.
+        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
+             patch.object(rt, '_wait_after_title_click', side_effect=AssertionError('must not wait again')):
+            self.assertFalse(rt.ensure_title_entered(adapter, task))
+        self.assertEqual(len([kw for cmd, kw in client.calls if cmd == 'click']), 1)
+        self.assertIsNone(adapter._ok_title_entered_pid)
+        # A restarted game (new PID) gets its own one-shot entry click.
+        client.state['game_pid'] = 99
+        with patch.object(rt, '_title_entry_snapshot', return_value=True), \
+             patch.object(rt, '_wait_after_title_click', return_value='home'):
+            self.assertTrue(rt.ensure_title_entered(adapter, task))
+        self.assertEqual(len([kw for cmd, kw in client.calls if cmd == 'click']), 2)
+        self.assertEqual(adapter._ok_title_clicked_pid, 99)
+        self.assertEqual(adapter._ok_title_entered_pid, 99)
+
     def test_child_session_state_dir_is_project_local_and_env_overridable(self):
         from src import child_session_paths as paths
         from ok.child_session import protocol
