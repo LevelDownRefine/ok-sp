@@ -23,3 +23,5 @@ custom_tasks/
 /pyappify-package.json
 /.update/
 .child_session_state/
+/tasks/*/LOG.md
+/tasks/*/local/
