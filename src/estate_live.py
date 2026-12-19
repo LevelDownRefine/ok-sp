@@ -15,6 +15,7 @@ from ok.device.interaction_methods.pynput import PynputInteraction
 
 from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.camera_turn import hotel_turn_delta
+from src.daily_flow.window_retry import blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size
 
@@ -92,6 +93,23 @@ def refresh_binding(capture):
     _selected = target
 
 
+def window_ready():
+    """只读检查绑定窗口能否继续输入；不切前台、不发送输入。返回未就绪原因或 None。"""
+    if _selected is None:
+        raise RuntimeError('游戏未绑定，未发送输入')
+    if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
+        raise hard_stop('按下 F10，停止本次前台操作')
+    try:
+        target = Window.identify(_selected.hwnd)
+    except RuntimeError as error:
+        return str(error)  # 最小化或暂时不可见
+    if target != _selected:
+        raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
+    if win32gui.GetForegroundWindow() != _selected.hwnd:
+        return '游戏窗口不在前台'
+    return None
+
+
 class LiveInput(PynputInteraction):
     def __init__(self, capture, *, refresh=False):
         if _selected is None:
@@ -161,7 +179,7 @@ class LiveInput(PynputInteraction):
 
     def _check_binding(self):
         if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
-            raise RuntimeError('按下 F10，停止本次前台操作')
+            raise hard_stop('按下 F10，停止本次前台操作')
         self.check_window(self.hwnd_window)
         if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
             raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
@@ -169,17 +187,19 @@ class LiveInput(PynputInteraction):
     def check(self):
         self._check_binding()
         if win32gui.GetForegroundWindow() != self.target:
-            raise RuntimeError('所选窗口不在前台，已停止输入。')
+            # 弹窗或其他程序抢走前台：一键日常可在窗口恢复后从当前步骤继续。
+            raise blocked('所选窗口不在前台，已停止输入。')
 
     def clickable(self):
         self.check()
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 27, 91, 92)):
-            raise RuntimeError('检测到按键或鼠标按下，停止输入。')
+            raise hard_stop('检测到按键或鼠标按下，停止输入。')
         if self.point is not None:
             pos = win32gui.GetCursorPos()
-            if (pos != win32gui.ClientToScreen(self.target, self.point)
-                    or win32gui.WindowFromPoint(pos) != self.target):
-                raise RuntimeError('光标偏移或目标被遮挡，停止点击。')
+            if pos != win32gui.ClientToScreen(self.target, self.point):
+                raise hard_stop('光标偏移，停止点击。')
+            if win32gui.WindowFromPoint(pos) != self.target:
+                raise blocked('目标被遮挡，停止点击。')
         return True
 
     def send_reward_esc(self, guard):
@@ -228,9 +248,10 @@ class LiveInput(PynputInteraction):
         if not (0 <= client[0] < w and 0 <= client[1] < h):
             raise RuntimeError('目标超出实际客户区')
         pos = win32gui.ClientToScreen(self.target, client)
-        if (tuple(self.capture.get_abs_cords(*client)) != pos
-                or win32gui.WindowFromPoint(pos) != self.target):
-            raise RuntimeError('坐标不一致或遮挡')
+        if tuple(self.capture.get_abs_cords(*client)) != pos:
+            raise RuntimeError('坐标不一致')
+        if win32gui.WindowFromPoint(pos) != self.target:
+            raise blocked('点击位置被遮挡，未点击。')
         self.move(*client)
         self.point = client
         time.sleep(.045 if action == 'activity_hand' and y in (780, 938, 965) else .09)

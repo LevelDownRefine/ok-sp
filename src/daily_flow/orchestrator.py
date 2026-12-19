@@ -17,6 +17,11 @@ from src.daily_flow.contracts import (
     ModuleStatus,
 )
 from src.daily_flow.report import DailyReport
+from src.daily_flow.window_retry import INTERRUPTIONS
+
+# 同一步骤因弹窗或失焦被打断后，最多在窗口恢复后重新进入的次数。
+MAX_RESUMES = 2
+_DONE = (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_COOLDOWN)
 
 
 class DailyOrchestrator:
@@ -50,6 +55,53 @@ class DailyOrchestrator:
             note=note,
             **fields,
         )
+
+    def _run_once(self, module: DailyModule, lease, keep_menu: bool) -> ModuleResult:
+        try:
+            options = {'keep_menu': True} if keep_menu else {}
+            result = module.run(self.task, lease, self.actions, **options)
+        except Exception as error:
+            if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
+                raise
+            result = self._result(
+                module, ModuleStatus.FAILED,
+                f'{type(error).__name__}: {error}', returned_home=False)
+        if not isinstance(result, ModuleResult):
+            result = self._result(
+                module, ModuleStatus.FAILED, '模块返回了无效结果。', returned_home=False)
+        return result
+
+    def _run_resumable(self, module: DailyModule, lease, keep_menu: bool,
+                       report: DailyReport) -> tuple[ModuleResult, bool]:
+        """弹窗或失焦打断本步骤时，只读等待窗口恢复，再从本步骤继续。
+
+        已发出的领取或结算留有待核记录时不继续；F10、用户按键或移动鼠标不继续。
+        返回 (结果, 是否因窗口持续未恢复而停止)。
+        """
+        wait = getattr(self.task, 'wait_window_ready', None)
+        resumes = 0
+        while True:
+            INTERRUPTIONS.clear()
+            result = self._run_once(module, lease, keep_menu)
+            reason = INTERRUPTIONS.blocked
+            if (not INTERRUPTIONS.resumable() or result.status in _DONE
+                    or result.status is ModuleStatus.UNCERTAIN or not callable(wait)
+                    or self.actions.journal.has_pending() or self.actions.expired()):
+                return result, False
+            if resumes >= MAX_RESUMES:
+                report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，停止自动输入。')
+                return result, False
+            resumes += 1
+            report.action_count += result.actions
+            report.verified_count += result.verified_actions
+            if hasattr(self.task, 'info_set'):
+                self.task.info_set('窗口打断', f'「{module.title}」：{reason}，等待窗口恢复')
+            ready = wait(lease, self.actions)
+            if (not ready or self.actions.journal.has_pending() or self.actions.expired()):
+                result.note = (result.note + '；' if result.note else '') + '窗口持续遮挡或失焦，未继续输入'
+                report.notes.append(f'「{module.title}」被打断后窗口未恢复，停止后续自动输入。')
+                return result, True
+            report.notes.append(f'「{module.title}」被打断（{reason}），窗口恢复后从该项继续（第 {resumes} 次）。')
 
     def run(self) -> DailyReport:
         report = DailyReport.create()
@@ -122,19 +174,7 @@ class DailyOrchestrator:
                 keep_menu = (getattr(module, 'supports_menu', False) is True
                              and getattr(following, 'supports_menu', False) is True
                              and self._evidence(following) in AUTO_EVIDENCE)
-                try:
-                    options = {'keep_menu': True} if keep_menu else {}
-                    result = module.run(self.task, lease, self.actions, **options)
-                except Exception as error:
-                    if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
-                        raise
-                    result = self._result(
-                        module, ModuleStatus.FAILED,
-                        f'{type(error).__name__}: {error}', returned_home=False)
-
-                if not isinstance(result, ModuleResult):
-                    result = self._result(
-                        module, ModuleStatus.FAILED, '模块返回了无效结果。', returned_home=False)
+                result, waited_out = self._run_resumable(module, lease, keep_menu, report)
 
                 if result.returned_menu and not (keep_menu and result.status in (
                         ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK)):
@@ -142,7 +182,7 @@ class DailyOrchestrator:
                     result.returned_home = False
                 can_follow = next((m for m in enabled[index+1:] if self._evidence(m) in AUTO_EVIDENCE), None)
                 recover = getattr(self.task, 'recover_daily', None)
-                if (can_follow is not None and callable(recover)
+                if (can_follow is not None and callable(recover) and not waited_out
                         and result.status in (ModuleStatus.FAILED, ModuleStatus.PARTIAL,
                                               ModuleStatus.UNCONFIRMED, ModuleStatus.NOT_RETURNED,
                                               ModuleStatus.NOT_AUTHORIZED, ModuleStatus.NOT_IMPLEMENTED)

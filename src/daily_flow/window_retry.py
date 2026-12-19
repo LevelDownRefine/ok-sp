@@ -53,3 +53,51 @@ def target_uncovered(native, point):
     probe = getattr(type(native), 'preflight_click', None)
     if probe is not None:
         probe(native, point)
+
+
+class InterruptionLog:
+    """记录本步骤里窗口是否被暂时遮挡或失焦，以及是否有人为停手。只记录，不发送输入。"""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.blocked = None
+        self.hard_stop = None
+
+    def resumable(self):
+        return self.blocked is not None and self.hard_stop is None
+
+
+INTERRUPTIONS = InterruptionLog()
+
+
+def blocked(message):
+    """弹窗遮挡或失焦：可在窗口恢复后从当前步骤继续。"""
+    INTERRUPTIONS.blocked = message
+    return WindowTemporarilyBlocked(message)
+
+
+def hard_stop(message):
+    """F10、用户按键或移动鼠标：本轮不再自动继续。"""
+    INTERRUPTIONS.hard_stop = message
+    return RuntimeError(message)
+
+
+def wait_until_ready(probe, *, check, sleep, clock, timeout, stable=2.0, interval=.5):
+    """只读等待窗口恢复。probe 返回未就绪原因或 None，连续就绪 stable 秒才算恢复。"""
+    deadline = clock() + timeout
+    since = None
+    while True:
+        check()
+        reason = probe()
+        now = clock()
+        if reason is not None:
+            since = None
+        elif since is None:
+            since = now
+        elif now - since >= stable:
+            return True
+        if now >= deadline:
+            return False
+        sleep(min(interval, max(deadline - now, 0)))

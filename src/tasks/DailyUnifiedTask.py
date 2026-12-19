@@ -17,6 +17,10 @@ from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
 
 
+# 弹窗或失焦后等待窗口恢复的上限（秒）。超时则停止后续自动输入。
+RESUME_WAIT_SECONDS = 60
+
+
 class DailyUnifiedTask(BaseTask):
     manual_daily = True
 
@@ -125,6 +129,25 @@ class DailyUnifiedTask(BaseTask):
             monitors = native.hwnd_window.visible_monitors
             if native in monitors:
                 monitors.remove(native)
+
+    def wait_window_ready(self, lease, gateway):
+        """弹窗或失焦后只读等待：不切前台、不发送输入。窗口连续 2 秒可用才继续。"""
+        from time import monotonic
+        from src.estate_live import window_ready
+        from src.daily_flow.window_retry import wait_until_ready
+
+        def check():
+            self.check_runtime()
+            lease.assert_valid()
+            if gateway.journal.has_pending() or gateway.expired():
+                raise RuntimeError('有待核验记录或已超时，不再等待')
+
+        try:
+            return wait_until_ready(window_ready, check=check, sleep=self.sleep, clock=monotonic,
+                                    timeout=RESUME_WAIT_SECONDS)
+        except RuntimeError as error:
+            self.info_set('窗口打断', f'停止等待：{error}')
+            return False
 
     def run(self):
         config = dict(getattr(self, 'config', None) or self.default_config)
