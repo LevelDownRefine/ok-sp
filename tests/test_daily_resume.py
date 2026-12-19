@@ -63,13 +63,17 @@ class Step:
                              observe_fresh=lambda: (SimpleNamespace(page='HOME'), ()),
                              target_ok=lambda *_: True)
             raise blocked('所选窗口不在前台，已停止输入。')
+        if step == 'popup_home':
+            blocked('所选窗口不在前台，已停止输入。')
+            return ModuleResult(self.module_id, ModuleStatus.FAILED, self.title, self.evidence_level,
+                                note='本项已停止，已回主界面', returned_home=True, actions=2, verified_actions=2)
         if step == 'f10':
             blocked('所选窗口不在前台，已停止输入。')
             raise hard_stop('按下 F10，停止本次前台操作')
         raise AssertionError(step)
 
 
-class OrchestratorResumeTests(unittest.TestCase):
+class OrchestratorCase(unittest.TestCase):
     def setUp(self):
         self.tmp = ROOT / 'tests' / ('.tmp-' + self._testMethodName)
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -98,6 +102,8 @@ class OrchestratorResumeTests(unittest.TestCase):
         return DailyOrchestrator(task, modules, self.gateway, config={'自动执行授权': True},
                                  lease_manager=WindowLeaseManager()).run()
 
+
+class OrchestratorResumeTests(OrchestratorCase):
     def test_brief_popup_resumes_same_step_without_rerunning_earlier_steps(self):
         first, second, third = Step('签到', ['ok']), Step('邮件', ['popup', 'ok']), Step('漫游', ['ok'])
         report = self.run_daily([first, second, third])
@@ -177,6 +183,20 @@ class OrchestratorResumeTests(unittest.TestCase):
                 return self.ok()
         report = self.run_daily([Partial('漫游', [])])
         self.assertEqual((report.action_count, report.verified_count), (3, 3))
+
+
+class ReviewFindingTests(OrchestratorCase):
+    """PR #19 自动审查指出的情况。"""
+
+    def test_failed_wait_stops_following_steps_even_when_back_home(self):
+        step, following = Step('签到', ['popup_home']), Step('邮件', ['ok'])
+        report = self.run_daily([step, following], ready=False)
+        self.assertEqual((step.calls, following.calls), (1, 0))
+        self.assertEqual(report.modules[1].status, ModuleStatus.PENDING)
+
+    def test_interrupted_attempt_counted_once_when_wait_fails(self):
+        report = self.run_daily([Step('签到', ['popup_home'])], ready=False)
+        self.assertEqual((report.action_count, report.verified_count), (2, 2))
 
 
 class WaitUntilReadyTests(unittest.TestCase):
@@ -287,6 +307,33 @@ class LiveInputClassificationTests(unittest.TestCase):
                 self.assertIsNotNone(INTERRUPTIONS.hard_stop)
                 self.assertFalse(INTERRUPTIONS.resumable())
                 self.state.update(keys=set(), cursor=(110, 60))
+
+    def test_manual_input_at_focus_loss_is_a_hard_stop(self):
+        self.state['foreground'] = 99
+        for key in (18, 1, 91):  # Alt（Alt+Tab）、鼠标左键、Win
+            with self.subTest(key=key):
+                INTERRUPTIONS.clear()
+                self.state['keys'] = {key}
+                with self.assertRaises(RuntimeError) as caught:
+                    self.driver.check()
+                self.assertNotIsInstance(caught.exception, WindowTemporarilyBlocked)
+                self.assertFalse(INTERRUPTIONS.resumable())
+        # 骑术自己按住的 W 和 Shift 不算手动操作。
+        INTERRUPTIONS.clear()
+        self.state['keys'] = {87, 16}
+        with self.assertRaises(WindowTemporarilyBlocked):
+            self.driver.check()
+        self.assertTrue(INTERRUPTIONS.resumable())
+
+    def test_ready_rechecks_the_covered_target(self):
+        self.state['under'] = 99
+        with self.assertRaises(WindowTemporarilyBlocked):
+            self.driver.clickable()
+        self.assertEqual(INTERRUPTIONS.blocked_point, (10, 10))
+        with patch.object(self.live, '_selected', self.selected):
+            self.assertIn('遮挡', self.live.window_ready())  # 游戏在前台，但目标仍被挡
+            self.state['under'] = 42
+            self.assertIsNone(self.live.window_ready())
 
     def test_window_ready_is_read_only_and_stops_on_identity_change(self):
         with patch.object(self.live, '_selected', self.selected):

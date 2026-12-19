@@ -92,8 +92,6 @@ class DailyOrchestrator:
                 report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，停止自动输入。')
                 return result, False
             resumes += 1
-            report.action_count += result.actions
-            report.verified_count += result.verified_actions
             if hasattr(self.task, 'info_set'):
                 self.task.info_set('窗口打断', f'「{module.title}」：{reason}，等待窗口恢复')
             ready = wait(lease, self.actions)
@@ -101,6 +99,9 @@ class DailyOrchestrator:
                 result.note = (result.note + '；' if result.note else '') + '窗口持续遮挡或失焦，未继续输入'
                 report.notes.append(f'「{module.title}」被打断后窗口未恢复，停止后续自动输入。')
                 return result, True
+            # 只有真正再进入一次时才把被打断那次计入报告；否则由调用方按最终结果计一次。
+            report.action_count += result.actions
+            report.verified_count += result.verified_actions
             report.notes.append(f'「{module.title}」被打断（{reason}），窗口恢复后从该项继续（第 {resumes} 次）。')
 
     def run(self) -> DailyReport:
@@ -213,6 +214,9 @@ class DailyOrchestrator:
                     stopped = True
                     report.notes.append(
                         f'{result.display_name()} 未确认返回主界面，停止后续自动模块。')
+                elif waited_out:
+                    # 窗口未恢复或等待中按了 F10：即使本项已回到主界面，也不继续后续模块。
+                    stopped = True
 
             if self.actions.journal.has_pending():
                 report.pending = True

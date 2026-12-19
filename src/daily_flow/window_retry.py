@@ -63,6 +63,7 @@ class InterruptionLog:
 
     def clear(self):
         self.blocked = None
+        self.blocked_point = None  # 被遮挡的客户区坐标，等待恢复时复查
         self.hard_stop = None
 
     def resumable(self):
@@ -72,9 +73,11 @@ class InterruptionLog:
 INTERRUPTIONS = InterruptionLog()
 
 
-def blocked(message):
-    """弹窗遮挡或失焦：可在窗口恢复后从当前步骤继续。"""
+def blocked(message, point=None):
+    """弹窗遮挡或失焦：可在窗口恢复后从当前步骤继续。point 为被遮挡的客户区坐标。"""
     INTERRUPTIONS.blocked = message
+    if point is not None:
+        INTERRUPTIONS.blocked_point = tuple(point)
     return WindowTemporarilyBlocked(message)
 
 
