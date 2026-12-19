@@ -1,6 +1,6 @@
 # 参与 ok-sp
 
-开发前先读 [AGENTS.md](AGENTS.md)（使用 AI 助手时它也会读）和 [README](README.md) 的「工程与测试」。建议先加入 README 中的 QQ 交流群，与维护者沟通方向和所需资料。
+开发前先读 [AGENTS.md 的「测试与反馈」](AGENTS.md#测试与反馈)。建议先加入 README 中的 QQ 交流群，与维护者沟通方向和所需资料。
 
 ## 认领任务
 
