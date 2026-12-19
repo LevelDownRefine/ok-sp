@@ -2,10 +2,10 @@
 from time import monotonic
 from src.resolution import supported_size
 
-from src.daily_flow.activities import check_key_runtime
-from src.daily_flow.estate_runner import FrameGate
+from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules import training_nav, training_run, training_targets
-from src.daily_flow.modules.reward_ui import Feature, unique_hit
+from src.daily_flow.template_match import Feature, unique_hit
 
 NEEDS = ('training_return_cancel', 'training_return_enemy', 'training_return_preview')
 _END = {'menu', 'world'}

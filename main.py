@@ -11,6 +11,9 @@ def create_app(config):
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
         os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
     from src.windows import configure
+    if config.get('child_session'):
+        from src.child_session_runtime import install as install_child_session
+        install_child_session()
     from ok import OK, ConfigOption
     from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
     from ok.ui.qt.common.config import cfg, Language
@@ -27,6 +30,9 @@ def create_app(config):
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
     first = not Path(config['config_folder'], basic_options.name + '.json').exists()
     app = OK(config)
+    if config.get('child_session'):
+        from src.child_session_runtime import prepare_device_manager
+        prepare_device_manager(app.device_manager)
     if first:
         options = app.global_config.get_config(basic_options)
         options['Start/Stop'] = 'None'
@@ -51,6 +57,7 @@ def register_tasks(config, *, combat=False, activities=False):
     if not activities:
         tasks.append(['src.tasks.CombatTask', 'CombatTask'])
         tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
+        tasks.append(['src.tasks.HotelTask', 'HotelTask'])
 
 
 def main():
@@ -59,6 +66,13 @@ def main():
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()
     from src.windows import choose
+    child_session = '--child-session' in sys.argv
+    if child_session:
+        sys.argv.remove('--child-session')
+        if '--tools' in sys.argv or os.getenv('OK_SP_GAME_EXE', '').strip():
+            raise RuntimeError('--child-session 不能与只读诊断入口同时使用')
+        if '-h' in sys.argv or '--headless' in sys.argv:
+            raise RuntimeError('--child-session 需要图形界面来显示 Child Session 页并启动子会话 agent')
     if '--tools' in sys.argv:
         sys.argv.remove('--tools')
         config = choose(tools=True)
@@ -71,7 +85,11 @@ def main():
         activities = '--activities' in sys.argv
         if activities:
             sys.argv.remove('--activities')
-        config = choose()
+        if child_session:
+            from src.windows import connect_child_session
+            config = connect_child_session()
+        else:
+            config = choose()
         if config:
             register_tasks(config, combat=combat, activities=activities)
     if config:

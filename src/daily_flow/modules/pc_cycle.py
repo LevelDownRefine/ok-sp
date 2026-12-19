@@ -8,6 +8,31 @@ from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_veri
 from src.daily_flow.modules.signin import READY, DONE
 
 
+_RETREAT = {
+    'signin': {SIGN: {EVENTS, MENU, HOME}, EVENTS: {MENU, HOME}},
+    'mail': {MAIL: {MENU, HOME}},
+    'roam': {ROAM: {MENU, HOME}, TODO_TRAINING: {MENU, HOME}},
+    'detective': {TRACK: {MENU, HOME}, TASKS: {MENU, HOME}},
+}
+
+
+def recover_pc(module, stable, send, already_exited):
+    """普通失败只走已知的退出路线；未知页、结算弹窗与战斗不在允许集合。"""
+    routes = {**_RETREAT.get(module.mode, {}), MENU: {HOME}}
+    current = stable(lambda v: v.page in routes or v.page == HOME, budget=8)
+    if current.page == MENU:
+        return False  # 已在菜单，外层直接检查下一项入口，不白按 Esc。
+    seen = set(already_exited)
+    while current.page != HOME and current.page in routes and current.page not in seen:
+        if current.target(ESC) is None:
+            return False
+        seen.add(current.page)
+        destinations = routes[current.page]
+        send(current, ESC)
+        current = stable(lambda v: v.page in destinations, budget=18)
+    return current.page == HOME
+
+
 def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False):
     notes = []
     partial = False
@@ -33,18 +58,21 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         task.info_set('已核验领取', counts.verified)
         return result
 
-    menu = current if current.page == MENU else goto(current, ESC, {MENU})
-    entry = ENTRY[module.mode]
-    if not menu.target(entry):
-        partial = True
-        notes.append('菜单入口未匹配，未点击')
-        current = menu
+    if current.page in module.resume_pages:
+        notes.append('从已确认的当前页面接手')
     else:
-        pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM, TODO_TRAINING}, 'detective': {TRACK, TASKS}}
-        current = goto(menu, entry, pages[module.mode])
-        if current.page == TODO_TRAINING:
-            current = goto(current, 'roam_tab', {ROAM})
-            notes.append('从历练切回城中漫游')
+        menu = current if current.page == MENU else goto(current, ESC, {MENU})
+        entry = ENTRY[module.mode]
+        if not menu.target(entry):
+            partial = True
+            notes.append('菜单入口未匹配，未点击')
+            current = menu
+        else:
+            pages = {'signin': {SIGN, EVENTS}, 'mail': {MAIL}, 'roam': {ROAM, TODO_TRAINING}, 'detective': {TRACK, TASKS}}
+            current = goto(menu, entry, pages[module.mode])
+    if current.page == TODO_TRAINING:
+        current = goto(current, 'roam_tab', {ROAM})
+        notes.append('从历练切回城中漫游')
     if current.page in (SIGN, EVENTS):
         # 活动可能停在任一页。先处理当前活动，核验后只切换一次，不循环切页。
         if current.page == EVENTS and current.payload == ('other',):
@@ -88,7 +116,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             if kind == TRACK:
                 xp = current.payload[1:4]
                 current = goto(current, 'pass_track_tab', {TRACK})
-                if current.payload[1:4] != xp:
+                if any(a is not None and b is not None and a != b for a,b in zip(xp,current.payload[1:4])):
                     raise FlowError('行令切页后等级或经验不一致，未提交行录领取')
             state = current.payload[0]
             if state == 'done':
@@ -97,9 +125,12 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 before = current
                 current = claim(current, kind+'_claim', lambda v: pass_verified(before, v))
                 if kind == TASKS:
-                    notes.append(f'纪事经验 +{current.payload[3]-before.payload[3]}')
+                    old_weekly, new_weekly = before.payload[3], current.payload[3]
+                    notes.append(f'纪事经验 +{new_weekly-old_weekly}' if
+                                 old_weekly is not None and new_weekly is not None and new_weekly > old_weekly
+                                 else '纪事一键收取已核验')
                 else:
-                    notes.append(f'行录 {current.payload[1]} 级已核验')
+                    notes.append('行录一键收取已核验')
             else:
                 partial = True
                 notes.append(label+'奖励状态未确认，未领取')
@@ -151,6 +182,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             submitted.update(f'gift:{tier}' for tier in gifts if tier in current.payload[3])
             if rows and current.payload[0] == total:
                 notes.append(f'五档已领，按列表变化确认 {len(rows)-len(current.payload[1])} 项任务，足迹仍为 {total}')
+        if total < 100 and not identity:
+            partial = True
+            notes.append(f'还差 {100-total} 足迹，当前没有可核验的可领取项目或自动完成路线')
         notes.append(f'初始 {start}，{progress}，礼盒已领 {len(done)}/5')
 
     # 直接回到大世界时绝不继续按 Esc。只有识别到中间页才继续返回。

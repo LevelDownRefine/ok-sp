@@ -2,8 +2,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from src.daily_flow.key_runtime import check_key_runtime, hold_keys
 from src.daily_flow.activities import (
-    check_key_runtime, continuation, hold_keys, point_allowed, result_route, run_activity,
+    continuation, point_allowed, result_route, run_activity,
 )
 from src.daily_flow.actions import acquire_window_lease
 
@@ -67,7 +68,7 @@ class ActivityCases(unittest.TestCase):
         self.assertIsNone(result_route(dict(end, last=False), 'vine', hit, True, 2, True))
         self.assertIsNone(result_route(dict(end, next=(410,90)), 'vine', hit, True, 2, False))
 
-    def simulate(self, views, mode='coffee', *, options=None, clock=None):
+    def simulate(self, views, mode='coffee', *, options=None, clock=None, settings=None):
         window = SimpleNamespace(hwnd=5)
         native = SimpleNamespace(hwnd_window=window, target=5, size=(1920,1080), check=Mock(),
                                  click_client=Mock(), activity_keys=Mock())
@@ -77,6 +78,7 @@ class ActivityCases(unittest.TestCase):
             executor._last_frame_time += 1
             return SimpleNamespace(shape=(1080,1920,3))
         config = {'总超时（秒）': 120, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False}
+        config.update(settings or {})
         task = SimpleNamespace(executor=executor, next_frame=next_frame, config=config,
                                info_set=Mock(), sleep=Mock(), vine_retry=options or {})
         if clock is not None:
@@ -117,6 +119,45 @@ class ActivityCases(unittest.TestCase):
                          [(960,1010), (700,970), (960,1004)])
         native,_ = self.simulate([tutorial, reward], 'vine')
         native.click_client.assert_not_called()
+
+    def test_vine_free_progress_skips_exits_then_starts_only_unlocked_stage(self):
+        skip = dict(page='skip_reward', label='跳过行程奖励', click=(799,989))
+        leave = dict(page='exit_win', label='退出结算，前往下一关', click=(799,989))
+        self.assertFalse(point_allowed('vine', 'skip_reward', (1213,989)))
+        self.assertFalse(point_allowed('vine', 'exit_win', (1213,989)))
+        challenge = dict(page='challenge', label='挑战红蔷薇', click=(1681,940))
+        stage = dict(page='stage', label='开始竞秘', click=(1668,988))
+        choices = {'领取次数':0, '通关后进入下一关':True}
+        views = [skip]*4+[leave]*3+[challenge]*2
+        with patch('src.daily_flow.modules.vine_progress.next_stage_ready', side_effect=[False, True, True]):
+            native,_ = self.simulate(views+[stage]*3+[dict(page='stuck',label='结束')],
+                                     'vine', settings=choices)
+        self.assertEqual([c.args[0] for c in native.click_client.call_args_list],
+                         ['activity_skip_reward','activity_exit_win','activity_challenge','activity_stage'])
+        clock = SimpleNamespace(now=0.)
+        with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now), \
+                patch('src.daily_flow.modules.vine_progress.next_stage_ready', return_value=False):
+            native,status = self.simulate(views+[stage]*40, 'vine', settings=choices, clock=clock)
+        self.assertIn('未确认选中',status)
+        self.assertEqual(native.click_client.call_count,3)
+        for disabled in ({'领取次数':1}, {'通关后进入下一关':False}, {'当前关为末关':True}):
+            native,_ = self.simulate([skip]*2,'vine',settings={**choices, **disabled})
+            native.click_client.assert_not_called()
+
+    def test_vine_selects_next_row_once_then_waits_for_verified_start(self):
+        skip = dict(page='skip_reward', label='跳过行程奖励', click=(799,989))
+        leave = dict(page='exit_win', label='退出结算，前往下一关', click=(799,989))
+        challenge = dict(page='challenge', label='挑战红蔷薇', click=(1681,940))
+        stage = dict(page='stage', label='开始竞秘', click=(1668,988))
+        choices = {'领取次数':0, '通关后进入下一关':True}
+        views = [skip]*4+[leave]*3+[challenge]*2+[stage]*4+[dict(page='stuck',label='结束')]
+        with patch('src.daily_flow.modules.vine_progress.next_stage_ready', side_effect=[False,False,True,True]), \
+                patch('src.daily_flow.modules.vine_progress.next_stage_selection', return_value=(180,290)):
+            native,_ = self.simulate(views,'vine',settings=choices)
+        self.assertEqual([call.args[:2] for call in native.click_client.call_args_list],[
+            ('activity_skip_reward',(799,989)),('activity_exit_win',(799,989)),
+            ('activity_challenge',(1681,940)),('vine_next_stage_row',(180,290)),
+            ('activity_stage',(1668,988))])
 
     def test_vine_retry_only_same_unselected_card_and_never_submit(self):
         cards = ('9B','9G','7B','6R','5B','5G','4R','3B')
