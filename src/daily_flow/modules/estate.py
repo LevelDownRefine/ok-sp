@@ -5,14 +5,14 @@ from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.estate_runner import (
     EstateCycleResult,
-    FrameGate,
     estate_error_types,
     run_estate_cycle,
 )
+from src.daily_flow.frame_gate import FrameGate
 from src.estate import CITY, HOME, MENU
 from src.estate_run import BONUS, ESC, INCOME, EstateRun, button
 
-# 保留普通收益限定集合供回归测试。PC 任务复用独立地产的两项领取与差额规则。
+# 保留普通收益限定集合供回归测试。一键日常只用清零及冷却核验普通收益。
 ESTATE_ALLOWED_ACTIONS = frozenset({ESC, CITY, '地产', INCOME})
 
 
@@ -97,7 +97,7 @@ class EstateModule:
         )
 
     def run(self, task, lease, gateway) -> ModuleResult:
-        flow = EstateRun(monotonic(), stop_uncertain=True, allow_single_column_extra=True)
+        flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
         driver = None
         errors = estate_error_types()
         try:

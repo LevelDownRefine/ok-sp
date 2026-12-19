@@ -20,7 +20,7 @@ class TrainingTask(CombatTask):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
             journal.assert_clear()
-            native = self.executor.interaction.estate_input()
+            native = self.executor.interaction.foreground_input()
             try:
                 target = training_run.training_options.selected(self.config)
                 if target not in training_run.TARGETS:

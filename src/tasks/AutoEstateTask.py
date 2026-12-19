@@ -6,7 +6,8 @@ import psutil
 import pywintypes
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
-from src.daily_flow.estate_runner import FrameGate, run_estate_cycle
+from src.daily_flow.estate_runner import run_estate_cycle
+from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.estate_local import LocalInput, guard
 from src.estate_live import integrity
@@ -37,9 +38,15 @@ class AutoEstateTask(BaseTask):
                     else:
                         driver = LocalInput(self.executor.method)
                     if self.live:
-                        self.info_set('交互方式', 'WGC / OK Pynput 前台')
-                        self.info_set('权限级别（助手 / 目标）',
-                                      f'{integrity(psutil.Process().pid)} / {integrity(driver.identity.pid)}')
+                        if getattr(driver, 'is_child_session', False):
+                            self.info_set('交互方式', '子会话 WGC / 子会话 agent 键鼠')
+                            self.info_set('目标窗口', f'{driver.identity.title} {driver.size[0]}×{driver.size[1]}')
+                            self.info_set('权限级别（子会话 agent）',
+                                          '管理员' if driver.identity.elevated else '普通')
+                        else:
+                            self.info_set('交互方式', 'WGC / OK Pynput 前台')
+                            self.info_set('权限级别（助手 / 目标）',
+                                          f'{integrity(psutil.Process().pid)} / {integrity(driver.identity.pid)}')
 
                     gate = FrameGate()
 

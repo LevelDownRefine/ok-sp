@@ -23,7 +23,7 @@ class DailyTrainingTests(TestCase):
         self.task, _ = load_task()
         self.window = SimpleNamespace(hwnd=7, visible_monitors=[])
         self.native = SimpleNamespace(hwnd_window=self.window, target=7, size=(1920,1080), check=Mock())
-        self.task.executor.interaction = SimpleNamespace(estate_input=Mock(return_value=self.native))
+        self.task.executor.interaction = SimpleNamespace(foreground_input=Mock(return_value=self.native))
         self.task.executor.method = SimpleNamespace(hwnd_window=self.window)
         self.task.executor.feature_set = Mock()
         self.task.executor.next_frame = lambda: SimpleNamespace(shape=(1080,1920,3))
@@ -33,7 +33,9 @@ class DailyTrainingTests(TestCase):
     def test_dropdown_stays_off_in_new_and_legacy_configs(self):
         self.assertEqual(self.task.default_config[tr.TARGET], tr.OFF)
         self.assertEqual(self.task.config_type[tr.TARGET]['options'], [tr.OFF,*tr.training_options.GROUPS])
-        self.assertEqual(self.task.config[tr.RATE], tr.SINGLE)
+        self.assertEqual(self.task.config[tr.RATE], tr.DOUBLE)
+        self.assertEqual(self.task.default_config[tr.RUNS],3)
+        self.assertEqual(self.task.default_config[tr.BUDGET],180)
         self.assertIs(self.task.config[tr.ALLOW], False)
         self.assertIs(self.task.config[tr.combat.OPTIONAL['parry']], False)
         for name in (tr.TARGET, tr.ALLOW, tr.RATE):
@@ -45,7 +47,7 @@ class DailyTrainingTests(TestCase):
             modules = [m.module_id for m in self.task.build_modules()]
             self.assertNotIn('training', modules)
             self.assertIn('roam', modules)
-        self.task.executor.interaction.estate_input.assert_not_called()
+        self.task.executor.interaction.foreground_input.assert_not_called()
 
     def test_one_receipt_then_home_before_roam(self):
         self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE, tr.ALLOW:True, tr.RATE:tr.DOUBLE})
@@ -152,7 +154,7 @@ class DailyTrainingTests(TestCase):
             self.gateway.deadline = 0
             selected = daily_training.DailyTraining(tr.TARGETS[1])
             self.assertIs(selected.run(self.task,lease,self.gateway).status,ModuleStatus.FAILED)
-        self.task.executor.interaction.estate_input.assert_not_called()
+        self.task.executor.interaction.foreground_input.assert_not_called()
 
     def test_daily_requires_direct_travel_even_after_opening_preparation(self):
         self.task.config.update({tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE,tr.ALLOW:True,tr.RATE:tr.DOUBLE})

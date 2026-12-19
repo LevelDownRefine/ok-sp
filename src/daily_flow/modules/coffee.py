@@ -3,6 +3,8 @@ import cv2
 import numpy as np
 from time import monotonic
 
+from src.daily_flow.modules.coffee_reward import result_view
+
 _BEANS = ('fruit', 'wine', 'wood')
 _CUPS = ('small', 'medium', 'large')
 _EXTRAS = ('milk', 'water', 'vanilla', 'nut', 'sugar')
@@ -150,17 +152,7 @@ class Player:
 
         if find('complete', 839, 151, 1080, 244):
             self.order = None
-            won = bool(find('stars', 960, 216, 1138, 300, .83))
-            paid = find('paid', 853, 520, 1067, 652, .85)
-            if paid and find('exit', 616, 945, 795, 1040, .85):
-                again = find('again', 1110, 946, 1310, 1039, .84)
-            elif (not paid and find('skip', 520, 945, 752, 1040, .85)
-                  and find('claim', 1211, 945, 1396, 1040, .84)):
-                again = find('again', 853, 946, 1067, 1039, .84)
-            else:
-                return {'page': 'transition'}
-            # 宝箱 1/1 不是每日次数，也不代表末关。领奖要消耗 20 空闲行程，永不返回该坐标。
-            return {'page': 'result', 'won': won, 'again': again, 'next': None, 'last': None}
+            return result_view(frame, task, hit) or {'page': 'transition'}
 
         if find('daily', 41, 24, 284, 102):
             self.entered = True

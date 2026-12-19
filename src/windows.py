@@ -36,15 +36,37 @@ class 地产前台键鼠(只读):
         if og.executor.is_executor_thread():
             self._fresh_task = True
 
-    def estate_input(self):
-        from src.estate_live import LiveInput
+    def _new_input(self, driver):
         initial, self._fresh_task = self._fresh_task, False
-        return LiveInput(self.capture, refresh=initial)
+        return driver(self.capture, refresh=initial)
+
+    def foreground_input(self):
+        from src.estate_live import LiveInput
+        return self._new_input(LiveInput)
+
+    def estate_input(self):
+        from src.estate_input import EstateInput
+        return self._new_input(EstateInput)
 
 
 def configure(config):
+    if config.get('child_session'):
+        from src.child_session_runtime import install as install_child_session
+        install_child_session()
+        config['windows']['interaction'] = [只读]
+        config['windows']['capture_method'] = ['ChildSession']
     win32_window.get_exe_by_hwnd = image_path
     config['windows'].setdefault('interaction', [只读])
+
+
+def connect_child_session():
+    """Build the opt-in configuration without touching any host game window."""
+    from src.config import build_config, child_session_config, GAME_CLASS, GAME_EXE
+    config = build_config(GAME_EXE, GAME_CLASS, 'SilverPalace', child_session=child_session_config())
+    config['windows']['start_exe'] = True
+    config['windows']['capture_method'] = ['ChildSession']
+    config['windows']['interaction'] = [只读]
+    return config
 
 
 def connect_game(*, diagnostics=False):

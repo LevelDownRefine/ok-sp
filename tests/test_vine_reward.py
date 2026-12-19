@@ -87,7 +87,7 @@ class VineRewardTest(unittest.TestCase):
         def hit(name, *args, **kwargs):
             return (1306,988) if name in anchors else None
         with patch('src.daily_flow.modules.vine_reward._energy', return_value=240) as energy, \
-                patch('src.daily_flow.modules.coffee_reward._read') as read:
+                patch('src.daily_flow.ocr.read_region_words') as read:
             def view(title='竞秘失败', fee='消耗:5', amount='5000'):
                 read.side_effect = [(title,), (fee,), ('领取奖励',), (amount,)]
                 return read_reward(frame, self.task, hit)

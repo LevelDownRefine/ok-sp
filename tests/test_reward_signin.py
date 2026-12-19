@@ -113,7 +113,7 @@ class FakeRunTask:
             exit_event=SimpleNamespace(is_set=lambda: False),
             check_enabled=lambda: None,
             method=SimpleNamespace(hwnd_window=self.native.hwnd_window),
-            interaction=SimpleNamespace(estate_input=lambda: self.native),
+            interaction=SimpleNamespace(foreground_input=lambda: self.native),
         )
 
     def next_frame(self):
