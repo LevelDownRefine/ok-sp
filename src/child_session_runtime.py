@@ -724,6 +724,10 @@ class ChildSessionAdapter:
         self._fresh_task = False
         self._drivers = []
         self._lock = threading.RLock()
+        # A title click is one-shot per game process: record it when sent, not
+        # only when the following transition has been observed. Otherwise a
+        # timeout would allow a second click on the same PID.
+        self._ok_title_clicked_pid = None
         self._ok_title_entered_pid = None
 
     @property
@@ -1255,7 +1259,8 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
     except Exception:
         probe = None
     pid = int((probe or {}).get('game_pid') or 0) if isinstance(probe, dict) else 0
-    if getattr(adapter, '_ok_title_entered_pid', None) == pid and pid > 0:
+    if (pid > 0 and (getattr(adapter, '_ok_title_clicked_pid', None) == pid
+                     or getattr(adapter, '_ok_title_entered_pid', None) == pid)):
         return False
     executor = getattr(task, 'executor', None)
     if executor is not None and getattr(executor, 'blocked_by_pause', lambda: False)():
@@ -1264,6 +1269,11 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
         driver = adapter._new(False)
         driver.click_client('title_entry', TITLE_ENTRY_CENTER, lambda: True)
         pid = driver.identity.pid
+        # click_client has dispatched the click. Mark the process immediately so
+        # a later task on the same PID cannot click the title again after a
+        # transition timeout. Confirmation is tracked separately below.
+        if pid > 0:
+            adapter._ok_title_clicked_pid = pid
         logger.info('child session title screen entered with guarded center click')
     except Exception as exc:
         if driver is not None:
@@ -1284,6 +1294,7 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
             with adapter._lock:
                 if driver in adapter._drivers:
                     adapter._drivers.remove(driver)
+    adapter._ok_title_entered_pid = None
     if wait:
         page = _wait_after_title_click(adapter, task)
         logger.info(f'child session entered task start page={page}')
