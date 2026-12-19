@@ -63,3 +63,14 @@ def select_lagers(st, rows):
     if len(main) < 2:
         main.update(('成对', '双发'))
     return [row for row in rows if row[1] not in LAGER or LAGER[row[1]][0] in main]
+
+
+# silverpalace-auto/market.py @ 4adeadae3c4447825361ec185c0d352c5e1f01ca
+def sale_status(card):
+    """Per instance only. None means no positive evidence of a sale."""
+    desc = re.sub(r'\s+', '', card.get('desc') or '')
+    if card.get('fated') or re.search(
+            r'宿命|(?:无|不|禁).{0,3}(?:卖出|出售)|(?:卖出|出售)或', desc):
+        return False
+    value = card.get('sellable')
+    return value if type(value) is bool else None

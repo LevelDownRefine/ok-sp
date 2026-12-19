@@ -48,6 +48,18 @@ class CampaignTests(unittest.TestCase):
         with acquire_window_lease() as lease:
             return run_activity(self.task, self.native, lease, self.journal, 'vine', player, ())
 
+    def test_exit_winning_role_does_not_open_default_other_role(self):
+        first = dict(page='challenge', label='挑战阿芙', chapter=(2,3),
+                     chapter_progress=(0,3), click=(1680,940))
+        skip = dict(page='skip_reward', label='跳过行程奖励', click=(799,989))
+        exit_win = dict(page='exit_win', label='退出结算，前往下一关', click=(799,989))
+        wrong = dict(page='challenge', label='挑战红蔷薇', chapter=(1,8),
+                     chapter_progress=(0,8), click=(1680,940))
+        result = self.simulate([first]*3 + [skip]*3 + [exit_win]*3 + [wrong]*3)
+        self.assertIn('角色已切换',result)
+        self.assertEqual(self.inputs.count(('activity_challenge',(1680,940))),1)
+        self.assertEqual(self.players[-1].chapter,(2,3))
+
     def test_consecutive_failure_limit_and_new_run(self):
         result = self.simulate([self.start]*2 + [self.end]*3 + [self.start]*2 + [self.end]*3)
         self.assertIn('重挑战', result)
@@ -117,7 +129,7 @@ class CampaignTests(unittest.TestCase):
             handle.assert_not_called()
             local.archive_vine_shop_after_new_game.assert_not_called()
             self.assertIn(('activity_shop',(1209,968)),self.inputs)
-            self.simulate([stage]*2+[hand]*2+[shop]*4)
+            self.simulate([stage]*3+[hand]*2+[shop]*4)
             local.archive_vine_shop_after_new_game.assert_called_once()
             handle.assert_called_once()
 
@@ -150,3 +162,29 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(self.players[0].step.call_count,4)
         self.assertEqual(self.players[0].read_pass,0)
         self.assertFalse(self.inputs)
+
+
+    def test_campaign_clicks_next_role_once_then_enters_confirmed_successor(self):
+        from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
+        self.settings[AUTO_ROLE_OPTION]=True
+        first=dict(page='challenge',label='挑战红蔷薇',chapter=(1,8),
+                   chapter_progress=(7,8),click=(1680,940))
+        skip=dict(page='skip_reward',label='跳过行程奖励',click=(799,989))
+        end=dict(page='exit_win',label='退出结算，前往下一关',click=(799,989))
+        done=dict(first,chapter_progress=(8,8))
+        other=dict(first,label='挑战阿芙',chapter=(2,3),chapter_progress=(0,3))
+        with patch('src.daily_flow.modules.vine_roles.next_role_arrow',return_value=(1848,533)):
+            self.simulate([first]*3+[skip]*3+[end]*3+[done]*3+[other]*4)
+        self.assertEqual([k for k,_ in self.inputs],[
+           'activity_challenge','activity_skip_reward','activity_exit_win',
+           'vine_next_role','activity_challenge'])
+        self.assertEqual(self.players[-1].chapter,(2,3))
+
+    def test_paid_win_continues_to_exit_only_after_receipt_below_cap(self):
+        self.settings.update({'领取次数':2, vine.PAID_ADVANCE_OPTION:True})
+        result=dict(page='result',won=True)
+        exit_win=dict(page='exit_win',label='退出结算，前往下一关',click=(799,989))
+        with patch('src.daily_flow.modules.vine_reward.claim_once',return_value=5) as claim:
+            self.simulate([self.start]*2+[result]*2+[exit_win]*3)
+        self.assertEqual([k for k,_ in self.inputs],['activity_round','activity_exit_win'])
+        self.assertEqual(claim.call_args.args[-1],10)

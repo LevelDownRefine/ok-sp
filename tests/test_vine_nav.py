@@ -49,6 +49,7 @@ class VineNavigationTest(unittest.TestCase):
     def test_ready_delegates_challenge(self):
         page = dict(vine_title=(159, 63), vine_rose=(372, 392), vine_challenge=(1681, 940))
         self.assertEqual(self.read(page), ('ready', None))
-        for key in page:
+        self.assertEqual(self.read(dict(page, vine_rose=None)), ('ready', None))
+        for key in ('vine_title', 'vine_challenge'):
             self.assertIsNone(self.read(dict(page, **{key: None})))
         self.assertEqual(set(vine_nav.AREAS), {'travel'})

@@ -61,3 +61,7 @@
 ## 开源许可
 
 本项目自有且有权授权的代码采用 [AGPL-3.0](LICENSE) 许可证开源。第三方代码、依赖和游戏素材不因本项目的许可而改变授权范围，详见[版权与第三方声明](THIRD_PARTY.md)。
+
+## 红藤秘弈来源
+
+红藤秘弈的策略、识别和自动挑战流程移植自 [Gloaming02/silverpalace-auto](https://github.com/Gloaming02/silverpalace-auto)，并适配到 ok-sp 的界面与任务框架。感谢原作者 Gloaming02。上游代码采用 [MIT 许可证](licenses/silverpalace-auto-MIT.txt)。

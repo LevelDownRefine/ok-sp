@@ -42,8 +42,8 @@ def step(frame, task, hit):
         return None
     if challenge:
         # 玩家模块独立复核按钮，导航层不启动挑战。
-        if (not hud and hit('vine_rose', 211, 312, 517, 470)
-                and hit('vine_challenge', 1535, 871, 1810, 1012, threshold=.84)):
+        if not hud and hit('vine_challenge', 1535, 871, 1810, 1012, threshold=.84):
+            # 角色、进度、亮按钮由 Player 复核。这里不派发输入。
             return 'ready', None
         return None
     if not hud:

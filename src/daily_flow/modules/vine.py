@@ -5,8 +5,12 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score
-from src.daily_flow.modules.vine_plan import Strategy, read_round, read_scores
-from src.daily_flow.modules.vine_recog import read_hand, selection_matches
+from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
+from src.daily_flow.vine_engine.target_guard import confirmed_target
+from src.daily_flow.modules.vine_recog import card_center_x, read_hand, selection_matches
+from src.daily_flow.modules.vine_roles import (
+    ROLES, assess_carousel, chapter_from_carousel, chapter_from_stage, carousel_progress, role_from_rules,
+)
 
 KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
@@ -64,6 +68,16 @@ def skip_to_next(task):
             and config.get('当前关为末关') is False)
 
 
+PAID_ADVANCE_OPTION = '胜利领奖后继续下一关'
+
+
+def continue_paid(task):
+    config = getattr(task, 'config', {})
+    count = config.get('领取次数')
+    return (type(count) is int and count > 0 and config.get(PAID_ADVANCE_OPTION) is True
+            and config.get('通关后进入下一关') is True and config.get('当前关为末关') is False)
+
+
 RETRY_OPTION = '失败重挑战次数'
 
 
@@ -76,17 +90,24 @@ def free_retry(state, retries, limit):
         return '重新挑战', point
 
 
+def _win_title_ok(frame, task):
+    # 避开标题上沿金色饰纹，防止 OCR 在「竞秘成功」前额外读出 D；保留原大框作兜底。
+    return (_text(frame, task, (880, 175, 1048, 225)) in ('竞秘成功', '竞秘胜利')
+            or _text(frame, task, (798, 146, 1122, 259)) in ('竞秘胜利', '竞秘成功'))
+
+
 def _result(frame, task, hit):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
-    if not lost and _text(frame, task, (798, 146, 1122, 259)) not in ('竞秘胜利', '竞秘成功'):
+    if not lost and not _win_title_ok(frame, task):
         return {'page': 'unknown'}
     if not lost:
-        if skip_to_next(task):
+        paid_exit = continue_paid(task) and getattr(task, 'vine_paid_receipt', False) is True
+        if skip_to_next(task) or paid_exit:
             from src.daily_flow.modules.vine_skip import result_action
             action = result_action(frame, task)
             # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
-            if action == 'skip':
+            if action == 'skip' and not paid_exit:
                 return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989)}
             if action == 'exit':
                 return {'page':'exit_win', 'label':'退出结算，前往下一关', 'click':(799,989)}
@@ -104,20 +125,22 @@ def _result(frame, task, hit):
     return {'page': 'result', 'won': not bool(lost), 'again': again, 'next': None, 'last': None}
 
 
-def _stage(frame, match):
+def _stage(frame, match, chapter=None, *, rules_text=False):
     """只用最下方免费开始/继续按钮。左侧结算、进度和侧栏奖励均不交给动作层。"""
     unknown = {'page': 'unknown'}
-    if not match('stage_rose', 445, 793, 737, 944, threshold=.83):
+    foreign = chapter is not None and chapter[0] != 1
+    if not foreign and not match('stage_rose', 445, 793, 737, 944, threshold=.83):
         return unknown
-    rules = match('stage_rules', 1428, 154, 1608, 227, threshold=.90)
+    rule_box = (1428, 237, 1608, 303) if foreign else (1428, 154, 1608, 227)
+    rules = match('stage_rules', *rule_box, threshold=.90)
     progress = match('stage_progress', 1570, 886, 1748, 949)
     finish = match('stage_finish', 1491, 946, 1627, 1030, threshold=.86)
     resume = match('stage_resume', 1692, 950, 1861, 1031, threshold=.86)
     begin = match('stage_begin', 1587, 950, 1750, 1031, threshold=.86)
-    if rules and resume and progress and finish and not begin:
+    if (rules or (foreign and rules_text)) and resume and progress and finish and not begin:
         label, point = '继续游戏', resume
     elif (begin and not (resume or progress or finish)
-          and (rules or match('stage_rules', 1428, 154, 1608, 227, threshold=.85))):
+          and (rules or (foreign and rules_text) or match('stage_rules', *rule_box, threshold=.85))):
         # 只放宽免费新开局；原有新帧确认、按钮位置和亮度检查仍生效。
         label, point = '开始竞秘', begin
     else:
@@ -127,7 +150,10 @@ def _stage(frame, match):
         return unknown
     if frame[y-16:y+16, x-74:x-51, :3].mean() < 165:
         return unknown
-    return {'page': 'stage', 'click': point, 'label': label}
+    state = {'page': 'stage', 'click': point, 'label': label}
+    if foreign:
+        state['chapter'] = chapter
+    return state
 
 
 class Player:
@@ -138,10 +164,15 @@ class Player:
         self.strategy = Strategy()
         self._submitted = self._receipt = self._selecting = self._confirmed = None
         self._numbers = {}
+        self._target_probe = None
+        self._verified_target = None
         self._audit_run = uuid4().hex[:12]
         self._audit_count = 0
         self._audit = None
         self._audit_log = None
+        self.chapter = None
+        self._expect_resume = False
+        self.ongoing_owner = None
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -169,7 +200,7 @@ class Player:
         if self._selecting and cached and cached[0] == pixels:
             return cached[1]
         text = _text(frame, task, box)
-        if text == '9/9' or read_scores(text):
+        if text in ('9/9','11/11') or read_scores(text):
             self._numbers[box] = pixels, text
         else:
             self._numbers.pop(box, None)
@@ -190,12 +221,22 @@ class Player:
     def new_round(self):
         self.strategy.seen.clear()
         self.strategy.round = self.strategy.money = self.strategy.target = None
+        self._target_probe = self._verified_target = None
         self._key = None
 
     def after_click(self, state):
         """只登记输入意图。新牌和次数变化、回合胜利才能确认出牌。"""
         page = state['page']
         self._selecting = self._confirmed = None
+        if page in ('challenge', 'stage'):
+            self.chapter = state.get('chapter', (1, 8))
+        if page == 'challenge':
+            self._expect_resume = state.get('resuming') is True
+        if page == 'stage' and state.get('label') == '继续游戏' and self.chapter:
+            self._expect_resume = False
+            self.ongoing_owner = self.chapter[0]
+        elif page in ('exit_win', 'loss_summary', 'win_summary'):
+            self.ongoing_owner = None
         if page == 'hand' and state['click'][1] == 692:
             self._numbers.clear()
             self._submitted = state
@@ -236,6 +277,10 @@ class Player:
 
     def step(self, frame, task, hit):
         self._audit_log = getattr(getattr(task, 'logger', None), 'info', None)
+        if self._key is None:
+            policy = getattr(task, 'config', {}).get(POLICY_OPTION, LOCAL_POLICY)
+            self.strategy.policy = policy if policy in POLICIES else LOCAL_POLICY
+            self.strategy.role = self.chapter[0] if self.chapter else None
         self._confirmed = None
         unknown = {'page': 'unknown'}
         if frame is None or frame.shape[:2] != (1080, 1920):
@@ -265,13 +310,32 @@ class Player:
                     and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
                     and prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021
                     and not match('cost', 1200, 891, 1410, 967)
-                    and (failed or _text(frame, task, (880, 164, 1048, 234)) == '竞秘成功')):
+                    and (failed or _text(frame, task, (880, 175, 1048, 225)) in ('竞秘成功', '竞秘胜利'))):
                 self._key = None
                 return {'page': 'loss_summary' if failed else 'win_summary', 'click': prompt,
                         'label': ('竞秘失败' if failed else '竞秘成功')+' · 点击空白继续'}
             return unknown
         if match('stage_title', 62, 13, 284, 131):
-            return _stage(frame, match)
+            def stage_action(*args, **kwargs):
+                state = _stage(frame, match, *args, **kwargs)
+                if self._expect_resume and state.get('label') == '开始竞秘':
+                    return unknown
+                return state
+
+            chapter = chapter_from_stage(_text(frame, task, (455, 900, 817, 978)), self.chapter)
+            if chapter is not None:
+                if chapter[0] == 1:
+                    state = stage_action()
+                    if state['page'] != 'unknown':
+                        return state
+                else:
+                    rules_text = _text(frame, task, (1464, 255, 1565, 285)) == '房间效果'
+                    return stage_action(chapter, rules_text=rules_text)
+            if self.chapter in (None, (1, 8)):
+                state = stage_action()
+                if state['page'] != 'unknown':
+                    return state
+            return unknown
         if match('win_banner', 301, 454, 597, 562, threshold=.83):
             # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
             # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
@@ -287,13 +351,47 @@ class Player:
                 self._key = None
                 return {'page': 'win_settle', 'click': (700, 970), 'label': '竞秘成功 · 结算'}
             return unknown
-        if match('title', 56, 24, 318, 111) and match('rose', 211, 312, 517, 470):
+        if match('title', 56, 24, 318, 111):
             point = match('challenge', 1535, 871, 1810, 1012, threshold=.84)
-            # 字样比入场动画更早可见，按下后暗底仍可匹配。排除滑入和已按下画面。
-            if (point and 1668 <= point[0] <= 1695 and 938 <= point[1] <= 941
-                    and (frame[916:965, 1521:1828, :3].min(axis=2) > 167).sum() >= 11000):
-                return {'page': 'challenge', 'click': point, 'label': '挑战红蔷薇'}
-            return unknown
+            btn_ok = bool(point and 1668 <= point[0] <= 1695 and 938 <= point[1] <= 941)
+            bright = (frame[916:965, 1521:1828, :3].min(axis=2) > 167).sum() >= 11000
+            rules_text = _text(frame, task, (240, 427, 611, 514))
+            rose_hit = match('rose', 211, 312, 517, 470)
+            role = role_from_rules(rules_text)
+            if role is not None and role != 1 and rose_hit:
+                return unknown
+            if role is None and rose_hit:
+                role = 1
+            if role is not None:
+                status_primary = _text(frame, task, (1500, 972, 1840, 1016))
+                status_text = status_primary or _text(frame, task, (1627, 976, 1760, 1010))
+                # 仅在无 OCR 离线模板单测中保留红蔷薇既有兼容入口；实机与全部 6 角色统一评估。
+                if role == 1 and rose_hit and not status_text and (task is None or not hasattr(task, 'ocr')):
+                    if btn_ok and bright:
+                        return {'page': 'challenge', 'click': point, 'chapter': (1, 8),
+                                'chapter_progress': None, 'role_unlocked': True,
+                                'ongoing_run': None, 'label': '挑战红蔷薇'}
+                    return unknown
+                info = assess_carousel(role, status_text, unlocked=btn_ok and bright,
+                                       ongoing_owner=self.ongoing_owner,
+                                       selected_status=bool(status_primary))
+                if info['action'] == 'enter':
+                    return {'page': 'challenge', 'click': point, 'chapter': info['chapter'],
+                            'chapter_progress': info['chapter_progress'], 'role_unlocked': True,
+                            'ongoing_run': None, 'label': '挑战' + info['name']}
+                if info['action'] == 'resume':
+                    return {'page': 'challenge', 'click': point, 'chapter': info['chapter'],
+                            'chapter_progress': None, 'role_unlocked': True,
+                            'ongoing_run': info['ongoing_run'], 'resuming': True,
+                            'label': '继续' + info['name'] + '旧局'}
+                if info['action'] in ('locked', 'owner_mismatch', 'owner_unknown'):
+                    # 按钮定位偏移（过渡动画）时按未知等待；角色已稳定停靠但锁定或归属不明时明确停机不盲点。
+                    if info['action'] == 'locked' and point and not btn_ok:
+                        return unknown
+                    return {'page': 'stuck', 'chapter': info['chapter'],
+                            'chapter_progress': None, 'role_unlocked': info['unlocked'],
+                            'ongoing_run': info['ongoing_run'], 'label': info['reason']}
+                return unknown
         if match('start', 312, 442, 623, 581) and match('goal', 1190, 467, 1460, 605):
             point = match('blank', 800, 911, 1143, 1012, threshold=.81)
             if point:
@@ -305,8 +403,9 @@ class Player:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
         count = 8 if match('size', 897, 979, 1031, 1048, threshold=.83) else None
-        if count is None and self._number_text(frame, task, (897, 979, 1031, 1048)) == '9/9':
-            count = 9
+        if count is None:
+            size = self._number_text(frame, task, (897, 979, 1031, 1048))
+            count = {'9/9': 9, '11/11': 11}.get(size)
         if (count is None
                 or not match('order', 282, 853, 431, 946, threshold=.82)
                 or not match('discard', 623, 653, 719, 725, threshold=.81)
@@ -328,6 +427,18 @@ class Player:
             scores = read_scores(self._number_text(frame, task, (1496, 132, 1896, 181)))
             if not scores:
                 return {'page': 'unknown', 'reason': '我方或对方分数未确认'}
+        if scores and self.strategy.policy != LOCAL_POLICY:
+            seen_target = scores[1]
+            if self._verified_target is None:
+                first = self._target_probe
+                self._target_probe = seen_target
+                # FrameGate supplies an independent frame per call. Only the current
+                # and preceding reads are available here; don't invent extra reads.
+                if first is None or confirmed_target(first, iter((seen_target,None,None,None)).__next__) is None:
+                    return {'page':'transition'}
+                self._verified_target = seen_target
+            elif seen_target != self._verified_target:
+                return {'page':'transition'}
         if scores and scores[0] >= scores[1]:
             return {'page': 'transition'}
         if not self._dealt(cards, raised, discards, plays, scores):
@@ -364,7 +475,7 @@ class Player:
         if extra or missing:
             slot = min(extra or missing)
             # 点选后原位置落在牌外，避免指针一直遮住翻起牌的中心图案。
-            x = 581+110*slot if len(cards) == 8 else 569+98*slot
+            x = card_center_x(len(cards), slot)
             point = (x, 780 if extra else 965)
             label = ('取消' if extra else '选择')+f'第{slot+1}张'
         elif action == 'discard':

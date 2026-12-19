@@ -8,22 +8,31 @@ SLOTS = ((0, 0), (540, 0), (0, 222), (540, 222))
 CAPACITY = {'white': 5, 'red': 2}
 
 
-def owned_count(frame, task, category):
+def stock(frame, task, category):
     if category == 'white':
         text = ''.join(_read(frame, task, 246, 208, 405, 255))
-        found = re.fullmatch(r'知情者([0-5])/5', text)
+        found = re.fullmatch(r'知情者([0-9])/([1-9])', text)
     elif category == 'red':
         text = ''.join(_read(frame, task, 1534, 413, 1698, 460))
-        found = re.fullmatch(r'火漆印章([0-2])/2', text)
+        found = re.fullmatch(r'火漆印章([0-2])/(2)', text)
     else:
         return None
-    return int(found[1]) if found else None
+    if found:
+        owned, capacity = map(int, found.groups())
+        if owned <= capacity:
+            return owned, capacity
+
+
+def owned_count(frame, task, category):
+    pair = stock(frame, task, category)
+    return pair[0] if pair else None
 
 
 def full_notice(frame, task, category):
     # 173503 录像：提示只在相应库存格闪现约一秒，不是中央确认弹窗。
     box = {'white': (273, 371, 391, 436), 'red': (1550, 324, 1677, 386)}.get(category)
-    return bool(box and owned_count(frame, task, category) == CAPACITY[category]
+    pair = stock(frame, task, category) if box else None
+    return bool(pair and pair[0] == pair[1]
                 and '已满' in ''.join(_read(frame, task, *box)))
 
 
@@ -75,10 +84,11 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
                                 (x, y), buy, price, category, name, description=effect))
             continue
         if category not in inventory:
-            inventory[category] = owned_count(frame, task, category)
-        owned = inventory[category]
-        if owned is None or (not include_full and owned >= CAPACITY[category]):
+            inventory[category] = stock(frame, task, category)
+        pair = inventory[category]
+        if pair is None or (not include_full and pair[0] >= pair[1]):
             continue
+        owned, capacity = pair
         special = ''
         if category == 'white':
             if '手牌上限+1' in effect:
@@ -100,5 +110,5 @@ def read_offers(frame, task, hit, clues, *, include_full=False):
         elif not any(word in effect for word in ('传闻', '花色', '印记', '效果')):
             continue
         offers.append(Offer(name, (0, 0), clues, (x, y), buy, price, category,
-                            name, owned, special, effect))
+                            name, owned, special, effect, capacity if category == 'white' else None))
     return tuple(sorted(offers, key=lambda o: (o.category != 'upgrade', o.category == 'red', o.slot)))

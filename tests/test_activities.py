@@ -83,7 +83,7 @@ class ActivityCases(unittest.TestCase):
                                info_set=Mock(), sleep=Mock(), vine_retry=options or {})
         if clock is not None:
             task.sleep.side_effect = lambda seconds: setattr(clock, 'now', clock.now+seconds)
-        player = SimpleNamespace(step=Mock(side_effect=views))
+        player = SimpleNamespace(step=Mock(side_effect=views), chapter=(1,8) if mode == 'vine' else None)
         with acquire_window_lease() as lease:
             result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
                                   mode, lambda: player, ())

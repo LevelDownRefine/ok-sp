@@ -37,7 +37,7 @@ class DistributionTests(TestCase):
             digest, filename = row.split('  ')
             self.assertEqual(hashlib.sha256((folder/filename).read_bytes()).hexdigest(), digest)
             keys.add(filename.split('_1920x1080_')[0])
-        self.assertEqual(len(keys), 398)
+        self.assertEqual(len(keys), 399)
         for prefix in ('coffee','vine','ride','combat','training'):
             self.assertTrue(any(k.startswith('sp_auto_'+prefix+'_') for k in keys))
 

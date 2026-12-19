@@ -23,36 +23,64 @@ class ActionJournal:
     """单文件 pending 记录；兼容旧的 estate-pending.txt，不自动清理它。"""
 
     def __init__(self, path: Path | str = DEFAULT_PENDING_PATH,
-                 legacy_path: Path | str = LEGACY_ESTATE_PENDING_PATH, *, _local_vine=False):
+                 legacy_path: Path | str = LEGACY_ESTATE_PENDING_PATH, *,
+                 _local_vine=False, _local_coffee=False):
         self.path = Path(path)
         self.legacy_path = Path(legacy_path)
         self._local_vine = _local_vine
+        self._local_coffee = _local_coffee
 
     def vine_shop(self):
         if self._local_vine:
             return self
+        self._scope_legacy_records()
         return ActionJournal(self.path.with_name(self.path.stem + '-vine-shop.json'),
                              self.legacy_path, _local_vine=True)
+
+    def coffee_reward(self):
+        if self._local_coffee:
+            return self
+        self._scope_legacy_records()
+        return ActionJournal(self.path.with_name(self.path.stem + '-coffee.json'),
+                             self.legacy_path, _local_coffee=True)
 
     @staticmethod
     def _is_vine_shop_record(record):
         return (isinstance(record, dict) and record.get('module_id') == 'vine'
-                and record.get('action_id') == 'shop_upgrade' and record.get('expected_page') == 'shop'
-                and record.get('target_key') == 'vine_upgrade'
+                and record.get('expected_page') == 'shop'
+                and (record.get('action_id'),record.get('target_key')) in (
+                    ('shop_upgrade','vine_upgrade'),('shop_sell','vine_sell'))
                 and isinstance(record.get('token'), str)
-                and record['token'].startswith('vine:shop_upgrade:'))
+                and record['token'].startswith('vine:'+record['action_id']+':'))
 
-    def _scope_legacy_vine_shop(self):
-        # 只迁移明确属于本局秘密线索商店的记录。不迁移其他消费、损坏或未知记录。
-        if self._local_vine or not self.path.is_file():
-            return
-        child = self.vine_shop()
-        if child.path.exists():
+    @staticmethod
+    def _is_coffee_reward_record(record):
+        return (isinstance(record, dict) and record.get('module_id') == 'coffee'
+                and record.get('action_id') == 'coffee_reward'
+                and record.get('expected_page') == 'result'
+                and record.get('target_key') == 'coffee_claim'
+                and isinstance(record.get('token'), str)
+                and record['token'].startswith('coffee:coffee_reward:'))
+
+    def _scope_legacy_records(self):
+        # 只迁移明确属于局内红藤商店或咖啡 20 行程领奖的既有记录，原样保留不清除、不归档。
+        # 其他消费、损坏或未知记录不迁移，仍阻断全局自动输入。
+        if self._local_vine or self._local_coffee or not self.path.is_file():
             return
         try:
-            if self._is_vine_shop_record(self._read()):
-                self.path.rename(child.path)
-        except (OSError, PendingOperationError):
+            record = self._read()
+        except PendingOperationError:
+            return
+        target = None
+        if self._is_vine_shop_record(record):
+            target = self.path.with_name(self.path.stem + '-vine-shop.json')
+        elif self._is_coffee_reward_record(record):
+            target = self.path.with_name(self.path.stem + '-coffee.json')
+        if target is None or target.exists():
+            return
+        try:
+            self.path.rename(target)
+        except OSError:
             return  # 无法迁移时仍保留原保护。
 
     def archive_vine_shop_after_new_game(self):
@@ -69,15 +97,42 @@ class ActionJournal:
             return False
 
     def has_pending(self) -> bool:
-        self._scope_legacy_vine_shop()
+        self._scope_legacy_records()
         return self.path.exists() or self.legacy_path.exists()
 
+    def _format_pending_detail(self) -> str:
+        try:
+            record = self._read()
+        except PendingOperationError:
+            return f'记录文件 {self.path} 无法读取或已损坏'
+        if not isinstance(record, dict):
+            return f'记录文件 {self.path} 格式异常'
+        parts = []
+        module_id = record.get('module_id')
+        action_id = record.get('action_id')
+        if module_id or action_id:
+            parts.append(f'操作={module_id}:{action_id}')
+        effect = record.get('expected_effect')
+        if effect:
+            parts.append(f'预期={effect}')
+        uncertain = record.get('uncertain')
+        parts.append(f'状态={uncertain or "已提交待核验"}')
+        created = record.get('created_at')
+        if created:
+            parts.append(f'时间={created}')
+        parts.append(f'待核文件={self.path}（非日志，清空日志无效）')
+        return '；'.join(parts)
+
     def pending_message(self) -> str:
-        self._scope_legacy_vine_shop()
+        self._scope_legacy_records()
         if self.legacy_path.exists():
             return '存在旧的 estate-pending.txt，禁止新的自动输入；请先人工核对并归档。'
         if self.path.exists():
-            return '存在未核验的日常操作记录，禁止新的自动输入；请先人工核对。'
+            detail = self._format_pending_detail()
+            if self._local_coffee:
+                return (f'存在未核验的咖啡工坊 20 行程领奖记录，已锁定咖啡新的付费领奖（不影响免费刷关或其他任务；'
+                        f'进入新局或关卡列表不会自动解除，请人工核对）：{detail}')
+            return f'存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（{detail}）。'
         return ''
 
     def assert_clear(self) -> None:

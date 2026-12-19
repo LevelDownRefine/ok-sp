@@ -16,9 +16,13 @@ class CoffeeTest(unittest.TestCase):
         self.frame[337:352, 1446:1471] = 220
 
     def step(self, *keys):
+        order_x = {'fruit': 204, 'wine': 204, 'wood': 204,
+                   'small': 304, 'medium': 304, 'large': 304,
+                   'milk': 404, 'water': 404, 'vanilla': 404,
+                   'nut': 404, 'sugar': 404, 'cream': 504}
         def hit(name, x, y, r, b, threshold):
             if name.removeprefix('coffee_') in keys:
-                return ((x+r)//2, (y+b)//2)
+                return (order_x.get(name.removeprefix("coffee_"), (x+r)//2), (y+b)//2)
         return self.player.step(self.frame, None, hit)
 
     def test_enter_requires_two_matching_frames_and_never_retries(self):

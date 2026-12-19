@@ -11,8 +11,18 @@ from pathlib import Path
 from src.daily_flow.modules.vine_rules import MASKED, RANKS
 
 
+HAND_COUNTS = (8, 9, 11)
+
+
 def _slot_x(count, i):
+    if count == 11:
+        # 上游 v1.0.20 的 before/raised 两张实机图；本项目自有模板复读。
+        return round(534 + 80.1*i)
     return 546 + 110*i if count == 8 else 534 + 98*i
+
+
+def card_center_x(count, i):
+    return _slot_x(count, i)+35
 
 
 def _layout(band, count):
@@ -160,7 +170,7 @@ def _gray_card(frame, x, y):
 def _scan(frame, hit, count):
     import numpy as np
 
-    if (type(count) is not int or count not in (8, 9) or not isinstance(frame, np.ndarray)
+    if (type(count) is not int or count not in HAND_COUNTS or not isinstance(frame, np.ndarray)
             or frame.shape not in ((1080, 1920, 3), (1080, 1920, 4)) or frame.dtype != np.uint8):
         return None
     templates = _templates()
@@ -215,7 +225,7 @@ def selection_matches(frame, before, after) -> bool:
         return False
     count = before.get('hand_size')
     cards = before.get('cards')
-    if (count not in (8, 9) or not isinstance(cards, tuple) or len(cards) != count
+    if (count not in HAND_COUNTS or not isinstance(cards, tuple) or len(cards) != count
             or before.get('action') not in ('play', 'discard')
             or any(type(s.get(k)) is not int for s in (before, after) for k in ('hand_size', 'plays', 'discards'))
             or before.get('plays') not in range(1, 5) or before.get('discards') not in range(5)
@@ -235,7 +245,19 @@ def selection_matches(frame, before, after) -> bool:
     i = changed.pop()
     if (i in new) != (i in choice):
         return False
-    if before.get('click') != (_slot_x(count, i)+35, 780 if i in old else 965):
+    if before.get('click') != (card_center_x(count, i), 780 if i in old else 965):
         return False
     # after 已通过当前帧的 OK 唯一匹配，再独立重读牌角、花色、灰纹和上下位置。
-    return _scan(frame, None, count) == (cards, new)
+    if _scan(frame, None, count) != (cards, new):
+        return False
+    if count == 11:
+        # 和上游的下缘证据交叉验证；不单靠它接受 OCR 冲突或无牌面。
+        for j in range(count):
+            if cards[j] == MASKED:
+                continue
+            x = card_center_x(count, j)
+            strip = frame[955:963,x-10:x+20,:3]
+            white = (strip.min(axis=2)>200).mean()
+            if (white >= .10 if j in new else white < .60):
+                return False
+    return True

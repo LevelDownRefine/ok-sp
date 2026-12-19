@@ -25,8 +25,12 @@ class CoffeeExtraTest(unittest.TestCase):
         self.keys = set()
 
     def hit(self, name, x, y, r, b, threshold=.9):
+        order_x = {'fruit': 204, 'wine': 204, 'wood': 204,
+                   'small': 304, 'medium': 304, 'large': 304,
+                   'milk': 404, 'water': 404, 'vanilla': 404,
+                   'nut': 404, 'sugar': 404, 'cream': 504}
         if name.removeprefix('coffee_') in self.keys:
-            return (x+r)//2, (y+b)//2
+            return order_x.get(name.removeprefix('coffee_'),(x+r)//2), (y+b)//2
 
     def test_order_kept_for_extras_only(self):
         player=self.module.Player()
@@ -91,7 +95,7 @@ class CoffeeClaimTest(unittest.TestCase):
         self.paid = Reward('paid', 240, 0, None, 20000)
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.journal = ActionJournal(Path(temp.name)/'daily.json', Path(temp.name)/'estate.txt')
+        self.journal = ActionJournal(Path(temp.name)/'daily.json', Path(temp.name)/'estate.txt').coffee_reward()
         self.task = SimpleNamespace(config={'领取次数': 1}, sleep=Mock())
         self.lease, self.guard = SimpleNamespace(assert_valid=Mock()), Mock()
         self.native = Mock()
