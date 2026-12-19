@@ -8,7 +8,7 @@
 
 - 仅当显式传入 `--child-session` 时启用：`ok-sp.exe --child-session`（源码入口为 `python main.py --child-session`）。
 - 不传该参数时，默认窗口绑定、WGC 采集、前台键鼠和 `start_exe=False` 行为保持不变。
-- 子会话模式不会寻找或绑定宿主桌面上的游戏窗口；它会启用框架 3.0.26 的 ChildSession 采集，并显示框架自带的「Child Session」页。该页负责登录/复用子会话并启动子会话内 agent；连接就绪且 agent 为管理员后，会按下面说明的受保护流程自动启动一次游戏，无需再单独点顶部运行栏。取得游戏画面后按运行栏执行任务。
+- 子会话模式不会寻找或绑定宿主桌面上的游戏窗口；它会启用框架 3.0.26 的 ChildSession 采集，并显示框架自带的「Child Session」页。**打开 ok-sp（即使带 `--child-session`）不会自动登录/启动子会话，也不会自动启动 agent 或游戏**。需要进入子会话时，由用户在「Child Session」页手动点「Start」；或在游戏已进入子会话且 agent 就绪后，手动运行任务时按下方说明连接。手动 Start 连接就绪且 agent 为管理员后，会按下面说明的受保护流程启动一次游戏；若想连游戏也手动启动，把 Child Session 栏设置里的 `auto_start_game` 设为 `false`。取得游戏画面后按运行栏执行任务。
 - 需要 Windows 已开启子会话支持，且宿主程序与子会话内 agent 能使用管理员权限（agent 通过框架启动器在子会话内提权）。已保存的 Windows 登录凭据由上游框架的 Windows 凭据管理器读取；本项目不读取、不记录、不提交凭据。
 - 游戏可执行文件默认由框架从设备配置解析。若没有已知路径，可设置环境变量 `OK_SP_CHILD_GAME_PATH` 为完整路径；文件必须存在且文件名必须为 `SilverPalaceClient-Win64-Shipping.exe`，否则程序在准备阶段报错。
 - 直接启动客户端 exe 没有官方启动器下发的短时 `-Key` 参数，客户端会很快退出。子会话模式的「开始游戏」改为在原官方启动器里点击已经确认的「开始游戏」按钮；启动器未打开时先按 `Launcher.exe` / `SilverPalaceLauncherCN.exe` 规则查找并打开，也可用 `OK_SP_CHILD_LAUNCHER_PATH` 指定官方启动器。启动按钮只有在启动器窗口位于前台、按钮未被遮挡且没有人工按键时才点击；显示「游戏运行中」或「设备校验中」时不会重复点击，也不会改用裸 exe 绕过校验。
@@ -36,7 +36,7 @@
 - `src/child_session_runtime.py`：宿主适配器（`ChildSessionAdapter`，以及普通/地产两个前台驱动）、窗口/采集补丁、`ok_probe` 校验、按键/焦点检查、官方启动器启动路径与 `prepare_device_manager()`。
 - `src/child_session_agent.py`：子会话内 agent 包装脚本。复用框架 agent 的协议、WGC 捕获和启动辅助模式；增加严格前台检查、人工键检测、错误释放、`ok_probe` / `ok_clear_stop` 命令，以及只读 `launcher_info` / 受保护的 `launcher_start`。WGC 捕获生命周期固定在持久 STA 线程，避免首帧请求时 COM 断开或进程崩溃；UIAutomation/comtypes 也固定在独立持久 STA 线程，避免在 socket 线程初始化和反初始化后留下悬空指针、空闲时在 `_ctypes.pyd` 崩溃。
 - `src/child_session_paths.py`：把宿主与子会话 agent 的端口/令牌状态文件放到项目目录 `.child_session_state`（可用 `OK_SP_CHILD_STATE_DIR` 覆盖）；该目录已加入 `.gitignore`，不提交。
-- `src/child_session_runtime.py`：子会话连接就绪且 agent 可用的同一会话只自动启动一次游戏（不覆盖显式开始/运行任务的进度，不重复拉起）；子会话启动路径在已有高权限 agent 时同样先查询官方启动器状态，必要时通过受保护的按钮点击启动游戏。等待「开始游戏」期间把启动超时延长到 180 秒，并在结束后恢复原值。在 `TaskExecutor` 准备一次性任务前调用标题画面识别与受保护点击，等待确认大世界/主菜单后才把控制交给任务。框架安装目录不被修改，全部通过进程内钩子完成。
+- `src/child_session_runtime.py`：打开 ok-sp 时不再触发框架的子会话自动连接（禁用 `_maybe_auto_start` 的上游自动登录）；只有用户手动点「Child Session」页的「Start」（或显式运行任务触发连接）才记录一次性连接同意。手动连接就绪且 agent 可用后，同一会话只自动启动一次游戏（不覆盖显式开始/运行任务的进度，不重复拉起；`auto_start_game=false` 可关闭）；子会话启动路径在已有高权限 agent 时同样先查询官方启动器状态，必要时通过受保护的按钮点击启动游戏。等待「开始游戏」期间把启动超时延长到 180 秒，并在结束后恢复原值。在 `TaskExecutor` 准备一次性任务前调用标题画面识别与受保护点击，等待确认大世界/主菜单后才把控制交给任务。框架安装目录不被修改，全部通过进程内钩子完成。
 - `src/config.py`：`build_config(..., child_session=...)` 和 `child_session_config()`；默认配置不包含 `child_session`。
 - `src/windows.py`：`connect_child_session()` 在不访问宿主游戏窗口的情况下构造 opt-in 配置。
 - `main.py`：识别 `--child-session`，在 `create_app()` 安装项目钩子并应用临时设备选择（不持久化到用户的普通模式设备配置）。
@@ -54,6 +54,7 @@
 - 手动键、鼠标键、F10、agent 错误和锁存停止；失败的下发会释放已按住状态；暂停/销毁释放键。
 - 骑术手动键守护在子会话模式下只使用 agent 状态；地产 pending 落盘、确认和已有锁保护。
 - 标题画面识别（真实截图 OCR 替身、黑帧/加载帧/不完整文字拒绝、已知 HUD 优先）、前台拒绝/遮挡/手动键不点击、每进程只点击一次、点击后至少两帧确认大世界/主菜单、超时停止且不盲点。
+- 打开应用/定时刷新不自动连接子会话；手动 Start 才记录连接同意并按当前 launch generation 绑定，断开/Stop 清空同意；`auto_start_game=false` 可进一步关闭游戏自动启动。
 - `create_app()` 在子会话模式下的钩子/设备选择（用模拟 OK 对象验证）。
 
 运行：

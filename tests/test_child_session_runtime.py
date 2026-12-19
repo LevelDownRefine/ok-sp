@@ -889,6 +889,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             _starting = False
             _agent_ready = True
             settings = {}
+            _ok_user_connect = True
+            _ok_consent_generation = None
+            _launch_generation = None
             def __init__(self):
                 self.view = SimpleNamespace(is_connected=True)
                 self.device_manager = DM()
@@ -956,6 +959,119 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             self.assertTrue(rt.start_game_via_launcher(EndController(), C(), {'device': 'windows'}))
         self.assertEqual(calls, ['launcher_info', 'launcher_start'])
         self.assertEqual(emitted, [])
+
+    def test_child_session_startup_is_manual_not_automatic(self):
+        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
+        rt.install()
+        # app launch / periodic refresh: never auto sign in a child session.
+        tab = ChildSessionTab.__new__(ChildSessionTab)
+        tab._disposed = False; tab._auto_start_checked = False; tab._starting = False
+        tab.view = SimpleNamespace(is_connected=False)
+        tab.window = lambda: SimpleNamespace()
+        tab.settings = {'auto_connect': True}
+        tab._launch_generation = 0
+        tab.device_manager = SimpleNamespace(
+            get_preferred_device=lambda: {'device': 'windows'},
+            uses_child_session=lambda: True,
+            get_exe_path=lambda d: 'D:/Game/' + GAME_EXE,
+            child_session_client=lambda: SimpleNamespace())
+        tab.start_session = Mock(side_effect=AssertionError('must not auto start'))
+        tab._maybe_auto_start()
+        self.assertTrue(tab._auto_start_checked)
+        tab.start_session.assert_not_called()
+        self.assertFalse(getattr(tab, '_ok_user_connect', False))
+        # A connected ChildSession page still cannot start the game without explicit user/task consent.
+        status = {'session': 44, 'agent': {'exists': False}}
+        tab._status = status; tab._agent_ready = True; tab.view.is_connected = True
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)), device_manager=None)), patch.object(rt.threading, 'Thread') as thread:
+            tab.device_manager.get_exe_path = lambda d: 'D:/Game/' + GAME_EXE
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            thread.assert_not_called()
+        # Explicit Child Session page connect gives consent for the current launch generation only.
+        tab._launch_generation = 7; tab._ok_user_connect = True; tab._ok_consent_generation = 7
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)), device_manager=None)), patch.object(rt.threading, 'Thread') as thread:
+            self.assertTrue(rt.maybe_auto_start_child_game(tab, status))
+            self.assertEqual(thread.call_args.kwargs['name'], 'ChildSessionAutoGame-44')
+            # The consent is consumed: a later reconnect/new status in another generation cannot reuse it.
+            tab._ok_autostart_session = None; tab._ok_autostart_running = False
+            tab._launch_generation = 8; status['session'] = 45
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            self.assertEqual(thread.call_count, 1)
+        # Explicit task-start signal is consent for the next ready status only.
+        tab._ok_explicit_task_start = True; tab._ok_user_connect = False; tab._ok_consent_generation = None
+        status['agent'] = {'exists': False}
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)), device_manager=None)), patch.object(rt.threading, 'Thread') as thread:
+            self.assertTrue(rt.maybe_auto_start_child_game(tab, status))
+            self.assertFalse(tab._ok_explicit_task_start)
+        # User can disable automatic game launch after manual page connect.
+        tab._ok_user_connect = True; tab._ok_consent_generation = tab._launch_generation; tab._ok_autostart_session = None; tab._ok_autostart_running = False; tab.settings = {'auto_start_game': False}; status['session'] = 46
+        with patch('ok.og', SimpleNamespace(app=SimpleNamespace(start_controller=SimpleNamespace(starting=False)), device_manager=None)), patch.object(rt.threading, 'Thread') as thread:
+            self.assertFalse(rt.maybe_auto_start_child_game(tab, status))
+            thread.assert_not_called()
+        # Calling the installed explicit Start/Stop hooks records consent for the
+        # actual new launch generation and clears it on Stop or a disconnect.
+        class FakeTab:
+            _error_toast = None; _startup_guard = None; _asking_password = False
+            _used_saved_password = False; _tried_passwordless = False; _logged_in = False
+            settings_group = SimpleNamespace(setVisible=lambda visible: None)
+            windows_config = {}; project = 'D:/Game/project'; resolution = (1920, 1080)
+            _ok_explicit_task_start = False
+            def __init__(self):
+                self._launch_generation = 3; self._starting = False
+                self._ok_user_connect = False; self._ok_consent_generation = None
+                self.view = SimpleNamespace(is_connected=False, connect_session=Mock())
+                self.device_manager = SimpleNamespace(mark_child_session_started=Mock())
+                self.settings = {'view_only': True}
+            def window(self): return SimpleNamespace()
+            def _clear_error_toast(self): self._error_toast = None
+            def _release_startup_guard(self): self._startup_guard = None
+            def forget_password(self): pass
+            def _release_audio(self): pass
+            def refresh(self): pass
+        tab2 = FakeTab()
+        # Upstream start_session increments the launch generation and asks the view
+        # to connect. The wrapper records consent against that actual new generation.
+        with patch('ok.ui.qt.child_session.child_session_tab.win_api.is_enabled', return_value=True), \
+             patch('ok.ui.qt.child_session.child_session_tab.host.sync_agent_config', return_value=None), \
+             patch('ok.ui.qt.child_session.child_session_tab.host.remove_autostart', return_value=None), \
+             patch('ok.ui.qt.child_session.child_session_tab.credentials.load_for_connect', return_value=(None, None)), \
+             patch('ok.ui.qt.child_session.child_session_tab.host.StartupAppsLogonGuard', return_value=SimpleNamespace(restore=lambda: None)):
+            ChildSessionTab.start_session(tab2)
+            self.assertTrue(tab2._ok_user_connect)
+            self.assertEqual(tab2._ok_consent_generation, tab2._launch_generation)
+            self.assertEqual(tab2._launch_generation, 4)
+            tab2.view.connect_session.assert_called_once()
+        # Disconnect clears both flags and consent generation; no automatic reconnect.
+        with patch('ok.ui.qt.child_session.child_session_tab._ensure_own_audio_muted', return_value=None), \
+             patch('ok.ui.qt.child_session.child_session_tab.show_toast', return_value=None):
+            ChildSessionTab._on_disconnected(tab2, 0)
+        self.assertFalse(tab2._ok_user_connect)
+        self.assertIsNone(tab2._ok_consent_generation)
+        # Starting a task is explicit consent; the installed upstream signal wrapper
+        # marks it and delegates to _on_start_requested (which calls start_session).
+        tab3 = ChildSessionTab.__new__(ChildSessionTab)
+        tab3._ok_explicit_task_start = False
+        tab3.view = SimpleNamespace(is_connected=False)
+        started = []
+        tab3.start_session = lambda: started.append(True)
+        ChildSessionTab._on_start_requested(tab3)
+        self.assertTrue(tab3._ok_explicit_task_start)
+        self.assertEqual(started, [True])
+        # Clicking the toggle while already connected goes to upstream stop (not a new start).
+        tab4 = FakeTab(); tab4._ok_user_connect = True; tab4._ok_consent_generation = 4; tab4._launch_generation = 4
+        tab4.view.is_connected = True
+        stopped = []
+        tab4.stop_session = lambda: stopped.append(True)
+        ChildSessionTab.toggle_session(tab4)
+        self.assertEqual(stopped, [True])
+        self.assertFalse(tab4._ok_user_connect)
+        self.assertIsNone(tab4._ok_consent_generation)
+        # Installed wrappers are present.
+        self.assertEqual(ChildSessionTab.start_session.__name__, 'start_session_manual')
+        self.assertEqual(ChildSessionTab.toggle_session.__name__, 'toggle_session_manual')
+        self.assertEqual(ChildSessionTab._maybe_auto_start.__name__, 'maybe_auto_start_disabled')
+        self.assertEqual(ChildSessionTab._on_start_requested.__name__, 'on_start_requested_wrapper')
+        self.assertEqual(ChildSessionTab._on_disconnected.__name__, 'on_disconnected_reset')
 
     def test_create_app_does_not_require_host_game_window_in_child_mode(self):
         import importlib
