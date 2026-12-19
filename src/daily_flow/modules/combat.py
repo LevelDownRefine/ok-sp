@@ -280,11 +280,22 @@ class SkillEvidence:
 
 def _controller(native, guard, on_attempt=None):
     # OK 的 _key_controller('left') 表示键盘左方向，左右鼠标复用其鼠标映射。
-    import win32api
-    import win32gui
+    # The child-session adapter performs foreground, cursor and manual-key checks
+    # inside the child session; host Win32 helpers must not be called for it.
     guard()
     native.point = None
     native.clickable()
+    if getattr(native, 'is_child_session', False):
+        def child_controller(button):
+            pair = native._key_controller(button)
+            guard()
+            if on_attempt:
+                on_attempt()
+            return pair
+        native.manual_keys_pressed()
+        return child_controller
+    import win32api
+    import win32gui
     if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
         raise RuntimeError('检测到手动技能按键，停止战斗任务')
     def controller(button):
