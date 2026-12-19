@@ -1073,6 +1073,112 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(ChildSessionTab._on_start_requested.__name__, 'on_start_requested_wrapper')
         self.assertEqual(ChildSessionTab._on_disconnected.__name__, 'on_disconnected_reset')
 
+    def test_launcher_window_discovery_requires_one_verified_visible_launcher(self):
+        from src import child_session_agent as aw
+        windows = {1: (True, 'Qt693QWindowOwnDCIcon', '白银之城'),
+                   2: (True, 'Qt693QWindowOwnDCIcon', '白银之城 - 其他'),
+                   3: (False, 'Qt693QWindowOwnDCIcon', '白银之城'),
+                   4: (True, 'OtherClass', '白银之城')}
+        def enum(callback, _):
+            for hwnd in windows: callback(hwnd, None)
+        gui = SimpleNamespace(EnumWindows=enum,
+                              IsWindowVisible=lambda h: windows[h][0],
+                              GetClassName=lambda h: windows[h][1],
+                              GetWindowText=lambda h: windows[h][2])
+        process = SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, 100 + h))
+        def proc(pid):
+            if pid == 101: return SimpleNamespace(exe=lambda: r'C:\Game\SilverPalaceLauncherCN.exe')
+            if pid == 102: return SimpleNamespace(exe=lambda: r'D:\Other\Launcher.exe')
+            if pid == 105: raise OSError('process exited while enumerating')
+            return SimpleNamespace(exe=lambda: r'C:\Game\SilverPalaceClient-Win64-Shipping.exe')
+        ps = SimpleNamespace(Process=proc)
+        found = aw._visible_launcher_windows(gui, process, ps)
+        self.assertEqual([item[0] for item in found], [1, 2])
+        self.assertEqual(found[0], (1, 'silverpalacelaunchercn.exe', '白银之城'))
+        self.assertEqual(found[1], (2, 'launcher.exe', '白银之城 - 其他'))
+        # A second window with matching class/title whose process identity cannot
+        # be read is reported as a sentinel, which makes the target ambiguous.
+        process5 = SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, 101 if h == 1 else 105))
+        def proc5(pid):
+            if pid == 105: raise OSError('process exited while enumerating')
+            return SimpleNamespace(exe=lambda: r'C:\Game\SilverPalaceLauncherCN.exe')
+        found5 = aw._visible_launcher_windows(gui, process5, SimpleNamespace(Process=proc5))
+        self.assertEqual(found5, [(1, 'silverpalacelaunchercn.exe', '白银之城'), (0, '', '')])
+        # Two real launchers plus a non-launcher process: only the two launchers remain.
+        process2 = SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, 101 if h in (1, 2) else 105))
+        def proc2(pid): return SimpleNamespace(exe=lambda: r'C:\Game\SilverPalaceLauncherCN.exe')
+        found2 = aw._visible_launcher_windows(gui, process2, SimpleNamespace(Process=proc2))
+        self.assertEqual(len(found2), 2)
+        self.assertEqual({item[0] for item in found2}, {1, 2})
+        # Zero matches.
+        process3 = SimpleNamespace(GetWindowThreadProcessId=lambda h: (0, 999))
+        proc3 = lambda pid: SimpleNamespace(exe=lambda: r'C:\Game\other.exe')
+        self.assertEqual(aw._visible_launcher_windows(gui, process3, SimpleNamespace(Process=proc3)), [])
+
+    def test_agent_launcher_control_refuses_ambiguous_windows_before_uia_or_click(self):
+        from src import child_session_agent as aw
+        invoked = []
+        two = [(101, 'silverpalacelaunchercn.exe', '白银之城'), (202, 'launcher.exe', '白银之城')]
+        with patch.object(aw, '_visible_launcher_windows', return_value=two), \
+             patch('comtypes.client.GetModule', side_effect=AssertionError('must not touch UIAutomation when ambiguous')), \
+             patch('ctypes.windll.user32.mouse_event', side_effect=lambda *a: invoked.append(a)):
+            for want_click in (False, True):
+                result = aw._launcher_control_on_sta(want_click)
+                self.assertFalse(result['ok'])
+                self.assertTrue(result['ambiguous'])
+                self.assertEqual(result['match_count'], 2)
+                self.assertEqual(result['hwnds'], [101, 202])
+                self.assertFalse(result['invoked'])
+                self.assertIn('multiple matching', result['reason'])
+        self.assertEqual(invoked, [])
+        # Malformed/unreadable identity is also refused rather than picking another window.
+        malformed = [(101, 'silverpalacelaunchercn.exe', '白银之城'), (0, '', '')]
+        with patch.object(aw, '_visible_launcher_windows', return_value=malformed), \
+             patch('comtypes.client.GetModule', side_effect=AssertionError('must not touch UIAutomation')), \
+             patch('ctypes.windll.user32.mouse_event', side_effect=lambda *a: invoked.append(a)):
+            result = aw._launcher_control_on_sta(True)
+            self.assertFalse(result['ok']); self.assertTrue(result['ambiguous']); self.assertFalse(result['invoked'])
+        self.assertEqual(invoked, [])
+
+    def test_start_flow_stops_on_ambiguous_launcher_without_launch_or_click(self):
+        calls = []
+        class Client:
+            def __init__(self, reply): self.reply = reply
+            def call(self, cmd, **kwargs): calls.append(cmd); return self.reply
+        class Controller:
+            start_timeout = 60; exit_event = __import__('threading').Event()
+            _ok_silent_start = False
+            def _cancelled(self): return False
+            def tr(self, m): return m
+        ambiguous = {'ok': False, 'launcher_found': True, 'ambiguous': True, 'match_count': 2,
+                     'hwnds': [101, 202], 'reason': 'multiple matching launcher windows are visible'}
+        emitted = []
+        dm = SimpleNamespace(get_exe_path=lambda d: 'D:/Game/' + GAME_EXE)
+        import ok.core.events as events
+        for reply in (ambiguous, {'ok': True, 'launcher_found': False}):
+            calls.clear()
+            with patch.object(rt, 'find_launcher', return_value='D:/Game/Launcher.exe'), \
+                 patch('ok.og', SimpleNamespace(device_manager=dm)), \
+                 patch.object(events.communicate.starting_emulator, 'emit', side_effect=lambda *a: emitted.append(a)):
+                if reply.get('launcher_found'):
+                    self.assertFalse(rt.start_game_via_launcher(Controller(), Client(reply), {'device': 'windows'}))
+                    self.assertEqual(calls, ['launcher_info'])
+                else:
+                    # Initial not-found is the only case that may launch the launcher; if the
+                    # launcher then reports ambiguity, waiting stops without any start click.
+                    class LaunchThenAmbiguous(Client):
+                        def call(self, cmd, **kwargs):
+                            calls.append(cmd)
+                            if cmd == 'launcher_info': return {'ok': True, 'launcher_found': False} if calls.count('launcher_info') == 1 else ambiguous
+                            return {'ok': True}
+                    with patch.object(rt.time, 'monotonic', side_effect=[100.0, 100.0, 100.0, 2000.0]), \
+                         patch.object(rt.time, 'sleep', return_value=None):
+                        self.assertFalse(rt.start_game_via_launcher(Controller(), LaunchThenAmbiguous(reply), {'device': 'windows'}))
+                    self.assertNotIn('launcher_start', calls)
+                    self.assertEqual(calls[:2], ['launcher_info', 'launch'])
+            self.assertNotIn('launcher_start', calls)
+        self.assertTrue(any('多个白银之城启动器窗口' in str(item) for item in emitted))
+
     def test_create_app_does_not_require_host_game_window_in_child_mode(self):
         import importlib
         main = importlib.import_module("main")

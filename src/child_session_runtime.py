@@ -884,6 +884,10 @@ def _wait_for_launcher(client, deadline, exit_event, cancelled):
             info = last
         else:
             last = info
+        if info.get("ambiguous"):
+            # Ambiguity is not a transient "not ready" state: stop immediately
+            # rather than waiting the full startup timeout or choosing a window.
+            return info
         if info.get("launcher_found") and info.get("startable"):
             return info
         time.sleep(0.5)
@@ -919,6 +923,9 @@ def start_game_via_launcher(controller, client, device):
         logger.error(f"child session launcher_info failed: {exc}")
         _emit_start_error(controller, f"无法读取白银之城启动器：{exc}")
         return False
+    if info.get("ambiguous"):
+        _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
+        return False
     if not info.get("launcher_found"):
         logger.info(f"starting official launcher in child session: {launcher}")
         try:
@@ -928,6 +935,9 @@ def start_game_via_launcher(controller, client, device):
             _emit_start_error(controller, f"启动白银之城启动器失败：{exc}")
             return False
         info = _wait_for_launcher(client, deadline, exit_event, controller._cancelled)
+        if info and info.get("ambiguous"):
+            _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
+            return False
         if not info or not info.get("launcher_found") or not info.get("startable"):
             status = (info or {}).get("status") or (info or {}).get("reason") or "启动器未就绪"
             _emit_start_error(controller, f"白银之城启动器未就绪：{status}")
@@ -936,16 +946,27 @@ def start_game_via_launcher(controller, client, device):
         status = info.get("status") or ""
         if "运行中" not in status and "running" not in status.casefold():
             info = _wait_for_launcher(client, deadline, exit_event, controller._cancelled)
+            if info and info.get("ambiguous"):
+                _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
+                return False
             if not info or not info.get("startable"):
                 status = (info or {}).get("status") or (info or {}).get("reason") or "启动按钮不可用"
                 _emit_start_error(controller, f"白银之城启动器尚未就绪：{status}")
                 return False
+    if info.get("ambiguous"):
+        _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
+        return False
     if info and info.get("startable"):
         try:
             started = client.call("launcher_start") or {}
         except Exception as exc:
             logger.error(f"child session launcher_start failed: {exc}")
             _emit_start_error(controller, f"启动游戏失败：{exc}")
+            return False
+        if started.get("ambiguous"):
+            reason = started.get("reason") or "启动器目标不唯一"
+            logger.warning(f"child session launcher_start ambiguous: {reason}")
+            _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{reason}")
             return False
         if not started.get("invoked"):
             reason = started.get("reason") or "启动器未接受启动操作"

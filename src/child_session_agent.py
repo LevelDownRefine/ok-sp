@@ -315,37 +315,72 @@ def _agent_probe(agent, req):
     return result
 
 
+def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=None):
+    """Return every visible official launcher window, in EnumWindows order.
+
+    This is read-only and deliberately does not truncate: callers must reject
+    zero or multiple matches rather than picking an arbitrary launcher.
+    """
+    if win32gui is None:
+        import win32gui
+    if win32process is None:
+        import win32process
+    if psutil_module is None:
+        import psutil as psutil_module
+    launchers = []
+
+    def collect(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            if win32gui.GetClassName(hwnd) != LAUNCHER_CLASS:
+                return
+            title = win32gui.GetWindowText(hwnd) or ""
+            if LAUNCHER_TITLE not in title:
+                return
+        except Exception:
+            # Window identity could not be read at all; it might be a second
+            # launcher, so report a sentinel instead of silently skipping it.
+            launchers.append((0, "", ""))
+            return
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            exe = os.path.basename(psutil_module.Process(pid).exe()).casefold()
+        except Exception:
+            # A matching window whose executable cannot be verified must also
+            # make the target ambiguous; never fall through to another window.
+            launchers.append((0, "", ""))
+            return
+        if exe in LAUNCHER_EXES:
+            launchers.append((int(hwnd), exe, title))
+    win32gui.EnumWindows(collect, None)
+    return launchers
+
+
 def _launcher_control_on_sta(invoke=False):
     """Inspect/click the official launcher; runs only on its persistent STA worker."""
     import win32gui
-    import win32process
-    import psutil
     try:
+        # Resolve the window first, while staying on the persistent STA worker.
+        # UIAutomation is initialized only after there is exactly one verifiable
+        # target; ambiguous or unknown state must never inspect or click a guess.
+        launchers = _visible_launcher_windows(win32gui)
+        if not launchers:
+            return {"ok": False, "launcher_found": False}
+        if len(launchers) != 1 or not launchers[0][0]:
+            # Never guess which launcher the user meant. Refuse both inspection
+            # and clicking until exactly one verifiable matching window is visible.
+            hwnds = [item[0] for item in launchers if item[0]]
+            return {"ok": False, "launcher_found": True, "ambiguous": True,
+                    "match_count": len(launchers), "hwnds": hwnds,
+                    "invoked": False,
+                    "reason": "multiple matching launcher windows are visible"
+                    if len(launchers) > 1 else "launcher window identity could not be verified"}
+        hwnd, exe, title = launchers[0]
         import comtypes.client
         uia_module = comtypes.client.GetModule("UIAutomationCore.dll")
         uia = comtypes.client.CreateObject(
             uia_module.CUIAutomation, interface=uia_module.IUIAutomation)
-        launchers = []
-        def collect(hwnd, _):
-            try:
-                if not win32gui.IsWindowVisible(hwnd):
-                    return
-                if win32gui.GetClassName(hwnd) != LAUNCHER_CLASS:
-                    return
-                title = win32gui.GetWindowText(hwnd) or ""
-                if LAUNCHER_TITLE not in title:
-                    return
-                _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                exe = os.path.basename(psutil.Process(pid).exe()).casefold()
-                if exe not in LAUNCHER_EXES:
-                    return
-                launchers.append((int(hwnd), exe, title))
-            except Exception:
-                return
-        win32gui.EnumWindows(collect, None)
-        if not launchers:
-            return {"ok": False, "launcher_found": False}
-        hwnd, exe, title = launchers[0]
         root = uia.ElementFromHandle(hwnd)
         condition = uia.CreatePropertyCondition(
             uia_module.UIA_ClassNamePropertyId, "GameStatusButton")
