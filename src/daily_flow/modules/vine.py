@@ -1,7 +1,12 @@
 """红藤秘弈 · 红蔷薇。每次仅根据当前客户区给出一个动作，不发送输入。"""
+import json
 import re
+from time import perf_counter_ns
+from uuid import uuid4
 
 from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score
+from src.daily_flow.modules.vine_plan import Strategy, read_round, read_scores
+from src.daily_flow.modules.vine_recog import read_hand, selection_matches
 
 KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'refresh', 'failed', 'items', 'again', 'again2', 'exit', 'exit_free', 'cost',
@@ -13,17 +18,6 @@ NEEDS = tuple('vine_' + k for k in (
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
 
 
-def _suit(frame, x, y):
-    # 大图案按颜色投票，避开牌角的小点数、重叠边缘和相邻手牌。
-    a = frame[y+21:y+110, x+5:x+77, :3].astype('int16')
-    b, g, r = [a[:, :, i] for i in range(3)]
-    counts = sorted(((int(mask.sum()), name) for mask, name in (
-        ((r-b > 38) & (r-g > 37), 'R'), ((g-r > 21) & (g-b > 7), 'G'),
-        ((b-r > 28) & (b-g > 17), 'B'), ((r-b > 40) & (g-b > 25) & (r-g < 60), 'Y'))))
-    if counts[-1][0] >= 400 and counts[-1][0] > 1.4*counts[-2][0]:
-        return counts[-1][1]
-
-
 def _one(hit, keys, prefix, region, threshold):
     found = [v for v in keys if hit(prefix+str(v), *region, threshold=threshold)]
     # 未选牌的最后一次出牌。旧模板有光标重叠，另用同格无遮挡的“1”复核。
@@ -31,47 +25,6 @@ def _one(hit, keys, prefix, region, threshold):
     if prefix == 'p' and 1 not in found and hit('p1_clear', 1235, 673, 1265, 710, threshold=.94):
         found.append(1)
     return found[0] if len(found) == 1 else None
-
-
-def _gray_card(frame, x, y):
-    """灰纹会流动，检查整张牌的灰度和纹理，不猜测被遮住的牌面。"""
-    import numpy as np
-    area = frame[y-13:y+141, x-10:x+73, :3].astype('int16')
-    if area.shape != (154, 83, 3):
-        return False
-    # 各段都应为中灰色，排除补牌时露出的桌布、空白卡面、黑色遮挡。
-    neutral = np.ptp(area, axis=2) <= 12
-    gray = area.mean(axis=2)
-    if neutral.mean() < .95 or not 65 <= gray.mean() <= 150 or not 15 <= gray.std() <= 55:
-        return False
-    for part in np.array_split(gray, 3):
-        if ((part > 45) & (part < 192)).mean() < .78 or part.std() < 10:
-            return False
-    # 连续纹路在横纵方向都存在，纯色蒙层或高频噪点不能作为牌位证据。
-    return all(1.5 < np.abs(np.diff(gray, axis=axis)).mean() < 24 for axis in (0, 1))
-
-
-def read_hand(frame, hit, count=8):
-    if count not in (8, 9):
-        return None
-    cards, raised = [], []
-    for i in range(count):
-        x = (546+110*i) if count == 8 else (534+98*i)
-        up = frame[753:777, x+29:x+62, :3].mean() > 210
-        y = 764 if up else 827
-        if up:
-            raised.append(i)
-        rank = _one(hit, RANKS, 's' if up else 'r', (x-33, y-28, x+32, y+29), .825)
-        suit = _suit(frame, x, y)
-        if not up and not rank and not suit and _gray_card(frame, x, y):
-            cards.append(MASKED)
-            continue
-        if not rank or not suit or rank+suit in cards:
-            return None
-        cards.append(rank+suit)
-    if len(raised) > 5 or count - cards.count(MASKED) < 5:
-        return None
-    return tuple(cards), tuple(raised)
 
 
 def _text(frame, task, box):
@@ -104,20 +57,49 @@ def tutorial_title(frame, task):
     return ''
 
 
+def skip_to_next(task):
+    config = getattr(task, 'config', {})
+    count = config.get('领取次数')
+    return (type(count) is int and count == 0 and config.get('通关后进入下一关') is True
+            and config.get('当前关为末关') is False)
+
+
+RETRY_OPTION = '失败重挑战次数'
+
+
+def free_retry(state, retries, limit):
+    """失败页只认三按钮布局中间的重新挑战，右侧为行程领奖。"""
+    point = state.get('again')
+    if (state.get('page') == 'result' and state.get('won') is False
+            and type(limit) is int and 0 <= retries < limit <= 4 and point
+            and 900 <= point[0] <= 1020 and 955 <= point[1] <= 1020):
+        return '重新挑战', point
+
+
 def _result(frame, task, hit):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
     if not lost and _text(frame, task, (798, 146, 1122, 259)) not in ('竞秘胜利', '竞秘成功'):
         return {'page': 'unknown'}
     if not lost:
+        if skip_to_next(task):
+            from src.daily_flow.modules.vine_skip import result_action
+            action = result_action(frame, task)
+            # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
+            if action == 'skip':
+                return {'page':'skip_reward', 'label':'跳过行程奖励', 'click':(799,989)}
+            if action == 'exit':
+                return {'page':'exit_win', 'label':'退出结算，前往下一关', 'click':(799,989)}
+            return {'page':'transition'}
         amount = re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
         if (amount and int(amount[1]) > 1
                 and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
             return {'page': 'stuck', 'label': f'竞秘成功，当前选中 {amount[1]} 份奖励，请手动选择领取或跳过'}
     again = None
-    if hit('exit', 536, 946, 714, 1031) and hit('cost', 1200, 891, 1410, 967):
+    cost = hit('cost', 1200, 891, 1410, 967)
+    if hit('exit', 536, 946, 714, 1031) and cost:
         again = hit('again', 848, 948, 1090, 1025, threshold=.84)
-    elif hit('exit_free', 595, 948, 811, 1020):
+    elif not cost and hit('exit_free', 595, 948, 811, 1020):
         again = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
     return {'page': 'result', 'won': not bool(lost), 'again': again, 'next': None, 'last': None}
 
@@ -125,16 +107,18 @@ def _result(frame, task, hit):
 def _stage(frame, match):
     """只用最下方免费开始/继续按钮。左侧结算、进度和侧栏奖励均不交给动作层。"""
     unknown = {'page': 'unknown'}
-    if not (match('stage_rose', 445, 793, 737, 944, threshold=.83)
-            and match('stage_rules', 1428, 154, 1608, 227)):
+    if not match('stage_rose', 445, 793, 737, 944, threshold=.83):
         return unknown
+    rules = match('stage_rules', 1428, 154, 1608, 227, threshold=.90)
     progress = match('stage_progress', 1570, 886, 1748, 949)
     finish = match('stage_finish', 1491, 946, 1627, 1030, threshold=.86)
     resume = match('stage_resume', 1692, 950, 1861, 1031, threshold=.86)
     begin = match('stage_begin', 1587, 950, 1750, 1031, threshold=.86)
-    if resume and progress and finish and not begin:
+    if rules and resume and progress and finish and not begin:
         label, point = '继续游戏', resume
-    elif begin and not (resume or progress or finish):
+    elif (begin and not (resume or progress or finish)
+          and (rules or match('stage_rules', 1428, 154, 1608, 227, threshold=.85))):
+        # 只放宽免费新开局；原有新帧确认、按钮位置和亮度检查仍生效。
         label, point = '开始竞秘', begin
     else:
         return unknown
@@ -151,8 +135,108 @@ class Player:
         self._key = self._choice = None
         self.read_pass = 0
         self.levels = {}
+        self.strategy = Strategy()
+        self._submitted = self._receipt = self._selecting = self._confirmed = None
+        self._numbers = {}
+        self._audit_run = uuid4().hex[:12]
+        self._audit_count = 0
+        self._audit = None
+        self._audit_log = None
+
+    def _emit_audit(self, event, state, *, after=None, reason=None):
+        audit = state.get('audit')
+        if not audit or not callable(self._audit_log):
+            return
+        before = state.get('scores')
+        observed = (after[0] - before[0] if before and after and after[1] == before[1]
+                    and state['action'] == 'play' and after[0] > before[0] else None)
+        payload = dict(audit, event=event, action=state['action'], slots=state['choice'],
+                       estimate=state['estimate'], score_before=before, score_after=after,
+                       observed_score_delta=observed, reason=reason)
+        # Diagnostic output must not affect receipts, navigation or action eligibility.
+        try:
+            self._audit_log('vine_score_audit ' + json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        except Exception:
+            pass
+
+    def _number_text(self, frame, task, box):
+        """同手牌连续点选时，数字区域逐像素未变才复用 OCR。"""
+        x,y,r,b = box
+        if not hasattr(frame, '__array_interface__'):
+            return _text(frame, task, box)
+        pixels = frame[y:b,x:r,:3].tobytes()
+        cached = self._numbers.get(box)
+        if self._selecting and cached and cached[0] == pixels:
+            return cached[1]
+        text = _text(frame, task, box)
+        if text == '9/9' or read_scores(text):
+            self._numbers[box] = pixels, text
+        else:
+            self._numbers.pop(box, None)
+        return text
+
+    def selection_confirmed(self, state):
+        return self._confirmed is state
+
+    @staticmethod
+    def incomplete_hand(state):
+        return state.get('page') == 'unknown' and state.get('reason') in (
+            '手牌未读全', '出牌按钮未确认', '出牌或弃牌剩余次数未读全', '我方或对方分数未确认')
+
+    def confirm_hand(self, state):
+        self.strategy.receipt(state, self.levels)
+        self._key = None
+
+    def new_round(self):
+        self.strategy.seen.clear()
+        self.strategy.round = self.strategy.money = self.strategy.target = None
+        self._key = None
+
+    def after_click(self, state):
+        """只登记输入意图。新牌和次数变化、回合胜利才能确认出牌。"""
+        page = state['page']
+        self._selecting = self._confirmed = None
+        if page == 'hand' and state['click'][1] == 692:
+            self._numbers.clear()
+            self._submitted = state
+            self._receipt = None
+            self._emit_audit('submitted', state)
+        elif page == 'hand':
+            self._selecting = state
+        elif page in ('round_win', 'win_settle', 'shop', 'round'):
+            if self._submitted and self._submitted['action'] == 'play':
+                self._emit_audit('receipt', self._submitted, reason='terminal_no_comparable_score')
+                self.confirm_hand(self._submitted)
+                self.strategy.won_round(self._submitted['discards'])
+            self._submitted = self._receipt = None
+            if page in ('shop', 'round'):
+                self.new_round()
+
+    def _dealt(self, cards, raised, discards, plays, scores):
+        old = self._submitted
+        if not old:
+            return True
+        playing = old['action'] == 'play'
+        if (raised or plays != old['plays'] - int(playing)
+                or discards != old['discards'] - int(not playing)
+                or any(old['cards'][i] in cards for i in old['choice'])
+                or (old['scores'] and (not scores or scores[1] != old['scores'][1]
+                    or (scores[0] <= old['scores'][0] if playing else scores[0] != old['scores'][0])))):
+            self._receipt = None
+            return False
+        current = cards, discards, plays, scores
+        if current != self._receipt:
+            self._receipt = current
+            return False
+        self._emit_audit('receipt', old, after=scores,
+                         reason='stable_same_target' if old['scores'] and scores else 'score_unavailable')
+        self.confirm_hand(old)
+        self._submitted = self._receipt = None
+        return True
 
     def step(self, frame, task, hit):
+        self._audit_log = getattr(getattr(task, 'logger', None), 'info', None)
+        self._confirmed = None
         unknown = {'page': 'unknown'}
         if frame is None or frame.shape[:2] != (1080, 1920):
             return unknown
@@ -221,7 +305,7 @@ class Player:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
         count = 8 if match('size', 897, 979, 1031, 1048, threshold=.83) else None
-        if count is None and _text(frame, task, (897, 979, 1031, 1048)) == '9/9':
+        if count is None and self._number_text(frame, task, (897, 979, 1031, 1048)) == '9/9':
             count = 9
         if (count is None
                 or not match('order', 282, 853, 431, 946, threshold=.82)
@@ -239,17 +323,39 @@ class Player:
         plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .84)
         if discards is None or plays is None:
             return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
-        key = cards, discards, plays, tuple(sorted(self.levels.items()))
+        scores = read_scores(self._number_text(frame, task, (1496, 137, 1896, 181)))
+        if not scores and callable(getattr(task, 'ocr', None)):
+            scores = read_scores(self._number_text(frame, task, (1496, 132, 1896, 181)))
+            if not scores:
+                return {'page': 'unknown', 'reason': '我方或对方分数未确认'}
+        if scores and scores[0] >= scores[1]:
+            return {'page': 'transition'}
+        if not self._dealt(cards, raised, discards, plays, scores):
+            return {'page': 'transition'}
+        key = cards, discards, plays, scores, tuple(sorted(self.levels.items()))
         if key != self._key:
-            scores = _text(frame, task, (1496, 137, 1882, 181))
-            nums = re.findall(r'\d+', scores)
-            needed = int(nums[1])-int(nums[0]) if len(nums) == 2 and '我方' in scores and '对方' in scores else None
-            self._choice = choose(cards, discards, plays, needed, levels=self.levels)
+            needed = scores[1] - scores[0] if scores else None
+            self.strategy.target = scores[1] if scores else None
+            if self.strategy.round is None:
+                self.strategy.round = read_round(_text(frame, task, (1627, 63, 1741, 107)))
+            if self.strategy.money is None:
+                money = _text(frame, task, (330, 38, 430, 92))
+                if re.fullmatch(r'[0-9]{1,3}', money) and int(money) <= 150:
+                    self.strategy.money = int(money)
+            started = perf_counter_ns()
+            self._choice = self.strategy.decide(cards, discards, plays, needed, self.levels)
+            self._audit_count += 1
+            self._audit = dict(id=f'{self._audit_run}:{self._audit_count}',
+                               round=self.strategy.round, cards=cards, plays=plays, discards=discards,
+                               levels=dict(self.levels), knowers=[dict(k) for k in self.strategy.knowers],
+                               decision_ms=round((perf_counter_ns() - started) / 1e6, 3),
+                               decision=self.strategy.decision_trace)
             if callable(getattr(task, 'info_set', None)):
                 hidden = '、'.join(str(i+1) for i, card in enumerate(cards) if card == MASKED)
                 skipped = f'跳过灰纹牌第{hidden}张，' if hidden else ''
                 task.info_set('牌局决策', skipped + f'还差 {needed if needed is not None else "未知"}，'
                               f'出牌余 {plays}，弃牌余 {discards}，{self._choice[2]} 估分 {self._choice[3]}')
+                task.info_set('已核实知情者', '、'.join(k['name'] for k in self.strategy.knowers) or '无')
             self._key = key
         action, chosen, kind, points = self._choice
         wanted = set(chosen)
@@ -269,6 +375,14 @@ class Player:
             if frame[675:705, 1101:1141, :3].mean() < 151:
                 return unknown
             point, label = (1117, 692), '出牌·'+kind
-        return {'page': 'hand', 'click': point, 'label': label, 'cards': cards, 'selected': raised,
-                'hand_size': len(cards),
-                'choice': chosen, 'action': action, 'kind': kind, 'estimate': points, 'plays': plays, 'discards': discards}
+        state = {'page': 'hand', 'click': point, 'label': label, 'cards': cards, 'selected': raised,
+                 'hand_size': len(cards), 'scores': scores, 'choice': chosen, 'action': action,
+                 'kind': kind, 'estimate': points, 'plays': plays, 'discards': discards,
+                 'audit': self._audit}
+        # 原画面未变化时只允许循环有限重试原牌。其余情况必须逐张确认，
+        # 包括最后一张；不能因实际选牌恰好与期望相同就认定画面可靠。
+        if self._selecting and self._selecting != state:
+            if not selection_matches(frame, self._selecting, state):
+                return {'page': 'unknown', 'reason': '选牌后牌面、位置或次数不一致，未提交'}
+            self._confirmed = state
+        return state

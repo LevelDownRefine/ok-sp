@@ -32,49 +32,38 @@ def read_pass(frame, task, hit):
             return Snapshot()
         tab = hit('pass_tasks_tab', 850, 27, 931, 103, threshold=.86)
         active, other = TRACK, TASKS
-        checked = bool(hit('pass_free_check', 226, 431, 303, 497, threshold=.86))
-        locked_next = hit('pass_lock', 398, 393, 453, 451, threshold=.85)
-        # 绶带和背景会动。核对固定徽章、下一档锁扣和当前等级卡，滑动中不提交。
-        if not locked_next or abs(locked_next[0]-425) > 5:
-            return Snapshot()
-        positive = track_dot and not checked
-        negative = not track_dot and checked
     else:
         if not (hit('pass_tasks_on', 831, 14, 935, 114, threshold=.84)
                 and hit('pass_daily', 62, 414, 270, 489)):
             return Snapshot()
         tab = hit('pass_track_tab', 760, 25, 836, 102, threshold=.86)
         active, other = TASKS, TRACK
-        weekly_dot = _red(frame, 407, 516)
-        # 已见样本是当日四行已领、本周红点待收。单靠下方文字不提交。
-        checked = all(hit('pass_done', 1642, y-29, 1740, y+29)
-                      and hit('pass_tick', 1485, y-30, 1558, y+30, threshold=.86)
-                      for y in (434, 548, 662, 776))
-        positive = tasks_dot and weekly_dot and checked
-        negative = not tasks_dot and not weekly_dot and checked
     if not tab:
         return Snapshot()
-    xp = read_pass_xp(frame, task, bool(track))
-    if xp is None:
-        return Snapshot()
+    xp = read_pass_xp(frame, task, bool(track)) or (None, None, None)
     button = hit('pass_collect', 1314, 950, 1498, 1025, threshold=.91)
     left = frame[973:1006, 1290:1335, :3].mean()
     right = frame[972:1005, 1475:1515, :3].mean()
     targets = [Target(other + '_tab', tab)]
-    state = 'unknown'
-    if positive and button and max(left, right) < 50:
+    state = proof = 'unknown'
+    # 两个页签各自看原生黑色一键收取按钮。红点、其它任务行和经验不决定能否点。
+    if button and max(left, right) < 50:
         targets.append(Target(active + '_claim', button))
-        state = 'ready'
-    elif negative and not button and min(left, right) > 175:
-        state = 'done'
-    return page(active, targets, (state, *xp, track_dot, tasks_dot))
-
+        state, proof = 'ready', 'active_bulk'
+    elif not button and min(left, right) > 175:
+        state, proof = 'done', 'inactive_bulk'
+    return page(active, targets, (state, *xp, track_dot, tasks_dot, proof))
 
 def verified(before, after):
     if (before.page not in (TASKS, TRACK) or before.page != after.page
-            or len(before.payload) != 6 or len(after.payload) != 6
+            or len(before.payload) not in (6, 7) or len(after.payload) != len(before.payload)
             or not before.target(before.page + '_claim') or after.target(after.page + '_claim')):
         return False
+    if len(before.payload) == 7:
+        # 实机两次相同的新帧必须证明同页黑色按钮已不可用。
+        # 周经验已封顶或 OCR 缺字段时，不把经验不变当作失败/重试条件。
+        return (before.payload[0] == 'ready' and after.payload[0] == 'done'
+                and before.payload[6] == 'active_bulk' and after.payload[6] == 'inactive_bulk')
     state, level, xp, weekly, track_dot, tasks_dot = before.payload
     result, new_level, new_xp, new_weekly, new_track, new_tasks = after.payload
     if state != 'ready' or result != 'done':

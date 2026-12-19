@@ -282,6 +282,30 @@ class DailyFlowTests(unittest.TestCase):
         self.assertIn('超过总超时', report.modules[0].note)
         self.assertNotEqual(report.overall_status, 'completed')
 
+    def test_recovery_verifies_next_entry_and_never_retries_failed_module(self):
+        for recovery, expected in (('home',1), ('menu',1), (None,0)):
+            first = FakeModule('a','A',10,error=RuntimeError('失败'))
+            next_step = FakeModule('b','B',20)
+            next_step.supports_menu = True
+            visited = []
+            task = SimpleNamespace(recover_daily=lambda module,lease,gateway: visited.append(module) or recovery)
+            r = DailyOrchestrator(task,[first,next_step],self.gateway,
+                                  config={'自动执行授权':True},lease_manager=self.manager).run()
+            self.assertEqual(first.calls,1)
+            self.assertEqual(next_step.calls,expected)
+            self.assertEqual(visited,[next_step])
+            self.assertEqual(r.overall_status,'failed' if expected else 'not_returned')
+
+    def test_uncertain_result_blocks_recovery_even_when_on_home(self):
+        first = FakeModule('a','A',10,ModuleResult('a',ModuleStatus.UNCERTAIN,returned_home=True))
+        next_step = FakeModule('b','B',20)
+        def recover(*args):
+            self.fail('提交待核验时不可调用恢复')
+        r = DailyOrchestrator(SimpleNamespace(recover_daily=recover),[first,next_step],self.gateway,
+                              config={'自动执行授权':True},lease_manager=self.manager).run()
+        self.assertTrue(r.pending)
+        self.assertEqual(next_step.calls,0)
+
     def test_report_schema_observation_and_save(self):
         report = DailyReport.create()
         report.modules.append(ModuleResult('estate', ModuleStatus.COMPLETED, '城市地产',

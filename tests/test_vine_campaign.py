@@ -1,0 +1,152 @@
+"""隔离的原生活动循环。只提供内存画面和模拟点击。"""
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.activities import run_activity
+from src.daily_flow.modules import vine
+
+
+class CampaignTests(unittest.TestCase):
+    def setUp(self):
+        self.window = NS(hwnd=3)
+        self.executor = NS(method=NS(hwnd_window=self.window), feature_set=Mock(), _last_frame_time=0)
+        self.native = NS(hwnd_window=self.window, target=3, size=(1920,1080), point=None,
+                         check=Mock(), click_client=Mock(side_effect=self.click))
+        self.settings = {'领取次数':0, '当前关为末关':False, '通关后进入下一关':True,
+                         '末关额外次数':0, '总超时（秒）':100, vine.RETRY_OPTION:1}
+        self.task = NS(executor=self.executor, next_frame=self.capture, config=self.settings,
+                       ocr=Mock(return_value=[NS(name='重新挑战')]), sleep=Mock(), info_set=Mock())
+        self.done = dict(page='stuck', label='结束')
+        self.start = dict(page='round', label='回合开始', click=(960,969))
+        self.end = dict(page='result', won=False, again=(965,988))
+        self.journal = NS(assert_clear=Mock(), begin=Mock(), has_pending=Mock(return_value=False))
+        self.inputs = []
+        self.players = []
+
+    def capture(self):
+        self.executor._last_frame_time += 1
+        return np.zeros((1080,1920,3), np.uint8)
+
+    def click(self, key, point, guard):
+        guard()
+        self.native.point = point
+        guard()
+        self.inputs.append((key, point))
+        self.native.point = None
+
+    def simulate(self, states):
+        stream = iter(states)
+        def player():
+            p = vine.Player()
+            p.step = Mock(side_effect=lambda *a: next(stream, self.done))
+            self.players.append(p)
+            return p
+        with acquire_window_lease() as lease:
+            return run_activity(self.task, self.native, lease, self.journal, 'vine', player, ())
+
+    def test_consecutive_failure_limit_and_new_run(self):
+        result = self.simulate([self.start]*2 + [self.end]*3 + [self.start]*2 + [self.end]*3)
+        self.assertIn('重挑战', result)
+        self.assertEqual([k for k, _ in self.inputs], ['activity_round','activity_result','activity_round'])
+        self.assertEqual(len(self.players), 2)
+        self.journal.begin.assert_not_called()
+
+    def test_no_retry_on_unverified_page_or_at_start(self):
+        for point in ((1213, 989), (965, 900), None):
+            self.assertIsNone(vine.free_retry(dict(self.end, again=point), 0, 1))
+        for limit in (False, True, 0, 5, -1, '1'):
+            self.assertIsNone(vine.free_retry(self.end, 0, limit))
+        self.simulate([self.end]*3)
+        self.assertFalse(self.inputs)
+
+    def test_reward_cannot_replace_retry_on_hover(self):
+        changed = dict(self.end, again=(1213, 989))
+        with self.assertRaises(RuntimeError):
+            self.simulate([self.start]*2 + [self.end]*2 + [changed])
+        self.assertEqual(self.inputs, [('activity_round', (960,969))])
+
+    def test_recheck_selection_before_submit(self):
+        hand = dict(page='hand', cards=tuple('aR aB kG qR tY 8Y 5G 3B'.split()),
+                    hand_size=8, selected=(0, 1), choice=(0, 1), action='play', plays=3,
+                    discards=1, scores=(123, 6000), label='出牌·成对', click=(1117,692))
+        with self.assertRaises(RuntimeError):
+            self.simulate([hand, hand, dict(hand, selected=(0, 3))])
+        self.assertFalse(self.inputs)
+        self.assertIsNone(self.players[0]._submitted)
+
+    def test_confirmed_selection_uses_next_hover_frame_and_checks_for_change(self):
+        hand = dict(page='hand', cards=tuple('aR aB kG qR tY 8Y 5G 3B'.split()),
+                    hand_size=8, selected=(), choice=(0, 1), action='play', plays=3,
+                    discards=1, scores=(123, 6000), label='选择第1张', click=(581,965))
+        second = dict(hand, selected=(0,), label='选择第2张', click=(691,965))
+        with patch.object(vine.Player, 'selection_confirmed', side_effect=lambda s: s == second):
+            self.simulate([hand]*3 + [second]*2)
+            self.assertEqual(self.inputs, [('activity_hand',(581,965)),('activity_hand',(691,965))])
+            self.inputs.clear()
+            with self.assertRaisesRegex(RuntimeError,'牌面或选中位置变化'):
+                self.simulate([hand]*3 + [second, dict(second, scores=(124,6000))])
+            self.assertEqual(self.inputs, [('activity_hand',(581,965))])
+
+    def test_strategy_reaches_shop_only_when_enabled(self):
+        shop = dict(page='shop', label='下一回合', click=(1209,968))
+        with patch('src.daily_flow.modules.vine_shop.handle_shop', return_value={}) as handle:
+            self.simulate([shop]*3)
+            handle.assert_not_called()
+            self.settings['使用秘密线索升级牌型'] = True
+            self.simulate([shop]*5)
+            handle.assert_called_once()
+            self.assertIs(handle.call_args.kwargs['strategy'], self.players[-1].strategy)
+
+    def test_old_shop_record_does_not_block_ending_shop_or_a_confirmed_new_game(self):
+        shop = dict(page='shop', label='下一回合', click=(1209,968))
+        stage = dict(page='stage', label='开始竞秘', click=(1668,990))
+        hand = dict(page='hand', cards=('aR','aB','kG','qR','tY','8Y','5G','3B'), hand_size=8)
+        active = [True]
+        def archive():
+            active[0] = False
+            return True
+        local = NS(has_pending=lambda:active[0],archive_vine_shop_after_new_game=Mock(side_effect=archive))
+        self.journal.vine_shop = lambda:local
+        self.settings['使用秘密线索升级牌型'] = True
+        with patch('src.daily_flow.modules.vine_shop.handle_shop', return_value={}) as handle:
+            self.simulate([shop]*5)
+            handle.assert_not_called()
+            local.archive_vine_shop_after_new_game.assert_not_called()
+            self.assertIn(('activity_shop',(1209,968)),self.inputs)
+            self.simulate([stage]*2+[hand]*2+[shop]*4)
+            local.archive_vine_shop_after_new_game.assert_called_once()
+            handle.assert_called_once()
+
+    def test_hover_rereads_only_incomplete_card_without_reclick_or_submit(self):
+        hand = dict(page='hand', cards=tuple('jG 9G 7G 5R 4Y 4B 2R 2B'.split()),
+                    hand_size=8, selected=(0,), choice=(0,4,5,6,7), action='play', plays=3,
+                    discards=2, scores=(4225,8000), label='选择第5张', click=(1021,965))
+        unread = dict(page='unknown',reason='手牌未读全')
+        self.simulate([hand,hand,unread,dict(page='unknown',reason='出牌或弃牌剩余次数未读全'),
+                       dict(page='unknown',reason='我方或对方分数未确认'),hand])
+        self.assertEqual(self.inputs,[('activity_hand',(1021,965))])
+        self.assertEqual(self.players[0].read_pass,0)
+        self.inputs.clear()
+        for changed in (dict(hand,selected=(0,2)), dict(hand,plays=2), dict(page='result'), unread):
+            with self.assertRaisesRegex(RuntimeError,'未提交'):
+                self.simulate([hand,hand,unread,unread,unread,changed,hand])
+            self.assertFalse(self.inputs)
+        submit = dict(hand,selected=hand['choice'],click=(1117,692),label='出牌·双发')
+        with self.assertRaisesRegex(RuntimeError,'未提交'):
+            self.simulate([submit,submit,unread,submit])
+        self.assertFalse(self.inputs)
+
+    def test_hover_never_rereads_a_conflicting_selection(self):
+        hand = dict(page='hand', cards=tuple('jG 9G 7G 5R 4Y 4B 2R 2B'.split()),
+                    hand_size=8,selected=(0,),choice=(0,4,5,6,7),action='play',plays=3,
+                    discards=2,scores=(4225,8000),label='选择第5张',click=(1021,965))
+        conflict = dict(page='unknown',reason='选牌后牌面、位置或次数不一致，未提交')
+        with self.assertRaisesRegex(RuntimeError,'未提交'):
+            self.simulate([hand,hand,dict(page='unknown',reason='出牌按钮未确认'),conflict,hand])
+        self.assertEqual(self.players[0].step.call_count,4)
+        self.assertEqual(self.players[0].read_pass,0)
+        self.assertFalse(self.inputs)

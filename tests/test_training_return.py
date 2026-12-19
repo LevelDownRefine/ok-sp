@@ -24,7 +24,7 @@ class ReturnTests(TestCase):
         self.native = NS(hwnd_window=window, target=19, size=(1920, 1080), check=Mock(),
                          send_reward_esc=lambda guard: self.record('esc', guard),
                          click_client=lambda key, point, guard: self.record((key, point), guard))
-        ex = NS(method=NS(hwnd_window=window), interaction=NS(estate_input=lambda: self.native),
+        ex = NS(method=NS(hwnd_window=window), interaction=NS(foreground_input=lambda: self.native),
                 check_enabled=Mock(), _last_frame_time=0, feature_set=Mock())
         def frame():
             ex._last_frame_time += 1

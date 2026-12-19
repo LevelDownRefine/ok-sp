@@ -4,7 +4,8 @@ import re
 
 from src.vision import private_screenshot
 
-VERSION = 'v0.0.29'
+VERSION = 'v0.0.31'
+# 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
 # 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
@@ -23,7 +24,7 @@ def game_window(windows, class_name):
     return matches[0]
 
 
-def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics=False) -> dict:
+def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics=False, child_session=None) -> dict:
     exe = exe.strip()
     if not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+\.exe', exe, re.I):
         raise ValueError('请填写任务管理器中的实际进程文件名（含 .exe），不要填写路径。')
@@ -67,7 +68,16 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics
                           ['src.tasks.DailyInspectionTask', 'DailyInspectionTask'],
                           ['src.tasks.EstateTask', 'EstateTask']],
         'trigger_tasks': [],
+        **({'child_session': child_session} if child_session is not None else {}),
     }
+
+
+def child_session_config(resolution=(1920, 1080)) -> dict:
+    """Opt-in configuration enabling ok-script's child-session capture and agent."""
+    if not (isinstance(resolution, (tuple, list)) and len(resolution) == 2
+            and all(type(n) is int for n in resolution) and resolution in ((1920, 1080),)):
+        raise ValueError('子会话当前仅开放已核对的 1920×1080 分辨率')
+    return {'resolution': tuple(resolution)}
 
 
 def config_from_env() -> dict:

@@ -111,12 +111,14 @@ class ReconnectTests(unittest.TestCase):
     def test_reconnect_only_before_first_module(self):
         adapter = windows.地产前台键鼠(self.capture,self.win)
         with patch.object(og,'executor',SimpleNamespace(is_executor_thread=lambda: True)), \
-             patch.object(live,'LiveInput') as create:
+             patch.object(live,'LiveInput') as create, \
+             patch('src.estate_input.EstateInput') as estate:
             adapter.on_run()
-            adapter.estate_input()
+            adapter.foreground_input()
             create.assert_called_with(self.capture,refresh=True)
             adapter.estate_input()
-            create.assert_called_with(self.capture,refresh=False)
+            estate.assert_called_with(self.capture,refresh=False)
+            self.assertEqual(create.call_count, 1)
         live.refresh_binding(self.capture)
         self.assertEqual(live._selected,self.current)
         driver = SimpleNamespace(identity=self.current,target=20)

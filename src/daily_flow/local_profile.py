@@ -2,9 +2,8 @@
 import json
 from pathlib import Path
 
-from src.daily_flow.modules.reward_ui import (
-    Feature, Profile, PC, LOCKED, OBSERVE_SIGNIN, SINGLE_CLAIM_MANUAL_DISMISS,
-)
+from src.daily_flow.modules.reward_ui import Profile, PC, LOCKED, OBSERVE_SIGNIN, SINGLE_CLAIM_MANUAL_DISMISS
+from src.daily_flow.template_match import Feature
 
 DEFAULT_PROFILE_PATH = Path('configs/daily-test-profile.json')
 BUNDLED_MANIFEST = Path(__file__).resolve().parents[2] / 'assets/templates.sha256'

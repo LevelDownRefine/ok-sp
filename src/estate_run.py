@@ -17,10 +17,11 @@ def button(action, boxes):
 
 
 class EstateRun:
-    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None):
+    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False):
         self.session = EstateSession()
         self.stop_uncertain = stop_uncertain
         self.allow_single_column_extra = allow_single_column_extra
+        self.income_status_only = income_status_only
         self.skipped_cooldown = False
         self.incomplete_evidence = False
         self.expected = HOME
@@ -44,6 +45,7 @@ class EstateRun:
         if self.finished:
             return
         previous = self.session.last
+        previous_time = self.session.last_time
         stable = self.session.feed(view, now).page
         if now >= self.deadline:
             if self.pending:
@@ -58,6 +60,18 @@ class EstateRun:
             return
         if self.expected == HOME and not self.returning and stable == MENU:
             self.expected = MENU
+        if self.income_status_only and self.pending == INCOME:
+            old = self.before
+            if (old is not None and old.ready and old.stage is not None and previous is not None
+                    and previous_time is not None and self.expected == ESTATE
+                    and all(v.page == ESTATE and v.stage == old.stage and not v.available
+                            and v.amount == (0, 0) and v.cooldown is not None and v.cooldown > 0
+                            for v in (previous, view))
+                    and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
+                self.notes.append('普通收益已清零并进入冷却 ' + clock(view.cooldown) + '；未逐笔核对金额。')
+                self.pending = None
+                return self._leave(now)
+            return
         if stable == UNKNOWN or stable != self.expected:
             return
         if self.returning:
