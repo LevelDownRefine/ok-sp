@@ -17,8 +17,8 @@ class DistributionTests(TestCase):
         from main import register_tasks
         activities = ['CoffeeTask', 'VineTask', 'RidingTask']
         for flags, names in [
-                ({}, ['DailyUnifiedTask', 'GameEstateTask', *activities, 'CombatTask', 'TrainingTask', 'HotelTask']),
-                ({'activities':True}, activities), ({'combat':True}, ['CombatTask'])]:
+                ({}, ['LauncherTask', 'DailyUnifiedTask', 'GameEstateTask', *activities, 'CombatTask', 'TrainingTask', 'HotelTask']),
+                ({'activities':True}, ['LauncherTask', *activities]), ({'combat':True}, ['LauncherTask', 'CombatTask'])]:
             config = build_config('test.exe')
             with patch.object(Path, 'glob', return_value=iter(())):
                 register_tasks(config, **flags)

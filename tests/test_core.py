@@ -38,6 +38,7 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(config['mcp']['enabled'])
         self.assertEqual(config['trigger_tasks'], [])
         self.assertEqual(config['onetime_tasks'], [
+            ['src.tasks.LauncherTask', 'LauncherTask'],
             ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
             ['src.tasks.AutoEstateTask', 'GameEstateTask']])
         self.assertEqual(build_config('test.exe', diagnostics=True)['onetime_tasks'], [

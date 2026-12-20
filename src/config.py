@@ -57,7 +57,8 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics
         'template_matching': {'coco_feature_json': 'assets/features.json', 'template_folder': 'assets/templates'},
         'about': 'QQ 交流群 698130590\n基于 ok-script（Copyright 2026 ok-oldking）\nhttps://github.com/ok-oldking/ok-script',
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
-        'onetime_tasks': [['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
+        'onetime_tasks': [['src.tasks.LauncherTask', 'LauncherTask'], 
+                          ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
                           ['src.tasks.AutoEstateTask', 'GameEstateTask']] if not diagnostics else [
                           ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],

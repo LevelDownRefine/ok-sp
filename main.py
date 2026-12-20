@@ -46,11 +46,13 @@ def register_tasks(config, *, combat=False, activities=False):
     tasks = config['onetime_tasks']
     if not any(item[1] == 'GameEstateTask' for item in tasks):
         return
+    launcher = [t for t in tasks if t[1] == 'LauncherTask']
     if combat:
-        config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
+        config['onetime_tasks'] = launcher + [['src.tasks.CombatTask', 'CombatTask']]
         return
     if activities:
         tasks.clear()
+        tasks.extend(launcher)
     # 入口不依赖目录扫描。各任务运行时仍由 OK 校验必需的模板。
     for name in ('CoffeeTask', 'VineTask', 'RidingTask'):
         tasks.append(['src.tasks.ActivityTask', name])
@@ -76,6 +78,12 @@ def main():
     if '--tools' in sys.argv:
         sys.argv.remove('--tools')
         config = choose(tools=True)
+    elif '-t' in sys.argv or '--task' in sys.argv:
+        # 命令行指定任务时跳过等待游戏窗口的 GUI（游戏可能还没启动）。
+        # 保留 sys.argv 里的 -t，交给 OK 框架解析并自动执行对应任务。
+        from src.config import GAME_EXE, GAME_CLASS, build_config
+        config = build_config(GAME_EXE, GAME_CLASS)
+        register_tasks(config)
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
     else:

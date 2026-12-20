@@ -38,6 +38,7 @@ NEEDS_PLATFORM = {
     'src.tasks.DailyUnifiedTask': 'OK BaseTask',
     'src.tasks.EstateTask': 'OK BaseTask',
     'src.tasks.HotelTask': 'OK BaseTask',
+    'src.tasks.LauncherTask': 'OK BaseTask、启动器进程检测',
     'src.tasks.MailReadTask': 'OK BaseTask',
     'src.tasks.PreviewTask': 'OK BaseTask',
     'src.tasks.ScreenReadTask': 'OK BaseTask',
