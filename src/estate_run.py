@@ -9,6 +9,11 @@ TARGETS = {CITY: (318, 552, 507, 623), '地产': (414, 556, 631, 619),
            BONUS: (82, 351, 163, 459), INCOME: (317, 96, 428, 129)}
 
 
+def _accrual_cap(rate: int) -> int:
+    """单栏在点击与结算间隙允许的最大自然新增量（按每分钟速率设上限）。"""
+    return 0 if rate <= 0 else min(rate, max(10, rate // 5))
+
+
 def button(action, boxes):
     x, y, r, b = TARGETS[action]
     points = [(round(a.x+a.width/2), round(a.y+a.height/2)) for a in boxes if a.name == action]
@@ -100,17 +105,20 @@ class EstateRun:
             if self.session.verified and change == old.amount:
                 self.notes.append(self.session.receipt.rstrip('。') + ' ' + clock(view.cooldown))
             elif (self.stop_uncertain and self.allow_single_column_extra is not False
-                    and self.session.before == old and all(old.amount)
+                    and self.session.before == old and any(old.amount)
                     and None not in change and view.amount == (0, 0) and not view.available
                     and old.rate == view.rate and old.stage == view.stage
                     and old.milestone == view.milestone and old.milestone_ready == view.milestone_ready
+                    and previous is not None and previous.cooldown is not None
                     and view.cooldown is not None and 0 < view.cooldown < previous.cooldown
-                    and sum(change) == sum(old.amount) + 1
-                    and all(d == a or (d == a + 1 and rate > 0)
+                    and any(d > a for d, a in zip(change, old.amount))
+                    and all(0 <= d - a <= _accrual_cap(rate)
                             for d, a, rate in zip(change, old.amount, old.rate))):
-                # 用户实机确认过单栏多 1。保留实际差额，不把它报告为精确相等。
+                extra = tuple(d - a for d, a in zip(change, old.amount))
+                # 点击至结算间隙可能伴随自然跳数。按各栏正速率约束上限，保留实际差额。
+                detail = '一栏多 1' if sum(extra) == 1 else f'结算前新增 {pair(extra)}'
                 self.notes.append(f'普通收益已清零，预览 {pair(old.amount)}，余额增量 {pair(change)}，'
-                                  f'一栏多 1，冷却递减至 {clock(view.cooldown)}。')
+                                  f'{detail}，冷却递减至 {clock(view.cooldown)}。')
             else:
                 return
             self.pending = None

@@ -42,6 +42,6 @@ def result_action(frame, task):
             and '需要耗费空闲行程领取' in description):
         return 'skip'
     if (left == '退出' and right == '重新挑战' and right_style == 'dark'
-            and not (quantity or description or cost)):
+            and not (preview or '/' in quantity or description or cost)):
         return 'exit'
     return None

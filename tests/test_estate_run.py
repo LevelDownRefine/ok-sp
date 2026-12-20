@@ -76,17 +76,32 @@ class EstateRunTests(unittest.TestCase):
 
     def test_one_extra_requires_other_column_and_decreasing_cooldown(self):
         self.runflow.stop_uncertain = True
-        start = replace(self.mid, amount=(51, 12), rate=(5, 1))
+        start = replace(self.mid, amount=(51, 12), rate=(5, 0))
         paid = replace(self.paid, balance=(152, 82), rate=start.rate)
         self.show(start, paid)
         self.assertEqual(self.runflow.pending, INCOME)
-        for balance in [(150, 82), (153, 82), (152, 83), (152, None)]:
+        for balance in [(150, 82), (157, 82), (152, 83), (152, None)]:
             self.show(replace(paid, balance=balance), replace(paid, balance=balance, cooldown=297))
             self.assertEqual(self.runflow.pending, INCOME)
         self.show(paid, replace(paid, cooldown=297))
         self.back()
         self.assertEqual(self.keys[3:-3], [INCOME])
         self.assertIn('一栏多 1', self.runflow.report())
+
+    def test_multi_column_accrual_within_rate_cap(self):
+        self.runflow.stop_uncertain = True
+        start = replace(self.mid, amount=(2370, 138), rate=(103, 6), balance=(152987, 43332), stage=6)
+        paid = replace(self.paid, balance=(155362, 43474), rate=start.rate, stage=6)
+        self.show(start, paid)
+        self.assertEqual(self.runflow.pending, INCOME)
+        # 超过速率上限（左 > 20 或右 > 6）仍拒绝核验
+        for balance in [(155383, 43474), (155362, 43477)]:
+            self.show(replace(paid, balance=balance), replace(paid, balance=balance, cooldown=297))
+            self.assertEqual(self.runflow.pending, INCOME)
+        self.show(paid, replace(paid, cooldown=297))
+        self.back()
+        self.assertEqual(self.keys[3:-3], [INCOME])
+        self.assertIn('结算前新增 5 / 4', self.runflow.report())
 
     def test_status_only_income_accepts_real_nine_difference_and_balance_ocr_drop(self):
         self.runflow.income_status_only = True

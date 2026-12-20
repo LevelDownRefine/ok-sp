@@ -308,12 +308,14 @@ class Player:
             prompt = match('summary_blank', 779, 939, 1139, 1057, threshold=.81)
             if (match('summary_score', 610, 467, 860, 586, threshold=.84)
                     and match('summary_type', 1082, 469, 1306, 572, threshold=.84)
-                    and prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021
                     and not match('cost', 1200, 891, 1410, 967)
                     and (failed or _text(frame, task, (880, 175, 1048, 225)) in ('竞秘成功', '竞秘胜利'))):
-                self._key = None
-                return {'page': 'loss_summary' if failed else 'win_summary', 'click': prompt,
-                        'label': ('竞秘失败' if failed else '竞秘成功')+' · 点击空白继续'}
+                if not prompt and _text(frame, task, (779, 975, 1139, 1045)) == '点击空白处继续':
+                    prompt = (960, 1004)
+                if prompt and 936 <= prompt[0] <= 984 and 986 <= prompt[1] <= 1021:
+                    self._key = None
+                    return {'page': 'loss_summary' if failed else 'win_summary', 'click': prompt,
+                            'label': ('竞秘失败' if failed else '竞秘成功')+' · 点击空白继续'}
             return unknown
         if match('stage_title', 62, 13, 284, 131):
             def stage_action(*args, **kwargs):
@@ -339,8 +341,8 @@ class Player:
         if match('win_banner', 301, 454, 597, 562, threshold=.83):
             # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
             # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
-            prompt = match('blank', 800, 911, 1143, 1012, threshold=.81)
-            if not match('win_clue', 1233, 397, 1540, 502, threshold=.85):
+            prompt = match('blank', 800, 911, 1143, 1012, threshold=.76)
+            if not match('win_clue', 1233, 397, 1540, 502, threshold=.70):
                 return unknown
             if prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986:
                 self._key = None
@@ -392,13 +394,13 @@ class Player:
                             'chapter_progress': None, 'role_unlocked': info['unlocked'],
                             'ongoing_run': info['ongoing_run'], 'label': info['reason']}
                 return unknown
-        if match('start', 312, 442, 623, 581) and match('goal', 1190, 467, 1460, 605):
-            point = match('blank', 800, 911, 1143, 1012, threshold=.81)
+        if match('start', 312, 442, 623, 581) and match('goal', 1190, 467, 1460, 605, threshold=.80):
+            point = match('blank', 800, 911, 1143, 1012, threshold=.76)
             if point:
                 self._key = None
                 return {'page': 'round', 'click': point, 'label': '回合开始'}
-        if match('shop', 342, 192, 677, 298) and match('refresh', 612, 902, 866, 1020):
-            point = match('next', 1060, 901, 1335, 1037, threshold=.84)
+        if match('shop', 342, 192, 677, 298) and match('refresh', 612, 902, 866, 1020, threshold=.80):
+            point = match('next', 1060, 901, 1335, 1037, threshold=.80)
             if point:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
@@ -418,8 +420,8 @@ class Player:
         active = bool(raised)
         if not match('play' if active else 'play_off', 1164, 657, 1255, 726, threshold=.81):
             return {'page':'unknown','reason':'出牌按钮未确认'}
-        discards = _one(match, range(5), 'd', (693, 657, 734, 726), .84)
-        plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .84)
+        discards = _one(match, range(5), 'd', (693, 657, 734, 726), .78)
+        plays = _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .78)
         if discards is None or plays is None:
             return {'page': 'unknown', 'reason': '出牌或弃牌剩余次数未读全'}
         scores = read_scores(self._number_text(frame, task, (1496, 137, 1896, 181)))
