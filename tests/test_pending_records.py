@@ -899,14 +899,17 @@ class CrashSafetyTests(Fixture):
 
     def test_guard_that_does_not_read_back_aborts_before_moving(self):
         files = self.write_all()
-        real_replace = os.replace
+        real_replace, real_link = os.replace, os.link
 
-        def replace(src, dst):
-            real_replace(src, dst)
-            if '-archiving-' in str(dst):
-                Path(dst).write_text('{"kind": "archive_guard"}', encoding='utf8')  # 落盘内容与写入的不一致
+        def corrupt_after(real):
+            def publish(src, dst, *args, **kwargs):
+                real(src, dst, *args, **kwargs)
+                if '-archiving-' in str(dst):
+                    Path(dst).write_text('{"kind": "archive_guard"}', encoding='utf8')  # 同一文件，内容与写入的不一致
+            return publish
 
-        with patch('src.daily_flow.journal.os.replace', replace):
+        with patch('src.daily_flow.journal.os.replace', corrupt_after(real_replace)), \
+                patch('src.daily_flow.journal.os.link', corrupt_after(real_link)):
             with self.assertRaisesRegex(PendingArchiveError, '标记复核不一致.*原记录保留在原位'):
                 self.archive(self.record(DAILY))
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), files['daily-pending.json'])
@@ -1035,6 +1038,108 @@ class NameCollisionTests(Fixture):
                          ensure_ascii=False, indent=2).encode('utf8'))
 
 
+class CollisionReviewTests(Fixture):
+    """aa63c36 独立复核：标记写失败、Windows 改名竞态、标记发布时的覆盖与归属。"""
+
+    def result_meta(self):
+        [name] = [p for p in (self.dir / ARCHIVE_DIR_NAME).iterdir() if p.name.endswith('.result.json')]
+        return json.loads(name.read_text(encoding='utf8'))
+
+    def test_guard_write_failure_marks_result_not_archived(self):
+        self.write('daily-pending.json', daily_record())
+        from src.daily_flow import journal as J
+        real_write = J._write_new
+
+        def write(path, payload):
+            if path.name.endswith('.json.tmp'):
+                raise PermissionError('denied')
+            return real_write(path, payload)
+
+        with patch.object(J, '_write_new', write):
+            with self.assertRaisesRegex(PendingArchiveError, '原记录保留在原位'):
+                self.archive(self.record(DAILY))
+        meta = self.result_meta()
+        self.assertTrue(meta['status'].startswith('未归档'), meta['status'])
+        self.assertNotIn(meta['sha256'], J._verified_archive_hashes(self.dir / ARCHIVE_DIR_NAME))
+        self.assertTrue((self.dir / 'daily-pending.json').exists())
+
+    def test_windows_rename_semantics_race(self):
+        # Windows：目标已存在时 rename 报 FileExistsError。移出名在检查之后被别的进程占用。
+        self.write('daily-pending.json', daily_record())
+        original = (self.dir / 'daily-pending.json').read_bytes()
+        real_rename, real_link = Path.rename, os.link
+
+        def occupy(target):
+            target = Path(target)
+            if target.name.endswith('.released.json') and not target.exists():
+                target.write_bytes(b'other-process')
+
+        def win_rename(path, target):
+            occupy(target)
+            if Path(target).exists():
+                raise FileExistsError(str(target))
+            return real_rename(path, target)
+
+        def link(src, dst, *args, **kwargs):
+            occupy(dst)
+            return real_link(src, dst, *args, **kwargs)
+
+        with patch.object(Path, 'rename', win_rename), patch('src.daily_flow.journal.os.link', link):
+            with self.assertRaisesRegex(PendingArchiveError, '文件名冲突.*原记录保留在原位'):
+                self.archive(self.record(DAILY))
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), original)
+        [other] = [p for p in (self.dir / ARCHIVE_DIR_NAME).iterdir() if '.released' in p.name]
+        self.assertEqual(other.read_bytes(), b'other-process')
+        self.assertEqual(list(self.dir.glob('*-blocked-*')), [])  # 不写永久保护记录
+        self.assertEqual(list(self.dir.glob('*-archiving-*')), [])
+        self.assertTrue(self.result_meta()['status'].startswith('未归档'))
+        journal = CrashSafetyTests.restarted(self)
+        self.assertTrue(journal.has_pending())
+        self.assertFalse(journal.coffee_reward().has_pending())  # 只由原位记录按平时规则阻止
+
+    def test_guard_publish_never_overwrites_a_name_taken_in_the_window(self):
+        # 检查之后、发布之前，标记的正式名被别人占用：不能覆盖。
+        self.write('daily-pending.json', daily_record())
+        from src.daily_flow import journal as J
+        name = 'daily-pending-archiving-20261221-080000-123456789-fixed.json'
+        foreign = self.dir / name
+        real_exists = Path.exists
+
+        def exists(path, *args, **kwargs):
+            if path.name == name:
+                return False  # 竞态：检查时还不存在
+            return real_exists(path, *args, **kwargs)
+
+        foreign.write_bytes(b'{"foreign": true}')
+        with pinned_clock(), patch.object(J, '_name_suffix', return_value='fixed'), \
+                patch.object(Path, 'exists', exists):
+            with self.assertRaises(PendingArchiveError):
+                self.archive(self.record(DAILY))
+        self.assertEqual(foreign.read_bytes(), b'{"foreign": true}')
+        self.assertTrue((self.dir / 'daily-pending.json').exists())
+
+    def test_readback_mismatch_does_not_delete_a_guard_that_is_not_ours(self):
+        self.write('daily-pending.json', daily_record())
+        real_replace, real_link = os.replace, os.link
+
+        def swap_after(real):
+            def publish(src, dst, *args, **kwargs):
+                real(src, dst, *args, **kwargs)
+                if '-archiving-' in str(dst):
+                    other = Path(str(dst) + '.other')
+                    other.write_bytes(b'{"kind": "archive_guard", "foreign": true}')
+                    real_replace(other, dst)  # 别的文件顶替了这个名字
+            return publish
+
+        with patch('src.daily_flow.journal.os.replace', swap_after(real_replace)), \
+                patch('src.daily_flow.journal.os.link', swap_after(real_link)):
+            with self.assertRaisesRegex(PendingArchiveError, '标记复核不一致'):
+                self.archive(self.record(DAILY))
+        [guard] = list(self.dir.glob('*-archiving-*.json'))
+        self.assertEqual(guard.read_bytes(), b'{"kind": "archive_guard", "foreign": true}')
+        self.assertTrue((self.dir / 'daily-pending.json').exists())
+
+
 class ReviewFaultTests(Fixture):
     """独立复核逐个注入 os/Path 故障后发现的情形（复现脚本见 PR 讨论）。"""
 
@@ -1104,7 +1209,8 @@ class ReviewFaultTests(Fixture):
 
         def link_then_kill(src, dst, *args, **kwargs):
             real_link(src, dst)
-            raise Kill('after link')
+            if '.released' in str(src):  # 只在放回原位时被杀；发布标记的硬链接照常
+                raise Kill('after link')
 
         with self.swap_rename(self.coffee_bytes()), patch('src.daily_flow.journal.os.link', link_then_kill):
             with self.assertRaises(Kill):
@@ -1313,7 +1419,8 @@ class ReviewFaultTests(Fixture):
 
         def link_then_kill(src, dst, *args, **kwargs):
             real_link(src, dst)
-            raise Kill('after link')
+            if '.released' in str(src):  # 只在放回原位时被杀；发布标记的硬链接照常
+                raise Kill('after link')
 
         with self.swap_rename(self.coffee_bytes()), patch('src.daily_flow.journal.os.link', link_then_kill):
             with self.assertRaises(Kill):
