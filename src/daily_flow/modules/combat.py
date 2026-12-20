@@ -475,6 +475,12 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
         native.check()
 
     attack_hold = AttackHold()
+    # 历练寻敌实验：默认关闭；开启也只记录意图，不发送任何输入。旅馆和独立战斗不创建。
+    nav = None
+    if training and not hotel:
+        from src.daily_flow.modules import training_combat_nav
+        if task.config.get(training_combat_nav.OPTION) is True:
+            nav = training_combat_nav.ShadowRecorder(task)
     previous_frame = None
     last_report = None
     try:
@@ -508,6 +514,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             guard()
             now = monotonic()
             evidence.observe(state, now)
+            if nav is not None:
+                nav.record(state, now)
             if state['page'] in ('settlement', 'error'):
                 return state['label'] + '，已停止单场任务'
             if state['page'] == 'combat':
