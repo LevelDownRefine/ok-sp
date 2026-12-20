@@ -184,8 +184,9 @@ class TrainingRunTest(unittest.TestCase):
             self.assertFalse(self.journal.has_pending())
 
     def test_lateral_near_reward_uses_left_right_cap_pause_and_rechecks_f(self):
+        # absent：按键后标记原位不动，连续 3 次无进展即停止，不再用满 5 次。
         for direction, mode, expected in (('d','prompt',2), ('a','prompt',2),
-                                          ('d','lost',1), ('a','absent',5), ('d','recover',2)):
+                                          ('d','lost',1), ('a','absent',tr.NEAR_STALL_CAP), ('d','recover',2)):
             with self.subTest(direction=direction,mode=mode):
                 now=[0.]
                 marker=(1182 if direction=='d' else 738,193)
@@ -248,10 +249,13 @@ class TrainingRunTest(unittest.TestCase):
         self.task.sleep = lambda dt: now.__setitem__(0, now[0]+dt)
         state = [self.first]
         result = []
-        def marker(key, dist):
-            return tr.Scene('reward_walk', reward_marker=({'a':840,'d':1080,'w':947}[key],332),
+        # 每次横移都向中心靠近 6 像素（有进展、不增长）；A、D 之间隔一次前进，不构成横移跨过目标。
+        def marker(key, dist, i=0):
+            return tr.Scene('reward_walk', reward_marker=({'a':790+6*i,'d':1120-6*i,'w':947}[key],332),
                             reward_distance=dist)
-        route = [(key,13) for key in 'aaaaadddddw'] + [(key,4) for key in 'aaaaadddddw']
+        keys_ = 'aaaaawdddddw'
+        route = [(key,13,i%6) for i,key in enumerate(keys_)] + [(key,4,i%6) for i,key in enumerate(keys_)]
+        durations = [.12]*len(route)
         def click(name, point, guard):
             guard()
             state[0] = {'training_enter': tr.Scene('battle'),
@@ -267,14 +271,14 @@ class TrainingRunTest(unittest.TestCase):
                 state[0] = tr.Scene('double',(1132,762),240)
                 return
             expected = route[len(result)][0]
-            self.assertEqual((key, duration), (expected,.12))
+            self.assertEqual((key, duration), (expected,durations[len(result)]))
             result.append((key, now[0]))
             state[0] = (marker(*route[len(result)]) if len(result) < len(route)
                         else tr.Scene('reward_prompt'))
         native = SimpleNamespace(click_client=click,activity_keys=keys)
         with patch.object(tr,'monotonic',side_effect=lambda:now[0]), patch.object(tr.combat,'run_combat',side_effect=combat):
             tr.execute(self.task,native,Mock(),self.journal,lambda _:state[0],lambda:None)
-        self.assertEqual([key for key,_ in result], [key for key,_ in route])
+        self.assertEqual([key for key,_ in result], [key for key,*_ in route])
         self.assertTrue(all(y-x>=2 for (k,x),(_,y) in zip(result,result[1:]) if k in ('a','d')))
         self.assertFalse(self.journal.has_pending())
 
