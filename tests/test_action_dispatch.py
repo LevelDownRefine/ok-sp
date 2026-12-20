@@ -93,7 +93,6 @@ class DispatchPendingTests(unittest.TestCase):
 
     # ---- 旧代码会留下记录的失败用例 ----
 
-    @unittest.expectedFailure  # 修复前复现 #27；修复提交中移除
     def test_timeout_after_begin_withdraws_own_record(self):
         tokens = []
 
@@ -117,7 +116,6 @@ class DispatchPendingTests(unittest.TestCase):
         self.assertEqual(len(self.driver.calls), 1)
         self.assertTrue(self.journal.has_pending())
 
-    @unittest.expectedFailure  # 修复前复现 #27；修复提交中移除
     def test_lease_invalidated_after_begin_withdraws_own_record(self):
         self.journal.after_begin = lambda token: self.lease.release()
         with self.assertRaisesRegex(RuntimeError, '租约已失效'):
@@ -125,7 +123,6 @@ class DispatchPendingTests(unittest.TestCase):
         self.assertEqual(self.driver.calls, [])
         self.assertFalse(self.journal.has_pending())
 
-    @unittest.expectedFailure  # 修复前复现 #27；修复提交中移除
     def test_task_cancelled_after_begin_withdraws_own_record(self):
         def cancel(token):
             self.task.cancelled = True
@@ -262,6 +259,48 @@ class DispatchPendingTests(unittest.TestCase):
         self.assertIsNone(receipt.token)
         self.assertEqual(len(self.driver.calls), 1)
         self.assertEqual(self.read_record()['token'], token)
+
+
+class WithdrawUnsentTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.journal = ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
+        self.plan = ActionPlan('m', 'claim', 'HOME', 'CLAIM', '领取奖励', mutating=True)
+
+    def test_removes_only_fresh_record_with_same_token(self):
+        token = self.journal.begin(self.plan)
+        self.assertFalse(self.journal.withdraw_unsent('m:claim:0'))
+        self.assertFalse(self.journal.withdraw_unsent(''))
+        self.assertTrue(self.journal.has_pending())
+        self.assertTrue(self.journal.withdraw_unsent(token))
+        self.assertFalse(self.journal.has_pending())
+        self.assertFalse(self.journal.withdraw_unsent(token))
+
+    def test_keeps_uncertain_overlay_and_corrupt_records(self):
+        token = self.journal.begin(self.plan)
+        self.journal.mark_uncertain(token, '发送异常：OSError')
+        self.assertFalse(self.journal.withdraw_unsent(token))
+        self.assertTrue(self.journal.path.exists())
+
+        self.journal.path.unlink()
+        claim = ActionPlan('signin', 'claim', 'HOME', 'signin_claim', '签到', mutating=True)
+        token = self.journal.begin(claim)
+        self.journal.reserve_overlay_close(token, 'signin')
+        self.assertFalse(self.journal.withdraw_unsent(token))
+        self.assertTrue(self.journal.path.exists())
+
+        self.journal.path.write_text('{broken', encoding='utf8')
+        self.assertFalse(self.journal.withdraw_unsent(token))
+        self.assertEqual(self.journal.path.read_text(encoding='utf8'), '{broken')
+
+    def test_never_touches_legacy_estate_record(self):
+        token = self.journal.begin(self.plan)
+        self.journal.legacy_path.write_text('old estate', encoding='utf8')
+        self.assertTrue(self.journal.withdraw_unsent(token))
+        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old estate')
+        self.assertTrue(self.journal.has_pending())
 
 
 if __name__ == '__main__':

@@ -198,6 +198,26 @@ class ActionJournal:
             raise PendingOperationError('缺少核验证据，不能清除待核验记录。')
         self.path.unlink()
 
+    def withdraw_unsent(self, token: str) -> bool:
+        """撤销本次 begin 写入、且调用方能证明从未交给输入驱动的记录。
+
+        不是到账确认：只删除 token 一致、未被标记结果不明、未开始弹层续步的记录。
+        记录不可读、已被替换或带有后续状态时原样保留并返回 False；从不触碰旧版地产记录。
+        """
+        try:
+            record = self._read()
+        except PendingOperationError:
+            return False
+        if (not isinstance(record, dict) or not token or record.get('token') != token
+                or record.get('uncertain') != '' or 'updated_at' in record
+                or 'overlay_close_attempted' in record):
+            return False
+        try:
+            self.path.unlink()
+        except OSError:
+            return False
+        return True
+
     def mark_uncertain(self, token: str, reason: str) -> None:
         record = self._read()
         if record.get('token') != token:

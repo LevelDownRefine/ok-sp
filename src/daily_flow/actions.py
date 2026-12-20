@@ -150,10 +150,20 @@ class ActionGateway:
             self.journal.reserve_overlay_close(continuation_token, plan.module_id)
         elif plan.mutating and not driver_managed_pending:
             token = self.journal.begin(plan)
-        lease.assert_valid()
-        check_task_runtime(self.task)
-        if self.expired() or self.clock() >= action_deadline:
-            raise RuntimeError('动作超时，禁止新的输入。')
+        try:
+            lease.assert_valid()
+            check_task_runtime(self.task)
+            if self.expired() or self.clock() >= action_deadline:
+                raise RuntimeError('动作超时，禁止新的输入。')
+        except BaseException:
+            # 尚未进入驱动：只撤销本次写入的记录，撤销不成就保留；原异常照常抛出。
+            withdraw = getattr(self.journal, 'withdraw_unsent', None) if token else None
+            if callable(withdraw):
+                try:
+                    withdraw(token)
+                except Exception:
+                    pass
+            raise
         try:
             driver.send(plan.target_key, boxes)
         except Exception as error:
