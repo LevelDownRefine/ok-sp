@@ -16,61 +16,102 @@ def _place(box, x, y, w, h):
 # 一行/一列中亮于 BAR_LEVEL 的像素不超过 PRIVACY_LINE_BRIGHT 即视为“像黑边”，容纳黑边里的
 # 零星亮点、短亮段和稀疏文字；从边缘向内连续不像黑边的线不超过 PRIVACY_GAP_PX 时继续向内找，
 # 容纳贴边的细亮边框和黑边里的字幕块。两个阈值只会让暗带量得偏宽，即多遮、不会漏遮。
+# 前提是黑边各通道都不超过 BAR_LEVEL；灰色、深蓝等非纯黑留边量不到（已知限度）。
 PRIVACY_LINE_BRIGHT = 0.30
 PRIVACY_GAP_PX = 48
+# 最外一条线各通道起伏都不超过此值时视为可能的“细亮边”，其下可能藏着 1–2 像素黑边。
+RING_RANGE = 8
+EDGE_STRIP_PX = 64  # 先读的贴边线数，须大于 PRIVACY_GAP_PX
+
+
+def _lit_counts(rgb):
+    """每行、每列亮于 BAR_LEVEL 的像素数（按各通道最大值判断）。"""
+    import numpy as np
+    from src.resolution import BAR_LEVEL
+    peak = rgb
+    if rgb.ndim == 3:
+        peak = rgb[..., 0]
+        for c in range(1, rgb.shape[2]):
+            peak = np.maximum(peak, rgb[..., c])
+    lit = peak > BAR_LEVEL
+    return lit.sum(axis=1, dtype=np.int64), lit.sum(axis=0, dtype=np.int64)
+
+
+def _edge_bands(rgb):
+    """四边暗带宽度 (上, 下, 左, 右)。先只读贴边的 EDGE_STRIP_PX 条线；暗带在其中已能
+    确定（其后紧跟超过 PRIVACY_GAP_PX 条不像黑边的线）时不再读整帧，否则整帧读一遍。"""
+    h, w = rgb.shape[:2]
+    strips = ((rgb[:EDGE_STRIP_PX], 0, w), (rgb[::-1][:EDGE_STRIP_PX], 0, w),
+              (rgb[:, :EDGE_STRIP_PX], 1, h), (rgb[:, ::-1][:, :EDGE_STRIP_PX], 1, h))
+    bands = []
+    for strip, axis, length in strips:
+        counts = _lit_counts(strip)[axis]
+        band = _band(counts, length)
+        if band + PRIVACY_GAP_PX >= counts.size and counts.size < (h, w)[axis]:
+            break  # 贴边条带内无法确定
+        bands.append(band)
+    else:
+        return tuple(bands)
+    rows, cols = _lit_counts(rgb)
+    return (_band(rows, w), _band(rows[::-1], w), _band(cols, h), _band(cols[::-1], h))
+
+
+def _band(counts, length):
+    """counts 为从边缘向内每条线的亮像素数，length 为每条线的像素数。返回暗带宽度：
+    最后一条像黑边的线到边缘的距离，其间每段不像黑边的线都不超过 PRIVACY_GAP_PX。"""
+    import numpy as np
+    dark = np.flatnonzero(counts / length <= PRIVACY_LINE_BRIGHT)
+    if not dark.size:
+        return 0
+    starts = np.concatenate(([0], dark[:-1] + 1))
+    gaps = np.flatnonzero(dark - starts > PRIVACY_GAP_PX)
+    k = int(gaps[0]) if gaps.size else dark.size
+    return int(dark[k - 1]) + 1 if k else 0
 
 
 def _dark_band(rgb, axis, from_end):
-    """从一侧边缘量起的暗带宽度：最后一条像黑边的线到边缘的距离，中间的间断都不超过
-    PRIVACY_GAP_PX。返回 0 表示边缘附近 PRIVACY_GAP_PX 条线内没有像黑边的线。"""
-    import numpy as np
-    from src.resolution import BAR_LEVEL
-    n, i, step, last = rgb.shape[axis], 0, 64, 0
-    while i < n:
-        j = min(n, i + step)
-        part = slice(n - j, n - i) if from_end else slice(i, j)
-        lit = (rgb[part] if axis == 0 else rgb[:, part]) > BAR_LEVEL
-        if lit.ndim == 3:
-            lit = lit.any(axis=2)
-        frac = lit.mean(axis=1 - axis)
-        if from_end:
-            frac = frac[::-1]
-        for d in np.flatnonzero(frac <= PRIVACY_LINE_BRIGHT) + i:
-            if d - last > PRIVACY_GAP_PX:
-                return last
-            last = int(d) + 1
-        if j - last > PRIVACY_GAP_PX:
-            return last
-        i, step = j, step * 2
-    return last
+    """从一侧边缘量起的暗带宽度（axis=0 为上/下，1 为左/右）；返回 0 表示边缘附近
+    PRIVACY_GAP_PX 条线内没有像黑边的线。"""
+    top, bottom, left, right = _edge_bands(rgb)
+    return ((top, bottom), (left, right))[axis][bool(from_end)]
+
+
+def _ring_like(rgb):
+    """四边最外一条线是否有一条近乎单色（各通道起伏 ≤ RING_RANGE）。这样的细边下面
+    可能盖着 1–2 像素的黑边，单帧量不出来。"""
+    for line in (rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]):
+        line = line.reshape(line.shape[0], -1)
+        if int((line.max(axis=0).astype(int) - line.min(axis=0)).max()) <= RING_RANGE:
+            return True
+    return False
 
 
 def _identity_client_boxes(frame):
     """身份区在这一帧客户区中可能占据的范围 (l, t, r, b) 列表。
 
-    16:9 客户区且四边都量不到暗带（_dark_band 为 0）时，与原来按整帧比例的结果逐像素
-    相同。否则不依赖单帧检测给出的候选区域，而是遮住下面两类位置的外包：
-    1. 所有与这一帧相容的居中有效画面：每侧黑边宽度不超过两侧暗带的较大者加
-       BAR_SYMMETRY_PX（两侧都量不到暗带时为 0；一侧黑边里有字幕或控件时，另一侧
-       仍限定宽度），有效画面从去掉这些黑边到整个客户区（含按整帧比例拉伸）。
-       各坐标随黑边宽度线性变化，取两端即得外包；
+    16:9 客户区、四边都量不到暗带且最外一圈不像单色细边时，与原来按整帧比例的结果
+    逐像素相同。否则遮住下面两类位置的外包：
+    1. 居中的有效画面：每侧黑边宽度不超过两侧暗带的较大者加 BAR_SYMMETRY_PX（量不到
+       暗带时也加，覆盖藏在细亮边下的 1–2 像素黑边），有效画面从去掉这些黑边到整个
+       客户区（含按整帧比例拉伸）。各坐标随黑边宽度线性变化，取两端即得外包。
+       一侧黑边里有字幕时，另一侧暗带仍限定宽度；这只对居中画面成立，画面偏向一侧、
+       另一侧黑边里又有亮内容时会低估（已知限度）；
     2. 按较短边等比缩放的 16:9 画面停靠在客户区任意位置（居中留边或贴角的宽屏、
        高屏布局，#46、#47 尚未确认）。16:9 客户区时就是整帧，与第 1 类相同。
-    整帧暗或暗带占满时外包就是整帧，即全部遮住；非 8 位图像也整帧遮住。
+    整帧暗或暗带占满时外包就是整帧，即全部遮住；非 8 位或空图像也整帧遮住。
     """
     import numpy as np
     from src.resolution import BAR_SYMMETRY_PX, _aspect_16_9
     height, width = frame.shape[:2]
-    if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim not in (2, 3):
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim not in (2, 3)
+            or not frame.size):
         return [(0, 0, width, height)]  # 无法判断暗带，整帧遮住
     rgb = frame if frame.ndim == 2 else frame[..., :3]
-
-    def bound(axis, size):
-        band = max(_dark_band(rgb, axis, False), _dark_band(rgb, axis, True))
-        return min(size, band + BAR_SYMMETRY_PX) if band else 0
-    bx, by = bound(1, width), bound(0, height)
-    if not bx and not by and _aspect_16_9(width, height):
+    top, bottom, left, right = _edge_bands(rgb)
+    bx, by = max(left, right), max(top, bottom)
+    if not bx and not by and _aspect_16_9(width, height) and not _ring_like(rgb):
         return [_place(box, 0, 0, width, height) for box in IDENTITY_BOXES]
+    bx, by = min(width, bx + BAR_SYMMETRY_PX), min(height, by + BAR_SYMMETRY_PX)
     if _aspect_16_9(width, height):
         fw, fh = width, height
     else:

@@ -24,14 +24,15 @@ def content(w, h, seed=0, low=30, high=230):
     return small[np.arange(h) * 18 // h][:, np.arange(w) * 32 // w].copy()
 
 
-def marked(client, area, seed=0, channels=3, dark=False, fill=1.0):
+def marked(client, area, seed=0, channels=3, dark=False, fill=1.0, bar=(0, 8)):
     """客户区 client 中 area 为画面、其余为带噪声的黑边，三处身份区画上标记。
 
-    dark=True 时有效画面为接近全黑的暗场；fill<1 时标记只画成稀疏的“文字”笔画。
+    dark=True 时有效画面为接近全黑的暗场；fill<1 时标记只画成稀疏的“文字”笔画；
+    bar 为黑边像素各通道的取值范围（含端点，上限不超过 BAR_LEVEL=24）。
     """
     w, h = client
     rng = np.random.default_rng(seed + 1000)
-    frame = rng.integers(0, 9, (h, w, 3), dtype=np.uint8)
+    frame = rng.integers(bar[0], bar[1] + 1, (h, w, 3), dtype=np.uint8)
     x, y, aw, ah = area
     frame[y:y + ah, x:x + aw] = content(aw, ah, seed, *((0, 18) if dark else ()))
     view = Viewport(client, area)
@@ -137,9 +138,9 @@ class BarPrivacyTests(unittest.TestCase):
 
     def test_bars_mask_identity_regions_of_content_area(self):
         for name, client, area in BAR_CASES:
-            for channels in (3, 4):
-                with self.subTest(case=name, channels=channels):
-                    frame = marked(client, area, seed=len(name), channels=channels)
+            for channels, bar in ((3, (0, 8)), (4, (0, 8)), (3, (9, 24)), (4, (24, 24))):
+                with self.subTest(case=name, channels=channels, bar=bar):
+                    frame = marked(client, area, seed=len(name), channels=channels, bar=bar)
                     self.assertGreater(visible_marks(frame), 0)
                     out = self.check(frame, name)
                     # 有效画面中央不属于身份区，仍保留供诊断。
@@ -206,7 +207,7 @@ class BarPrivacyTests(unittest.TestCase):
                  (1365, 768), (1921, 1080))
         for w, h in sizes:
             for channels in (3, 4):
-                for seed, kind in enumerate(('content', 'dark_inside', 'gray')):
+                for seed, kind in enumerate(('content', 'dark_inside', 'noise')):
                     with self.subTest(size=(w, h), channels=channels, kind=kind):
                         if kind == 'content':
                             frame = content(w, h, seed=w + h)
@@ -215,8 +216,8 @@ class BarPrivacyTests(unittest.TestCase):
                             band = content(w, h, seed=w + 1)
                             frame[:60], frame[-60:] = band[:60], band[-60:]
                             frame[:, :60], frame[:, -60:] = band[:, :60], band[:, -60:]
-                        else:
-                            frame = np.full((h, w, 3), 211, np.uint8)
+                        else:  # 逐像素随机的亮画面
+                            frame = np.random.default_rng(w * h).integers(30, 231, (h, w, 3), dtype=np.uint8)
                         if channels == 4:
                             frame = np.concatenate([frame, np.full((h, w, 1), 128, np.uint8)], axis=2)
                         out = private_screenshot(frame)
@@ -236,6 +237,38 @@ class BarPrivacyTests(unittest.TestCase):
                 saved = ok_script_saved(frame)
                 self.assertEqual(visible_marks(saved), 0, f'{name}：保存的图漏出身份区')
                 self.assertTrue(np.array_equal(frame, raw))
+
+    def test_thin_bars_hidden_under_bright_edges(self):
+        """独立审查反例：1–2 像素黑边被同宽的亮边盖住，单帧量不到暗带。
+
+        量不到暗带时也按 BAR_SYMMETRY_PX 放宽；16:9 客户区最外一圈是单色细边时
+        不走整帧快捷分支。"""
+        cases = []
+        f = marked((1942, 1219), (1, 43, 1941, 1092), seed=31)
+        f[[0, -1]] = 250
+        f[:, [0, -1]] = 250
+        cases.append(('1942×1219 一圈亮边盖住 1 像素黑边', f))
+        for client, area in (((1924, 1082), (0, 1, 1922, 1081)), ((1920, 1080), (0, 0, 1918, 1080))):
+            f = marked(client, area, seed=32)
+            outside = np.ones(f.shape[:2], bool)
+            x, y, w, h = area
+            outside[y:y + h, x:x + w] = False
+            f[outside] = 255  # 1–2 像素留边本身是白色，等同被亮边盖住
+            cases.append((f'{client[0]}×{client[1]} 白色 1–2 像素留边 {area}', f))
+        f = marked((1924, 1082), (2, 1, 1920, 1080), seed=33, channels=4)
+        f[0, :, :3] = f[-1, :, :3] = f[:, 0, :3] = f[:, -1, :3] = 250  # 1 像素亮边，内侧仍有 1 像素黑边
+        cases.append(('1924×1082 一圈亮边（四通道）', f))
+        for name, frame in cases:
+            with self.subTest(case=name):
+                self.assertGreater(visible_marks(frame), 0)
+                self.check(frame, name)
+                self.assertEqual(visible_marks(ok_script_saved(frame)), 0)
+
+    def test_off_centre_picture_with_one_bar_is_covered(self):
+        """画面贴上方、只有下方和两侧黑边（各通道 ≤24）时也不漏出。"""
+        for bar in ((0, 8), (9, 24)):
+            with self.subTest(bar=bar):
+                self.check(marked((1920, 1080), (160, 0, 1600, 900), seed=34, bar=bar), '画面偏上')
 
     def test_dark_scene_with_bright_ring_is_masked_conservatively(self):
         """暗场加一圈亮边与“黑边 + 细亮边”在单帧上无法区分，按黑边保守遮挡。"""
