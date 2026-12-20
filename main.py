@@ -88,6 +88,9 @@ def main():
         if child_session:
             from src.windows import connect_child_session
             config = connect_child_session()
+        elif '-t' in sys.argv or '--task' in sys.argv or any(arg.startswith('--task=') for arg in sys.argv):
+            from src.launcher import connect_task
+            config = connect_task()
         else:
             config = choose()
         if config:
