@@ -6,7 +6,7 @@
 
 This unofficial project is for study only. Use it at your own risk. Check the game rules and the scope of your authorization before use. Automated input may result in account penalties.
 
-For the PyAppify version manager, choose the standard `-setup-0.0.33.exe` installer. The separate `-http-update.exe` installer and the portable ZIP use GitHub release packages through the app's About page. Use a separate directory when changing formats. Public downloads include 399 approved recognition templates.
+For the PyAppify version manager, choose the standard `-setup-0.0.32.exe` installer. The separate `-http-update.exe` installer and the portable ZIP use GitHub release packages through the app's About page. Use a separate directory when changing formats. Public downloads include 399 approved recognition templates.
 
 ## Running a daily session
 

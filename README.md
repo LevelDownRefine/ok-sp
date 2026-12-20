@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.33 正式版" src="https://img.shields.io/badge/stable-v0.0.33-238636">
+  <img alt="v0.0.32 正式版" src="https://img.shields.io/badge/stable-v0.0.32-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -31,6 +31,8 @@
 ![ok-sp 一键日常任务页](docs/daily-ui.png)
 
 ## 下载与更新
+
+[试用 v0.0.33-beta.1](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.33-beta.1) 请将便携包解压至新目录，正式版仍为 v0.0.32。
 
 - [GitHub 最新正式版](https://github.com/Xicheng-Z/ok-sp/releases/latest)：Windows x64，免费下载。安装版或便携版任选，便携版需完整解压。
 - [Mirror 酱](https://mirrorchyan.com/zh/projects?rid=Xicheng-Z_ok-sp)：下载需要有效 CDK，不影响 GitHub 免费下载。
