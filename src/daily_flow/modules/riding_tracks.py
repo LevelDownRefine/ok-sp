@@ -62,6 +62,7 @@ class Evidence:
     detail: tuple = ()    # 赛前 2/3 的额外必需证据，格式同 extra
     locked: str = ''      # 可选：未解锁提示（整屏唯一匹配），命中即停止
     race_ready: bool = False  # 赛中识别是否已按该赛道回放验证；否则核对后不开赛
+    reward_ready: bool = False  # 该赛道的领奖回执是否已核验；否则不允许「领取次数」大于 0
 
 
 # 同一控件在各赛道相同的区域。赛前三页已在四段演示中核对：选中行总在列表同一高度，
@@ -96,7 +97,7 @@ EVIDENCE = {
                 floating=('ride_nav_floating', 'ride_nav_floating_close'),
                 floating_box=((520, 127, 944, 348), (505, 124, 926, 322)),
                 stage='ride_stage', stage_box=STAGE_BOX,
-                map='ride_map', chosen='ride_chosen', locked='', race_ready=True),
+                map='ride_map', chosen='ride_chosen', locked='', race_ready=True, reward_ready=True),
     # 活动地点列表、详情地区和接待员浮标的位置仍无画面证据（演示从接待员附近开始），保持 None。
     # 现有 ride_nav_first 即「相关活动地点」右侧详情显示的四冠街金融区赛道标题。
     # 06 与非奖励的 09 同名同圈数：赛前 2/3 须见到「奖励预览」。演示中没有 06 未解锁的画面。
@@ -104,6 +105,7 @@ EVIDENCE = {
     6: _pending('06', nav_title='ride_nav_first', nav_title_box=(1360, 25, 1749, 102),
                 stage_box=STAGE_BOX, detail=(('ride_reward_preview', REWARD_PREVIEW_BOX),), locked=''),
     # 08 的护栏与 07 同为橙黄色，赛中识别、首圈过线和结算已按 #28 演示回放核对。
+    # 08 首通领奖后的多道具回执未被识别（会先扣 25 点再报结果不明），reward_ready 保持 False。
     8: _pending('08', stage_box=STAGE_BOX, race_ready=True),
     # 非奖励的 02 只有 1 圈：赛前 1/3 须见到选中行「圈数 2」的数字 2。
     10: _pending('10', stage_box=STAGE_BOX, extra=(('ride_stage_laps2', LAPS2_BOX),)),
@@ -148,6 +150,9 @@ def readiness(config, exists):
     lost = missing(track, exists, nav=False)
     if lost:
         return track, f'缺少赛道 {track.code}（{track.title}）的已授权模板或位置：{"、".join(lost)}；未操作'
+    count = (config or {}).get('领取次数', 0)
+    if count and not EVIDENCE[track.id].reward_ready:
+        return track, f'{track.title}的领奖回执尚未核验，请把「领取次数」设为 0；未操作'
     return track, None
 
 
@@ -158,12 +163,40 @@ def nav_gaps(track):
             if box is None]
 
 
-def preflight(config, features, frame):
+# 无法从大世界导航的赛道，开始时须已在这些骑术画面之一（全部命中才算）。
+LOCAL_START = (
+    (('ride_title', (73, 25, 341, 112)),),                                   # 赛前页
+    (('ride_nav_key', (914, 495, 980, 596)), ('ride_nav_talk', (981, 528, 1280, 604))),  # 接待员 F 对话
+    (('ride_nav_key', (914, 495, 980, 596)), ('ride_nav_join', (984, 488, 1283, 559))),  # 参加比赛选项
+    (('ride_laps', (128, 111, 201, 167)), ('ride_time', (26, 160, 107, 214))),          # 比赛中
+)
+
+
+def _frame_hit(features, frame):
+    from src.daily_flow.template_match import Feature, unique_hit
+
+    def hit(key, x, y, r, b):
+        try:
+            return unique_hit(frame, features, Feature('sp_auto_'+key, (x/1920, y/1080, r/1920, b/1080)), .90)
+        except RuntimeError:  # 多处匹配等：视为未确认
+            return None
+    return hit
+
+
+def preflight(config, features, frame, hit=None):
     """开始前检查：先用一帧初始化 OK 的 FeatureSet，再核对所选赛道的模板。
 
     FeatureSet 按分辨率加载模板，未经 check_size(frame) 时 feature_exists 一律为假，
     会把已安装的模板误报为缺失（新会话第一次运行骑术即如此）。不发送输入。
+    缺导航证据的赛道若当前不在骑术画面，就在此停止，不先走菜单、城中动向等导航步骤。
     """
     if frame is None or features is None or not features.check_size(frame):
         return None, '未取得游戏画面或识别模板未加载，未操作'
-    return readiness(config, lambda key: features.feature_exists('sp_auto_' + key))
+    track, reason = readiness(config, lambda key: features.feature_exists('sp_auto_' + key))
+    if reason or not nav_gaps(track):
+        return track, reason
+    hit = hit or _frame_hit(features, frame)
+    if not any(all(hit(key, *box) for key, box in page) for page in LOCAL_START):
+        return None, (f'{track.title}暂不能从大世界或主菜单前往（缺少{"、".join(nav_gaps(track))}的画面证据）；'
+                      '请先打开该赛道的赛前页或走到接待员前出现 F 对话后再启动，未操作')
+    return track, None

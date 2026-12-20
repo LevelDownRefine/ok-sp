@@ -161,17 +161,18 @@ class SetupPageTests(unittest.TestCase):
             self.assertIn('与所选四冠街金融区赛道不符', view['label'])
 
     def test_same_name_evidence_required(self):
-        # 10 与 1 圈的 02 同名：第 1 页缺数字 2 时不确认。
+        # 10 与 1 圈的 02 同名：第 1 页缺数字 2 时不确认，并标记本帧未见证据。
         base = ('stage_10', 'select', 'first', 'confirm')
-        self.assertEqual(self.menu(TRACKS[10], *base), {'page': 'unknown'})
+        self.assertEqual(self.menu(TRACKS[10], *base), {'page': 'unknown', 'same_name': False})
         view = self.menu(TRACKS[10], *base, 'stage_laps2')
-        self.assertEqual(view['verified'], 10)
-        # 06 与无奖励的 09 同名同圈：第 2 页缺「奖励预览」时不确认。
-        self.assertNotIn('verified', self.menu(TRACKS[6], 'stage_06', 'select', 'first', 'confirm'))
-        self.assertEqual(self.menu(TRACKS[6], 'map_06', 'second', 'confirm'), {'page': 'unknown'})
-        self.assertEqual(self.menu(TRACKS[6], 'map_06', 'second', 'confirm', 'reward_preview')['verified'], 6)
-        # 没有同名条目的 07、08 不带标记，行为不变。
-        self.assertNotIn('verified', self.menu(TRACKS[8], 'map_08', 'second', 'confirm'))
+        self.assertEqual((view['page'], view['same_name']), ('setup', True))
+        # 06 与无奖励的 09 同名同圈：第 1 页看不到区别（标记为未见），第 2 页缺「奖励预览」时不确认。
+        self.assertIs(self.menu(TRACKS[6], 'stage_06', 'select', 'first', 'confirm')['same_name'], False)
+        self.assertEqual(self.menu(TRACKS[6], 'map_06', 'second', 'confirm'), {'page': 'unknown', 'same_name': False})
+        self.assertIs(self.menu(TRACKS[6], 'map_06', 'second', 'confirm', 'reward_preview')['same_name'], True)
+        # 10 的第 2 页、07、08 都不带标记，行为不变。
+        self.assertNotIn('same_name', self.menu(TRACKS[10], 'map_10', 'second', 'confirm'))
+        self.assertNotIn('same_name', self.menu(TRACKS[8], 'map_08', 'second', 'confirm'))
 
     def test_page_three_needs_same_name_evidence_from_this_run(self):
         for tid in (6, 10):
@@ -200,7 +201,7 @@ class SetupPageTests(unittest.TestCase):
                 self.assertEqual(self.menu(track, *need), {'page': 'unknown'})
         with patch.dict(EVIDENCE, {10: replace(EVIDENCE[10], extra=(('ride_stage_laps2', None),))}):
             self.assertEqual(self.menu(TRACKS[10], 'stage_10', 'select', 'first', 'confirm', 'stage_laps2'),
-                             {'page': 'unknown'})
+                             {'page': 'unknown', 'same_name': False})
 
     def test_locked_track_stops_with_reason(self):
         for track in (TRACKS[8], TRACKS[10]):
@@ -256,12 +257,56 @@ class PlayerTrackTests(unittest.TestCase):
                 player = Player()
                 self.assertEqual(self.step(player, task(track.name), *final)['page'], 'stuck')
                 for seen in pages:
-                    view = self.step(player, task(track.name), 'title', *seen)
-                    self.assertEqual(view['page'], 'setup')
-                    self.assertNotIn('verified', view)
+                    for _ in range(2):  # 与活动循环点击前的两帧确认一致
+                        view = self.step(player, task(track.name), 'title', *seen)
+                        self.assertEqual(view['page'], 'setup')
+                        self.assertNotIn('verified', view)
+                        self.assertNotIn('same_name', view)
                 self.assertEqual(self.step(player, task(track.name), *final)['label'], '使用当前骑手和坐骑')
                 # 换了设置的赛道不能沿用。
                 self.assertEqual(self.step(Player(), task(track.name), *final)['page'], 'stuck')
+
+    P1_10 = ('title', 'stage_10', 'select', 'first', 'confirm')
+    P2_10 = ('title', 'map_10', 'second', 'confirm')
+    P3_10 = ('title', 'chosen_10', 'final', 'ready')
+
+    def ten(self, *frames):
+        """按顺序喂入 10 的赛前帧，返回最后一帧的结果（10 假定已开放开赛）。"""
+        with patch.dict(EVIDENCE, {10: complete(TRACKS[10], race_ready=True)}):
+            player = Player()
+            for seen in frames:
+                view = self.step(player, task('莫戈街桥前区'), *seen)
+            return view
+
+    def test_single_frame_flash_of_evidence_does_not_latch(self):
+        # 审查复现：「2」只闪过一帧（未经两帧确认、未点击）不能算核对过。
+        view = self.ten(self.P1_10 + ('stage_laps2',), self.P2_10, self.P3_10)
+        self.assertEqual(view['page'], 'stuck')
+        self.assertNotIn('click', view)
+
+    def test_evidence_then_same_name_row_without_it_clears_latch(self):
+        # 先见到「2」，随后同名行没有「2」（如 1 圈的 02 或手动改选）：之前的核对作废。
+        with_two = self.P1_10 + ('stage_laps2',)
+        view = self.ten(with_two, with_two, self.P1_10, self.P2_10, self.P3_10)
+        self.assertEqual(view['page'], 'stuck')
+        self.assertNotIn('click', view)
+        # 负对照：两帧确认后直接进入第 2、3 页可以开赛。
+        self.assertEqual(self.ten(with_two, with_two, self.P2_10, self.P3_10)['label'], '使用当前骑手和坐骑')
+
+    def test_reselect_returns_to_page_one_clears_06_latch(self):
+        p2 = ('title', 'map_06', 'second', 'confirm', 'reward_preview')
+        p1 = ('title', 'stage_06', 'select', 'first', 'confirm')
+        p3 = ('title', 'chosen_06', 'final', 'ready')
+        with patch.dict(EVIDENCE, {6: complete(TRACKS[6], race_ready=True)}):
+            player = Player()
+            for seen in (p2, p2, p1, p3):
+                view = self.step(player, task('四冠街金融区'), *seen)
+            self.assertEqual(view['page'], 'stuck')
+            # 第 2 页详情未出现「奖励预览」的帧也作废。
+            player = Player()
+            for seen in (p2, p2, p2[:-1], p3):
+                view = self.step(player, task('四冠街金融区'), *seen)
+            self.assertEqual(view['page'], 'stuck')
 
     def test_player_uses_setting(self):
         seen = ('title', 'map', 'second', 'confirm')
@@ -365,14 +410,50 @@ class FreshFeatureSet:
     """模拟 OK 3.0.26 的 FeatureSet：未经 check_size(frame) 时一律找不到模板。"""
 
     def __init__(self, names, loads=True):
-        self.names, self.loads, self.sized = set(names), loads, False
+        self.all = names is None
+        self.names, self.loads, self.sized = set(names or ()), loads, False
 
     def check_size(self, frame):
         self.sized = True
         return self.loads
 
     def feature_exists(self, name):
-        return self.sized and name in self.names
+        return self.sized and (self.all or name in self.names)
+
+
+class RewardAndStartTests(unittest.TestCase):
+    """审查：领奖回执未核验的赛道不能领奖；缺导航证据时不从大世界起步。"""
+
+    def test_unverified_receipt_refuses_claims(self):
+        for track in REWARD:
+            for count in (0, 1, 3):
+                found, reason = riding_tracks.readiness({OPTION: track.name, '领取次数': count}, ALL)
+                self.assertIs(found, track)
+                if track is DEFAULT or count == 0:
+                    self.assertIsNone(reason, (track.code, count))
+                else:
+                    self.assertIn('领取次数', reason)
+                    self.assertIn('未操作', reason)
+
+    def start(self, name, *seen):
+        hit = lambda key, *box, **kw: (1, 1) if key in seen else None  # noqa: E731
+        return riding_tracks.preflight({OPTION: name}, FreshFeatureSet(ALL_NAMES), object(), hit=hit)
+
+    def test_world_map_start_stops_without_input(self):
+        for track in REWARD:
+            if track is DEFAULT:
+                continue
+            found, reason = self.start(track.name)  # 大世界或主菜单：没有骑术页面
+            self.assertIsNone(found)
+            self.assertIn('未操作', reason)
+            for page in (('ride_title',), ('ride_nav_key', 'ride_nav_talk'), ('ride_nav_key', 'ride_nav_join'),
+                         ('ride_laps', 'ride_time')):
+                self.assertEqual(self.start(track.name, *page), (track, None), (track.code, page))
+        # 07 仍可从大世界导航，不做此检查。
+        self.assertEqual(self.start(DEFAULT.name), (DEFAULT, None))
+
+
+ALL_NAMES = None
 
 
 class PreflightTests(unittest.TestCase):
