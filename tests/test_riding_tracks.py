@@ -456,6 +456,65 @@ class RewardAndStartTests(unittest.TestCase):
 ALL_NAMES = None
 
 
+@unittest.skipIf(np is None, '需要 OK 便携包视觉库')
+class FrozenRunSettingTests(unittest.TestCase):
+    """Codex P1：赛道与「仅测试首圈」按开始前检查的值冻结，中途改设置即停止本轮。"""
+
+    def run_task(self, name='白日大道教堂北区', single=False):
+        config_task = task(name, **{'仅测试首圈': single, '领取次数': 0})
+        track, reason = riding_tracks.readiness(config_task.config, ALL)
+        self.assertIsNone(reason)
+        riding_tracks.freeze(config_task, track)
+        return config_task
+
+    def frame_hit(self, *seen):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[927:976, 1575:1647] = 220
+        return frame, lambda name, x, y, r, b, threshold=.90: ((x+r)//2, (y+b)//2) if name[5:] in seen else None
+
+    def test_track_change_stops_at_every_stage(self):
+        stages = {
+            'pre-race': ('title', 'stage', 'select', 'first', 'confirm'),
+            'race': HUD,
+            'settlement': ('success', 'best', 'items', 'exit', 'again'),
+            'finish': ('finish',),
+        }
+        for stage, seen in stages.items():
+            with self.subTest(stage=stage):
+                run, player = self.run_task(), Player()
+                frame, hit = self.frame_hit(*seen)
+                self.assertNotEqual(player.step(frame, run, hit)['page'], 'stuck')
+                run.config[OPTION] = '四冠街公司分部'
+                with self.assertRaisesRegex(RuntimeError, '赛道设置已变更'):
+                    player.step(frame, run, hit)
+        # 导航：活动地点列表与接待员。
+        run = self.run_task()
+        frame, _ = self.frame_hit()
+        run.config[OPTION] = '莫戈街桥前区'
+        with self.assertRaisesRegex(RuntimeError, '赛道设置已变更'):
+            nav_step(frame, run, lambda name, *a, **k: (151, 157) if name == 'ride_nav_places' else None)
+        # 改回原赛道或设置无效同样停止（无效设置不能当作 07）。
+        run.config[OPTION] = '不存在'
+        with self.assertRaisesRegex(RuntimeError, '赛道设置已变更'):
+            riding_tracks.of(run)
+        run.config[OPTION] = '白日大道教堂北区'
+        self.assertIs(riding_tracks.of(run), DEFAULT)
+
+    def test_lap_only_setting_is_frozen(self):
+        for before in (False, True):
+            run, player = self.run_task(single=before), Player()
+            frame, hit = self.frame_hit(*HUD, 'lap00', 'lap_total')
+            player.step(frame, run, hit)
+            run.config['仅测试首圈'] = not before
+            with self.assertRaisesRegex(RuntimeError, '仅测试首圈'):
+                player.step(frame, run, hit)
+
+    def test_unfrozen_task_keeps_live_setting(self):
+        # 单元测试和导航替身没有冻结时按当前设置，行为不变。
+        self.assertIs(riding_tracks.of(task('四冠街公司分部')), TRACKS[8])
+        self.assertIsNone(riding_tracks.of(task('不存在')))
+
+
 class PreflightTests(unittest.TestCase):
     """PR #34 自动审查：新会话第一次运行骑术时，模板集尚未初始化。"""
 
@@ -512,6 +571,8 @@ class PreflightTests(unittest.TestCase):
             task.run()
         self.assertTrue(features.sized)
         self.assertEqual(len(started), 1)
+        # 本轮赛道与「仅测试首圈」在开始前冻结，中途改设置由 riding_tracks.of 停止。
+        self.assertEqual(task.riding_run, {'track': DEFAULT, 'single': False})
 
 
 if __name__ == '__main__':

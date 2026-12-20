@@ -230,7 +230,7 @@ class Player:
         def find(key, x, y, r, b, threshold=.90):
             return hit('ride_' + key, x, y, r, b, threshold=threshold)
 
-        single = getattr(task, 'config', {}).get('仅测试首圈', False)
+        single = riding_tracks.single(task)
         track = riding_tracks.of(task)
         # 同时核实左上比赛状态与底部速度、右下操作标志。倒计时与冲线不输出任何按键。
         if (find('laps', 128, 111, 201, 167, .73)

@@ -134,3 +134,40 @@ class RidingRewardTest(TestCase):
             self.attempt([self.ready]*3)
         self.assertTrue(self.journal.has_pending())
         self.native.click_client.assert_called_once()
+
+    # Codex P1：本轮按 07 通过开始前检查后，赛道改为回执未核验的赛道，不得领奖扣行程。
+
+    def test_codex_scenario_track_changed_after_preflight(self):
+        from src.daily_flow.modules import riding_tracks
+        self.task.config[riding_tracks.OPTION] = '白日大道教堂北区'
+        track, reason = riding_tracks.readiness(self.task.config, lambda key: True)
+        self.assertIsNone(reason)
+        riding_tracks.freeze(self.task, track)
+        self.task.config[riding_tracks.OPTION] = '四冠街公司分部'
+        with self.assertRaisesRegex(RuntimeError, '赛道设置已变更'):
+            self.attempt([self.ready]*3 + [self.paid]*2, [self.balance])
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_claim_boundary_refuses_unverified_receipt(self):
+        from src.daily_flow.modules import riding_tracks
+        for name in ('四冠街金融区', '四冠街公司分部', '莫戈街桥前区', '不存在'):
+            self.task.config[riding_tracks.OPTION] = name
+            self.assertEqual(self.attempt([self.ready]*3 + [self.paid]*2, [self.balance]), 0)
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+        # 负对照：07 仍可领取。
+        self.task.config[riding_tracks.OPTION] = '白日大道教堂北区'
+        self.assertEqual(self.attempt([self.ready]*3 + [self.paid]*2, [self.balance]), 25)
+
+    def test_track_changed_while_waiting_before_click(self):
+        from src.daily_flow.modules import riding_tracks
+        riding_tracks.freeze(self.task, riding_tracks.DEFAULT)
+
+        def change(_seconds):
+            self.task.config[riding_tracks.OPTION] = '四冠街公司分部'
+        self.task.sleep.side_effect = change
+        with self.assertRaisesRegex(RuntimeError, '赛道设置已变更'):
+            self.attempt([self.ready]*3 + [self.paid]*2, [self.balance])
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())

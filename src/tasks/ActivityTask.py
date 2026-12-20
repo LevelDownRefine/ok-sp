@@ -108,6 +108,7 @@ class RidingTask(_ActivityTask):
 
     def run(self):
         from src.daily_flow.modules import riding_reward, riding_tracks
+        riding_tracks.freeze(self, None)
         # 只取一帧初始化模板集，不取窗口租约、不发送输入。
         track, reason = riding_tracks.preflight(self.config, self.executor.feature_set, self.next_frame())
         if reason:
@@ -116,6 +117,8 @@ class RidingTask(_ActivityTask):
             self.log_info(reason)
             return
         self.info_set('骑术赛道', f'{track.code} {track.title}')
+        # 与「领取次数」一样按开始时的值运行，中途改赛道或「仅测试首圈」即停止。
+        riding_tracks.freeze(self, track)
         self.templates = ['sp_auto_'+key for key in riding.NEEDS + (
             riding.LAP_NEEDS if self.config['仅测试首圈'] else ()) + (
             riding_reward.NEEDS if self.config['领取次数'] else ())]

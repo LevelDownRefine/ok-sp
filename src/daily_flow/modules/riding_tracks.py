@@ -123,10 +123,45 @@ def selected(config):
     return track, None
 
 
+def freeze(task, track):
+    """开始前检查通过后冻结本轮赛道与「仅测试首圈」；track 为 None 时解除。
+
+    与活动循环冻结「领取次数」一致：运行中改设置不沿用新值，由 of()/single() 停止本轮。
+    """
+    config = getattr(task, 'config', None) or {}
+    task.riding_run = None if track is None else {'track': track, 'single': config.get('仅测试首圈', False)}
+
+
+def _frozen(task):
+    run = getattr(task, 'riding_run', None)
+    return run if isinstance(run, dict) else None
+
+
 def of(task):
-    """Player 与导航用：没有 task 或没有设置时为 07；设置无效时为 None。"""
+    """Player、导航与领奖用：没有 task 或没有设置时为 07；设置无效时为 None。
+
+    本轮已冻结时，当前设置须仍为冻结的赛道，否则抛出异常停止本轮（不改用新赛道）。
+    """
     track, _ = selected(getattr(task, 'config', None))
+    run = _frozen(task)
+    if run is not None and track is not run['track']:
+        raise RuntimeError(f'赛道设置已变更（本轮为{run["track"].title}），停止本轮')
     return track
+
+
+def single(task):
+    """「仅测试首圈」。本轮已冻结时运行中改动即停止。"""
+    value = (getattr(task, 'config', None) or {}).get('仅测试首圈', False)
+    run = _frozen(task)
+    if run is not None and value != run['single']:
+        raise RuntimeError('「仅测试首圈」设置已变更，停止本轮')
+    return value
+
+
+def reward_ready(task):
+    """领奖边界复核：本轮赛道的领奖回执须已核验。"""
+    track = of(task)
+    return track is not None and EVIDENCE[track.id].reward_ready
 
 
 def missing(track, exists, nav=True):

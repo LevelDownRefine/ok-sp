@@ -69,7 +69,10 @@ def read_reward(frame, task, hit, *, debit_only=False):
 def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     """本次只核验一笔 25 行程。结果不明保留 journal，不能用支付页的旧坐标重试。"""
     def enabled():
-        return task.config.get('仅测试首圈') is False and claim_allowed(task.config, budget, COST)
+        # 赛道在开始前冻结；领奖边界再复核一次该赛道的回执已核验（中途改设置时 of() 抛出停止）。
+        from src.daily_flow.modules import riding_tracks
+        return (task.config.get('仅测试首圈') is False and claim_allowed(task.config, budget, COST)
+                and riding_tracks.reward_ready(task))
 
     def check():
         lease.assert_valid()
