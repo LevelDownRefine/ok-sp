@@ -284,3 +284,73 @@ class NavigationTrackTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FreshFeatureSet:
+    """模拟 OK 3.0.26 的 FeatureSet：未经 check_size(frame) 时一律找不到模板。"""
+
+    def __init__(self, names, loads=True):
+        self.names, self.loads, self.sized = set(names), loads, False
+
+    def check_size(self, frame):
+        self.sized = True
+        return self.loads
+
+    def feature_exists(self, name):
+        return self.sized and name in self.names
+
+
+class PreflightTests(unittest.TestCase):
+    """PR #34 自动审查：新会话第一次运行骑术时，模板集尚未初始化。"""
+
+    def default_names(self):
+        track = riding_tracks.DEFAULT
+        return {'sp_auto_' + key for key in riding_tracks.missing(track, lambda key: False, nav=False)}
+
+    def test_fresh_feature_set_is_initialised_before_checking_templates(self):
+        features = FreshFeatureSet(self.default_names())
+        track, reason = riding_tracks.preflight({}, features, object())
+        self.assertIsNone(reason)
+        self.assertIs(track, riding_tracks.DEFAULT)
+        self.assertTrue(features.sized)
+
+    def test_no_frame_or_unloaded_templates_stop_without_input(self):
+        for features, frame in ((FreshFeatureSet(self.default_names()), None),
+                                (FreshFeatureSet(self.default_names(), loads=False), object()),
+                                (None, object())):
+            with self.subTest(frame=frame, features=features):
+                track, reason = riding_tracks.preflight({}, features, frame)
+                self.assertIsNone(track)
+                self.assertIn('未操作', reason)
+
+    def test_other_tracks_still_report_missing_templates(self):
+        features = FreshFeatureSet(self.default_names())
+        option = next(name for name, tid in riding_tracks.OPTIONS.items() if tid != riding_tracks.DEFAULT.id)
+        track, reason = riding_tracks.preflight({riding_tracks.OPTION: option}, features, object())
+        self.assertIn('缺少赛道', reason)
+
+    def test_riding_task_initialises_templates_from_a_frame_before_starting(self):
+        import sys
+        from unittest.mock import patch
+        from tests.test_coffee_pending_isolation import _ok_task_modules
+        stubs = _ok_task_modules()
+        if stubs:
+            self.enterContext(patch.dict(sys.modules, stubs))
+        from src.tasks import ActivityTask as module
+
+        def base_init(self, *args, **kwargs):
+            self.default_config, self.config_type, self.config_description = {}, {}, {}
+
+        started = []
+        with patch.object(module.BaseTask, '__init__', base_init), patch.object(module, 'icon', return_value=None), \
+                patch.object(module._ActivityTask, 'run', lambda self: started.append(self.templates)):
+            task = module.RidingTask()
+            task.config = {**task.default_config, '领取次数': 0}
+            features = FreshFeatureSet(self.default_names())
+            task.executor = type('Executor', (), {'feature_set': features})()
+            task.next_frame = lambda: object()
+            task.info_set = lambda *args: None
+            task.log_info = lambda *args, **kwargs: None
+            task.run()
+        self.assertTrue(features.sized)
+        self.assertEqual(len(started), 1)

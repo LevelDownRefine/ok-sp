@@ -137,3 +137,14 @@ def readiness(config, exists):
     if lost:
         return track, f'缺少赛道 {track.code}（{track.title}）的已授权模板或位置：{"、".join(lost)}；未操作'
     return track, None
+
+
+def preflight(config, features, frame):
+    """开始前检查：先用一帧初始化 OK 的 FeatureSet，再核对所选赛道的模板。
+
+    FeatureSet 按分辨率加载模板，未经 check_size(frame) 时 feature_exists 一律为假，
+    会把已安装的模板误报为缺失（新会话第一次运行骑术即如此）。不发送输入。
+    """
+    if frame is None or features is None or not features.check_size(frame):
+        return None, '未取得游戏画面或识别模板未加载，未操作'
+    return readiness(config, lambda key: features.feature_exists('sp_auto_' + key))
