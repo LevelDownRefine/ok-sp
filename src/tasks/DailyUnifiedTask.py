@@ -28,7 +28,8 @@ class DailyUnifiedTask(BaseTask):
         super().__init__(*args, **kwargs)
         self.icon = icon('scan')
         self.name = '一键日常'
-        self.description = '从大世界或主菜单开始。历练可按分类选择直达副本，选定副本并授权后，默认最高已解锁难度连续三场双倍，预算 180 精力。'
+        self.description = ('从大世界或主菜单开始。历练可按分类选择直达副本，选定副本并授权后，默认最高已解锁难度单倍 30 精力，'
+                            '最多连续三场，预算 180 精力，可选双倍 60。运行开始时显示本轮预计最多消耗。')
         self.default_config.update({
             '城市地产': True,
             '活动签到': True,
@@ -54,6 +55,7 @@ class DailyUnifiedTask(BaseTask):
             self.log_warning(f'本地配置无效，签到、邮件、漫游和行令不运行：{error}', screenshot=False)
             profiles = {}
         config = getattr(self, 'config', None) or self.default_config
+        self.info_set(training_run.ESTIMATE, training_run.estimate(config, daily=True).text())
         target = training_run.training_options.selected(config, daily=True)
         if target != training_run.OFF and (target not in training_run.TARGETS or not training_run.authorized(self)):
             self.info_set('历练', '跳过重案回顾，尚未适配编队' if target == '永恒与瞬息'

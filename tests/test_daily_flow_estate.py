@@ -32,7 +32,7 @@ def load_task():
 
     class Base:
         def __init__(self):
-            self.default_config, self.config_type = {}, {}
+            self.default_config, self.config_type, self.config_description = {}, {}, {}  # 与 OK BaseTask 一致
             self.exit_after_task = False
             self.executor = SimpleNamespace(check_enabled=Mock(), exit_event=Event())
             self.info_set, self.sleep = Mock(), Mock()

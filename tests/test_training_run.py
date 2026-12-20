@@ -514,7 +514,7 @@ class TrainingRunTest(unittest.TestCase):
             task = SimpleNamespace(default_config={}, config_type={}, config_description={})
             tr.configure(task, daily=daily)
             self.assertIs(task.default_config[tr.ALLOW], False)
-            self.assertEqual(task.default_config[tr.RATE], tr.DOUBLE if daily else tr.SINGLE)
+            self.assertEqual(task.default_config[tr.RATE], tr.SINGLE)
             self.assertEqual(task.config_type[tr.RATE]['options'], [tr.SINGLE, tr.DOUBLE])
             self.assertNotIn('本轮精力上限', task.default_config)
             task.config = {'允许双倍领奖（消耗60精力）': True, '本轮精力上限': 60}
@@ -600,3 +600,54 @@ class TrainingRunTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.play(self.first)
         self.assertEqual(self.moves.count('training_confirm'),1)
+
+    def test_cost_estimate_never_exceeds_budget_and_matches_run_policy(self):
+        target = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True}
+        cases = (  # 倍率、场数、预算 -> 预计最多场数、精力
+            (tr.SINGLE, 3, 180, 3, 90), (tr.DOUBLE, 3, 180, 3, 180), (tr.DOUBLE, 3, 100, 1, 60),
+            (tr.SINGLE, 3, 100, 3, 90), (tr.DOUBLE, 8, 480, 8, 480), (tr.SINGLE, 1, 0, 1, 30),
+            (tr.DOUBLE, 1, 0, 1, 60), (tr.SINGLE, 8, 45, 1, 30))
+        for rate, runs, budget, count, energy in cases:
+            config = {**target, tr.RATE: rate, tr.RUNS: runs, tr.BUDGET: budget}
+            with self.subTest(rate=rate, runs=runs, budget=budget):
+                plan = tr.estimate(config, daily=True)
+                self.assertIsNone(plan.reason)
+                self.assertEqual((plan.max_runs, plan.max_energy), (count, energy))
+                self.assertLessEqual(plan.max_energy, budget or plan.cost)
+                self.assertIn(f'最多 {count} 场、{energy} 精力', plan.text())
+                # 实际策略：精力充足、每场都核对通过时，run_rounds 实际开打的场数与预计一致。
+                self.task.config = dict(config)
+                policy = tr.RunPolicy.read(self.task, daily=True)
+                calls = []
+                def done(*args, receipt, **kwargs):
+                    calls.append(receipt)
+                    receipt.submitted = receipt.verified = receipt.exited = True
+                    receipt.energy_before = 1000-len(calls)*policy.cost
+                    return '模拟结算'
+                with patch.object(tr, 'execute', side_effect=done):
+                    tr.run_rounds(policy, self.task, Mock(), Mock(), self.journal, Mock(), lambda: None,
+                                  target=tr.EXERCISE, direct_only=True)
+                self.assertEqual(len(calls), count)
+        for rate, energy in ((tr.SINGLE, 30), (tr.DOUBLE, 60)):
+            plan = tr.estimate({tr.ALLOW: True, tr.RATE: rate, tr.RUNS: 8, tr.BUDGET: 480})
+            self.assertEqual((plan.runs, plan.max_runs, plan.max_energy), (1, 1, energy))
+            self.assertIn(f'最多 1 场、{energy} 精力', plan.text())
+
+    def test_cost_estimate_gives_reason_instead_of_promise(self):
+        base = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,
+                tr.RUNS: 3, tr.BUDGET: 180}
+        cases = (
+            ({tr.TARGET: tr.OFF}, '未启用'), ({tr.ALLOW: False}, '未授权'), ({tr.ALLOW: 'true'}, '未授权'),
+            ({tr.RATE: '60'}, '倍率'), ({tr.RATE: 0}, '倍率'), ({tr.TARGET: '重案回顾', '重案回顾': '永恒与瞬息'}, '重案回顾'),
+            ({'日常筹备': '请选择副本'}, '副本'), ({tr.RUNS: 9}, '无效'), ({tr.RUNS: '3'}, '无效'),
+            ({tr.BUDGET: -1}, '无效'), ({tr.BUDGET: 0}, '总精力预算'), ({tr.RATE: tr.DOUBLE, tr.BUDGET: 30}, '低于单场'))
+        for change, reason in cases:
+            with self.subTest(change=change):
+                plan = tr.estimate({**base, **change}, daily=True)
+                self.assertIn(reason, plan.reason)
+                self.assertEqual((plan.max_runs, plan.max_energy), (0, 0))
+                self.assertIn('不消耗精力', plan.text())
+                self.assertNotIn('最多', plan.text())
+        plan = tr.estimate({tr.ALLOW: False, tr.RATE: tr.DOUBLE})
+        self.assertIn('未授权', plan.reason)
+        self.assertNotIn('最多', plan.text())

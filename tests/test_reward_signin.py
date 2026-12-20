@@ -311,6 +311,8 @@ class SigninRewardTests(unittest.TestCase):
                 self.executor = SimpleNamespace(check_enabled=Mock(), exit_event=Mock(is_set=Mock(return_value=False)))
             def log_warning(self, *_, **__):
                 pass
+            def info_set(self, *_):  # OK BaseTask 自带信息栏写入
+                pass
         ok, kit, errors = (ModuleType(name) for name in
                            ('ok', 'ok.ui.qt.kit', 'ok.task.exceptions'))
         ok.BaseTask = Base
