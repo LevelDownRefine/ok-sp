@@ -47,10 +47,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+from src.daily_flow.actions import ActionGateway, WindowLeaseManager, check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal
+from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.daily_flow.modules.detective import DetectiveModule
@@ -66,6 +67,19 @@ DUP = object()               # 复用上一帧对象（缓存）
 STALE = object()             # 新对象，捕获时间不前进
 FOCUS = object()             # 读取时窗口失焦
 TAKEOVER = object()          # 读取时检测到用户按键
+BUG = object()               # 识别代码缺陷
+
+
+class Arm:
+    """给出 view，并让此后第 after 次 check_runtime 抛出窗口失焦或用户接管（模拟网关复读后的运行检查）。"""
+
+    def __init__(self, view, kind, after=2):
+        self.view, self.kind, self.after = view, kind, after
+
+
+def interrupt(kind):
+    return (blocked('所选窗口不在前台，已停止输入。') if kind == 'blocked'
+            else hard_stop('检测到按键或鼠标按下，停止输入。'))
 
 
 def pass_page(kind, ready):
@@ -104,6 +118,14 @@ class Screens:
         self.executor = SimpleNamespace(_last_frame_time=0)
         self.frame = None
         self.reads = 0
+        self.armed = None
+
+    def check_runtime(self):
+        if self.armed:
+            count, kind = self.armed
+            self.armed = (count - 1, kind) if count > 1 else None
+            if count == 1:
+                raise interrupt(kind)
 
     def advance(self):
         phase = next(self.phases, None)
@@ -120,6 +142,11 @@ class Screens:
         """遵守 FrameGate：每帧经真实 accept，重复对象或时间不前进即拒绝。"""
         item = next(self.source)
         self.reads += 1
+        if isinstance(item, Arm):
+            self.armed = (item.after, item.kind)
+            item = item.view
+        if item is BUG:
+            raise TypeError('识别缺陷')
         if item is FOCUS:
             raise blocked('所选窗口不在前台，已停止输入。')
         if item is TAKEOVER:
@@ -140,13 +167,19 @@ class Screens:
 
 
 class Driver:
-    """遵守 NativeRewardDriver 约定：同帧唯一目标，Esc 无坐标，其余须有坐标。"""
+    """遵守 NativeRewardDriver 约定：同帧唯一目标，Esc 无坐标，其余须有坐标；
+    发送前先过运行检查（guard），点击中可被窗口失焦或用户接管打断。"""
     pending = None
 
-    def __init__(self, screens):
-        self.screens, self.sent, self.broken = screens, [], set()
+    def __init__(self, screens, task=None):
+        self.screens, self.task, self.sent, self.broken = screens, task, [], set()
+        self.interrupts = {}
 
     def send(self, action, boxes):
+        if self.task is not None:
+            check_task_runtime(self.task)
+        if action in self.interrupts:
+            raise interrupt(self.interrupts.pop(action))
         if action in self.broken:
             self.sent.append(action)
             raise OSError('输入驱动异常')
@@ -167,7 +200,9 @@ class StageHarness(TestCase):
         self.journal = ActionJournal(root / 'action.json', root / 'estate.txt')
         self.clock = Clock()
         self.info = []
-        self.task = SimpleNamespace(info_set=lambda *a: self.info.append(a), sleep=self.sleep)
+        self.task = SimpleNamespace(info_set=lambda *a: self.info.append(a), sleep=self.sleep,
+                                    check_runtime=lambda: self.screens and self.screens.check_runtime())
+        self.screens = None
         self.gateway = ActionGateway(self.task, self.journal)
         self.gateway.clock = self.clock
         INTERRUPTIONS.clear()
@@ -176,10 +211,11 @@ class StageHarness(TestCase):
     def sleep(self, seconds):
         self.clock.now += seconds
 
-    def run_flow(self, *phases, module=None, broken=()):
+    def run_flow(self, *phases, module=None, broken=(), interrupts=None):
         self.screens = Screens(self.clock, phases)
-        self.driver = Driver(self.screens)
+        self.driver = Driver(self.screens, self.task)
         self.driver.broken.update(broken)
+        self.driver.interrupts.update(interrupts or {})
         with WindowLeaseManager().acquire() as lease:
             return (module or DetectiveModule(Profile(execution_scope=PC))).execute(
                 self.task, lease, self.gateway, self.driver, self.screens)
@@ -304,7 +340,7 @@ class DetectiveStageTests(StageHarness):
         self.assertEqual(self.driver.sent, ['pass_entry', 'pass_tasks_claim'])
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertTrue(self.journal.has_pending())
-        self.assertStopped(result, '领取后复核阶段停止：取帧、窗口或输入检查中断（OSError）',
+        self.assertStopped(result, '领取阶段停止：输入或存储异常（OSError）',
                            '已发出领取，结果未核验，保留待核验记录')
 
     # 单帧闪现
@@ -328,8 +364,9 @@ class DetectiveStageTests(StageHarness):
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertTrue(result.returned_home)
         self.assertFalse(self.journal.has_pending())
-        self.assertStopped(result, '领取后复核阶段停止：提交前复读与已确认页面不一致 3 次，未发送',
-                           '未发出领取', '已回主界面，可继续下一项')
+        self.assertStopped(result, '领取阶段停止：提交前复读与已确认页面不一致 3 次，未发送',
+                           '预期：提交前确认可领取按钮', '未发出领取', '已回主界面，可继续下一项')
+        self.assertNotIn('领取后复核', result.note)
 
     # 重复缓存
     def test_duplicate_or_stale_frame_never_counts_or_clicks(self):
@@ -339,7 +376,7 @@ class DetectiveStageTests(StageHarness):
                 self.assertEqual(self.driver.sent, ['pass_entry'])
                 self.assertEqual(result.status, ModuleStatus.FAILED)
                 self.assertFalse(self.journal.has_pending())
-                self.assertStopped(result, '入口阶段停止：取帧、窗口或输入检查中断（RuntimeError）',
+                self.assertStopped(result, '入口阶段停止：未取得独立新帧（重复或过期画面）',
                                    '最后确认页：主菜单', '未发出领取')
 
     # 总时限
@@ -359,7 +396,8 @@ class DetectiveStageTests(StageHarness):
                 result = self.run_flow([MENU_VIEW], [TASKS_DONE], [TRACK_DONE, marker, TRACK_DONE])
                 self.assertEqual(self.driver.sent, ['pass_entry', 'pass_track_tab'])
                 self.assertFalse(result.returned_home)
-                self.assertStopped(result, '切页阶段停止：取帧、窗口或输入检查中断（',
+                self.assertStopped(result, '切页阶段停止：' + ('窗口失焦或被遮挡' if marker is FOCUS
+                                                                else '用户接管或手动停止'),
                                    '窗口失焦或用户接管，未按 Esc 返回')
 
     def test_failure_on_pass_page_returns_with_one_esc_per_page(self):
@@ -372,8 +410,88 @@ class DetectiveStageTests(StageHarness):
     def test_logs_only_stage_text(self):
         self.run_flow([MENU_VIEW], [TASKS_DONE], [TRACK_DONE], [HOME_VIEW])
         stages = [value for key, value in self.info if key == '行令阶段']
-        self.assertEqual(stages, ['入口：等待进入侦探行令', '切页：等待切换到行录页',
+        self.assertEqual(stages, ['', '入口：等待进入侦探行令', '切页：等待切换到行录页',
                                   '返回：等待回到主界面或主菜单'])
+
+
+@unittest.skipUnless(np is not None, 'NumPy required for FrameGate frames')
+class DetectiveReviewFixTests(StageHarness):
+    """#80 审查后补充：提交前复读的中断、阶段标签、原因分类和计数。"""
+
+    def test_interrupt_after_presend_read_never_retries_or_claims(self):
+        for kind, label in (('blocked', '窗口失焦或被遮挡'), ('hard', '用户接管或手动停止')):
+            with self.subTest(kind=kind):
+                INTERRUPTIONS.clear()
+                result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, Arm(TASKS_DONE, kind), TASKS_READY],
+                                       [TASKS_DONE], [TRACK_DONE], [HOME_VIEW])
+                self.assertEqual(self.driver.sent, ['pass_entry'])
+                self.assertFalse(self.journal.has_pending())
+                self.assertStopped(result, '领取阶段停止：' + label, '未发出领取',
+                                   '窗口失焦或用户接管，未按 Esc 返回')
+
+    def test_interrupt_mid_claim_click_keeps_pending_and_sends_nothing_more(self):
+        for kind in ('blocked', 'hard'):
+            with self.subTest(kind=kind):
+                INTERRUPTIONS.clear()
+                self.setUp()
+                result = self.run_flow([MENU_VIEW], [TASKS_READY], [TASKS_DONE], [HOME_VIEW],
+                                       interrupts={'pass_tasks_claim': kind})
+                self.assertEqual(self.driver.sent, ['pass_entry'])
+                self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+                self.assertTrue(self.journal.has_pending())
+                self.assertStopped(result, '已发出领取，结果未核验，保留待核验记录')
+
+    def test_same_page_state_change_during_presend_wait(self):
+        result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE, TASKS_DONE], [HOME_VIEW])
+        self.assertEqual(self.driver.sent, ['pass_entry', ESC])
+        self.assertStopped(result, '领取阶段停止：预期页面状态变化，与提交前确认不一致', '独立新帧复核 12/12 次')
+
+    def test_persistent_page_with_jittering_reading(self):
+        jitter = [page(TASKS, (Target('pass_track_tab', (797, 64)),),
+                       ('done', 17, xp, 12000, False, False, 'inactive_bulk')) for xp in range(200, 260)]
+        result = self.run_flow([MENU_VIEW], jitter)
+        self.assertStopped(result, '入口阶段停止：预期页面持续出现但读数不稳定', '独立新帧复核 52/52 次')
+
+    def test_rejections_counted_per_send(self):
+        result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE, TASKS_READY],
+                               [OVERLAY_VIEW], [TASKS_DONE],
+                               [TRACK_READY, TRACK_READY] + [TASKS_DONE, TRACK_READY, TRACK_READY] * 3
+                               + [TRACK_READY], [HOME_VIEW])
+        self.assertStopped(result, '领取阶段停止：提交前复读与已确认页面不一致 3 次，未发送',
+                           '已发出领取 1 次，已核验 1 次')
+
+    def test_dispatch_time_failure_does_not_show_previous_wait_count(self):
+        result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, STALE])
+        self.assertEqual(self.driver.sent, ['pass_entry'])
+        self.assertStopped(result, '领取阶段停止：未取得独立新帧（重复或过期画面）', '提交时停止，未在等待中')
+        self.assertNotIn('2/52', result.note)
+
+    def test_code_defect_is_labelled_separately(self):
+        result = self.run_flow([MENU_VIEW], [TASKS_DONE, BUG])
+        self.assertStopped(result, '入口阶段停止：程序内部错误（TypeError）', '未发出领取')
+
+    def test_foreign_pending_record_is_not_reported_as_own_claim(self):
+        def plant():
+            if self.screens.reads == 5 and not self.journal.has_pending():
+                self.journal.begin(ActionPlan('other', 'x', 'p', 'k', 'e', timeout=1, mutating=True))
+        self.task.check_runtime = plant
+        result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE] + [TASKS_READY] * 3, [HOME_VIEW])
+        self.assertEqual(self.driver.sent, ['pass_entry'])
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertStopped(result, '领取阶段停止：存在待核验记录，禁止新的输入', '未发出领取',
+                           '存在非本次写入的待核验记录')
+        self.assertNotIn('已发出领取', result.note)
+
+    def test_foreign_record_during_presend_read_is_not_own_claim(self):
+        def plant():
+            if self.screens.reads == 6 and not self.journal.has_pending():
+                self.journal.begin(ActionPlan('other', 'x', 'p', 'k', 'e', timeout=1, mutating=True))
+        self.task.check_runtime = plant
+        result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE] + [TASKS_READY] * 3, [HOME_VIEW])
+        self.assertEqual(self.driver.sent, ['pass_entry'])
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertStopped(result, '未发出领取；存在非本次写入的待核验记录')
+        self.assertNotIn('已发出领取', result.note)
 
 
 class Later:
@@ -391,12 +509,16 @@ class Later:
 
 @unittest.skipUnless(np is not None, 'NumPy required for FrameGate frames')
 class DetectiveOrchestratorTests(StageHarness):
-    def run_daily(self, *phases, recover=None):
+    def run_daily(self, *phases, recover=None, runs=None):
         detective, later = DetectiveModule(Profile(execution_scope=PC)), Later()
         self.task.recover_daily = recover
+        self.task.wait_window_ready = lambda *_: True
+        runs = iter(runs or [phases])
+        self.sent_runs = []
         def simulate(module, task, lease, gateway, **_):
-            self.screens = Screens(self.clock, phases)
-            self.driver = Driver(self.screens)
+            self.screens = Screens(self.clock, next(runs))
+            self.driver = Driver(self.screens, task)
+            self.sent_runs.append(self.driver.sent)
             return module.execute(task, lease, gateway, self.driver, self.screens)
         with patch('src.daily_flow.modules.reward_cycle.RewardModule.run', simulate):
             report = DailyOrchestrator(self.task, [detective, later], self.gateway,
@@ -410,6 +532,37 @@ class DetectiveOrchestratorTests(StageHarness):
         report, later = self.run_daily([HOME_VIEW], [MENU_VIEW], [U], recover=lambda *_: None)
         self.assertEqual(later.ran, 0)
         self.assertEqual(report.modules[1].status, ModuleStatus.PENDING)
+
+    def test_focus_loss_on_pass_page_resumes_there_without_esc(self):
+        for start in (TRACK_DONE, TASKS_DONE):
+            with self.subTest(start=start.page):
+                report, later = self.run_daily(runs=[
+                    ([MENU_VIEW], [TASKS_DONE], [TRACK_DONE, TRACK_DONE, FOCUS]),
+                    ([TRACK_DONE], [TASKS_DONE], [TRACK_DONE], [HOME_VIEW]) if start is TRACK_DONE
+                    else ([TASKS_DONE], [TRACK_DONE], [HOME_VIEW])])
+                first = 'pass_tasks_tab' if start is TRACK_DONE else 'pass_track_tab'
+                self.assertEqual(self.sent_runs[0], ['pass_entry', 'pass_track_tab'])
+                self.assertEqual(self.sent_runs[1][0], first)
+                self.assertEqual(self.sent_runs[1][-1], ESC)
+                self.assertEqual(self.sent_runs[1].count(ESC), 1)
+                result = report.modules[0]
+                self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+                self.assertTrue(result.returned_home)
+                self.assertIn('从已确认的当前页面接手', result.note)
+                self.assertEqual(later.ran, 1)
+
+    def test_resume_keeps_claims_verified_before_interruption(self):
+        report, later = self.run_daily(runs=[
+            ([MENU_VIEW], [TASKS_READY], [OVERLAY_VIEW], [TASKS_DONE], [TRACK_DONE, TRACK_DONE, FOCUS]),
+            ([TRACK_DONE], [TASKS_DONE], [TRACK_DONE], [HOME_VIEW])])
+        self.assertEqual(self.sent_runs, [['pass_entry', 'pass_tasks_claim', CLOSE, 'pass_track_tab'],
+                                          ['pass_tasks_tab', 'pass_track_tab', ESC]])
+        result = report.modules[0]
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+        self.assertIn('被打断前已核验领取 1 次', result.note)
+        self.assertNotIn('未发出领取', result.note)
+        self.assertEqual(report.verified_count, 1)
+        self.assertFalse(report.pending)
 
     def test_pending_claim_stops_round_without_recovery(self):
         calls = []
