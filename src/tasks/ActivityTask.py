@@ -105,9 +105,8 @@ class RidingTask(_ActivityTask):
 
     def run(self):
         from src.daily_flow.modules import riding_reward, riding_tracks
-        features = self.executor.feature_set
-        track, reason = riding_tracks.readiness(
-            self.config, lambda key: features.feature_exists('sp_auto_'+key))
+        # 只取一帧初始化模板集，不取窗口租约、不发送输入。
+        track, reason = riding_tracks.preflight(self.config, self.executor.feature_set, self.next_frame())
         if reason:
             # 开始前即停止，不取窗口租约、不发送任何输入。
             self.info_set('结果', reason)
