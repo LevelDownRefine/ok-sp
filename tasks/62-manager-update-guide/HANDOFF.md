@@ -1,21 +1,22 @@
 # 交接
 
 - 记录时间：2026-12-20
-- 分支与核对过的提交：docs/manager-update-guide，基于 main 07c7723
-- 一行状态：README、英文 README 和新页 `docs/ok-manager.md` 已写完，按管家 v0.1.59 源码核对；未在实机上操作管家
-- 下一步具体动作：维护者审阅措辞后合入；有玩家用 v0.1.57 及以上管家实际添加时，核对「运行前自动更新」位置和本地已有安装的更新结果
+- 分支与核对过的提交：docs/manager-update-guide，基于 main 07c7723；首次提交 59912c2，审查修正在其后的新提交
+- 一行状态：README、英文 README 和 `docs/ok-manager.md` 已按管家 v0.1.59 源码核对，并按独立审查补了待核验记录安全提示；未在实机上操作管家
+- 下一步具体动作：维护者审阅后合入；有玩家用 v0.1.57 及以上管家实际添加时，核对「运行前自动更新」位置和本地已有安装的更新结果
 - 阻塞或待维护者决定：无
 - 已做改动：
-  - `README.md`「下载与更新」新增「用 OK 脚本管家安装和自动更新」小节，链接 `docs/ok-manager.md`
-  - `docs/README.en.md` 新增「Installing and updating with OK-Manager」
-  - 新增 `docs/ok-manager.md`：版本确认、添加步骤、自动更新入口、排查顺序、管家与项目更新区别、测试版说明
-- 已核实结论（ok-oldking/ok-manager，最新正式版即 v0.1.59）：
-  - v0.1.57 起收录「白银之城 ok-sp（Xicheng-Z）」（CHANGELOG.zh-CN.md:13-14；`scripts/ok-sp-xicheng-z.json` 在 v0.1.56 为 404，v0.1.57 存在）
-  - v0.1.51–v0.1.56 的「OK-SP（白银之城助手）」指向 Els00Qan/ok-sp；v0.1.40 没有 ok-sp 配置
+  - `README.md`「下载与更新」新增「用 OK 脚本管家安装和自动更新」，链接 `docs/ok-manager.md`
+  - `docs/README.en.md` 新增「Installing and updating with OK-Manager」，内容与中文页对应
+  - 新增 `docs/ok-manager.md`：版本确认、添加步骤、自动更新、排查顺序、管家与项目更新区别、测试版说明
+  - 审查修正：换目录或试用测试版前先处理完待核验记录，避免重复领取；`configs` 实际位置和四个记录文件；自定义脚本卡片是「移除」；警告不要选「删除文件」；「检查全部更新」第二次点击才安装；补 ok-spa（yiboTvT）；「选择来源」不止三种；当前测试版才用 `-beta.N`
+- 已核实结论（ok-oldking/ok-manager v0.1.59，即最新正式版）：
+  - v0.1.57 起收录本项目（CHANGELOG.zh-CN.md:13-14；`scripts/ok-sp-xicheng-z.json` 在 v0.1.56 为 404）；v0.1.51–v0.1.56 的「OK-SP（白银之城助手）」指向 Els00Qan/ok-sp；v0.1.40 无 ok-sp
   - 内置配置：GitHub `includePrereleases: false`，Mirror酱 `channel: stable`，安装目录 `installed/ok-sp-xicheng-z`
-  - 界面名称取自 `Translations.ZhHans.cs` / `Translations.En.cs`：添加项目、内置项目…、自定义脚本…、选择来源、使用本地已有安装、运行前自动更新、加入队列、检查全部更新、检查更新、更新并重启、卸载、仅移除，保留文件
-  - 自定义脚本 `CanDownload` 为 false，没有「运行前自动更新」（ScriptItemViewModel.cs:375，ScriptsView.axaml:550-554）
-  - 本项目测试版：`-beta.N` 标签、`--prerelease`、标题「测试版」（.github/workflows/release.yml）
-- 跑过的检查与结果：新增链接用 curl 核对均 200；WSL 全量单测 967 项通过，72 项跳过
+  - 界面名称取自 `Translations.ZhHans.cs` / `Translations.En.cs`；「全部更新 (N)」见 :76 和 ScriptsViewModel.cs:789-826；「删除文件」永久删除见 :187 和 docs/faq.md:96-98
+  - 自定义脚本 `CanDownload` 为 false，没有「运行前自动更新」，移除按钮为「移除」（ScriptItemViewModel.cs:373-375）
+  - 本项目：`configs` 在便携包 `data/apps/ok-sp/working/configs/`（tools/verify_release.py:90,117）；待核验记录见 src/daily_flow/journal.py:10-11,42,49；测试版命名见 .github/workflows/release.yml，v0.0.19–v0.0.24 预发布无后缀
+- 跑过的检查与结果：新增外链 curl 均 200；WSL 全量单测 967 项通过，72 项跳过
 - 待验证的假设：管家更新「使用本地已有安装」的目录时会保留 `configs`（依据 PyAppify 升级保留设置，未实测）
+- 顺带发现（范围外，未改）：README 徽章仍写 stable v0.0.31（最新正式版为 v0.0.32）；`docs/README.en.md` 第 9 行仍写 `-setup-0.0.29.exe`
 - 等待的实机反馈：无必需项
