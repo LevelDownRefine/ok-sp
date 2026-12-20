@@ -202,6 +202,29 @@ def _done(entry, journal):
             and all(r.submitted and r.verified and r.exited and r.energy_before is not None for r in rounds))
 
 
+_PRE_ENTRY = ('prep', 'scroll', 'list', 'difficulty', 'enter')
+
+
+def _carried(sample, balance, receipt):
+    """换副本时核对余额：新项首次入场前，连续两帧确认的历练页读数须等于上次核验后推算的余额。
+
+    不借用入口续战参数（expected_energy 会要求起点是原副本入口）。不符（期间另有消耗或恢复）或读不到时
+    抛 TrainingSkip，队列按「未入场、非目标不可用」停止整个队列。balance 为 None（本轮尚无核验场次）时不检查。"""
+    if balance is None:
+        return sample
+    last = [None]
+
+    def checked(reward=False, *, leaving=False):
+        view = sample(reward, leaving=leaving)
+        if (not reward and not any(r.entered for r in receipt.rounds) and view.page in _PRE_ENTRY
+                and view == last[0] and view.energy != balance):
+            raise TrainingSkip(f'精力读数 {view.energy if view.energy is not None else "未读到"} '
+                               f'与上次核验后推算的 {balance} 不符（期间另有消耗或恢复），未继续')
+        last[0] = view
+        return view
+    return checked
+
+
 def run_queue(task, native, lease, journal, items, report, *, prepare):
     """逐项执行。只有上一项全部场次已核验并退出，或入场前确认目标不能直达（TargetUnavailable）
     且已确认回到安全页面，才开始下一项；其余情况停止整个队列。"""
@@ -241,12 +264,14 @@ def run_queue(task, native, lease, journal, items, report, *, prepare):
         session = training_run.open_session(task, native, lease, target=item.target,
                                             settings=settings, navigable=True)
         entry.status = 'stopped'
+        # 同一副本接续由 run_rounds 的 expected_energy 在入口核对；换副本（含跳过之后）在列表或入场前核对。
+        sample = session.sample if same else _carried(session.sample, balance, entry.receipt)
         try:
             if not same:
                 # 换副本：一律回到历练列表，核对目标名称和直达按钮；上一副本入口提示按大世界识别，不再操作。
-                prepare(task, native, lease, journal, lambda: session.sample(leaving=True), session.guard)
+                prepare(task, native, lease, journal, lambda: sample(leaving=True), session.guard)
             message = training_run.run_rounds(
-                current, task, native, lease, journal, session.sample, session.guard, target=item.target,
+                current, task, native, lease, journal, sample, session.guard, target=item.target,
                 receipt=entry.receipt, direct_only=True, turn_probe=session.turn_probe, expected_energy=expected)
         except TrainingSkip as error:
             entered = any(r.entered or r.submitted for r in entry.receipt.rounds)

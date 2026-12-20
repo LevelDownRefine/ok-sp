@@ -215,6 +215,8 @@ class FakeGame:
             return None
         self.moves.append((target, 'back'))
         self.state = Scene('menu', (300, 300))
+        if self.hook:
+            self.hook(self, 'back')
         return 'menu'
 
     def clock(self):
@@ -345,21 +347,76 @@ class QueueRunTests(unittest.TestCase):
             ('选中难度与最高已解锁档不符', dict(hook=at(B, 'enter', lambda g: Scene('difficulty', (300, 500), g.energy, 5)))),
             ('未确认历练下一步', dict(hook=at(B, 'gate_walk', lambda g: Scene('unknown')))),
             ('本地历练或战斗模板不完整', dict(missing_templates={B})),
-            ('低于预留 60', dict(energy=120, reserve=60, budget=240, hook=drain)),
+            # 上一项核验后另有花费：换副本时列表实读与推算余额不符，先于预留检查停止（PR #77）。
+            ('与上次核验后推算的 90 不符', dict(energy=120, reserve=60, budget=240, hook=drain, queue=(A, B, C))),
         )
         for reason, options in cases:
             with self.subTest(reason=reason):
                 budget, reserve = options.pop('budget', 120), options.pop('reserve', 0)
+                # 冲突出现在 B 自身的列表与入场读数之间：B 放在首项（尚无推算余额），检验 execute 的原有停止原因。
+                queue = [item(target, 1) for target in options.pop('queue', (B, C))]
                 game = FakeGame(self, **options)
-                result = self.run_queue([item(A, 1), item(B, 1), item(C, 1)], game=game,
-                                        budget=budget, reserve=reserve)
+                result = self.run_queue(queue, game=game, budget=budget, reserve=reserve)
                 self.assertNotIn(C, game.claims)
                 self.assertNotIn(C, game.sessions)
                 self.assertEqual(game.back_calls, [])
                 self.assertIn(reason, self.report.stop)
-                self.assertEqual(self.report.items[1].status, 'stopped')
-                self.assertTrue(result.endswith('3. 潜质探索·燃烧实验：未开始'))
+                self.assertEqual(self.report.items[-2].status, 'stopped')
+                self.assertTrue(result.endswith('潜质探索·燃烧实验：未开始'))
                 self.assertFalse(self.journal.has_pending())
+
+    def test_switching_target_checks_carried_balance_against_actual_reading(self):
+        # PR #77 维护者复现：换副本时用上次核验推算的余额对照新列表的实际读数；不符或读不到时停止整个队列。
+        def change(delta, on='training_result'):
+            def adjust(game, action):
+                if action == on and sum(game.claims.values()) == 1:
+                    game.energy += delta
+            return adjust
+        cases = (
+            ('对照组', None, [item(A, 1), item(B, 1)], {}),
+            ('额外扣减', -30, [item(A, 1), item(B, 1)], {}),
+            ('异常增加', 20, [item(A, 1), item(B, 1)], {}),
+            # 中间目标无法直达、已安全跳过；跳过之后才另有花费，下一项换副本时仍须核对。
+            ('跳过后换副本', -30, [item(A, 1), item(C, 1), item(B, 1)], {'unavailable': {C}, 'on': 'back'}),
+            ('跳过后对照组', None, [item(A, 1), item(C, 1), item(B, 1)], {'unavailable': {C}}),
+        )
+        for name, delta, queue, options in cases:
+            with self.subTest(name=name):
+                on = options.pop('on', 'training_result')
+                game = FakeGame(self, hook=change(delta, on) if delta else None, **options)
+                result = self.run_queue(queue, game=game, budget=60, reserve=45)
+                if delta is None:
+                    self.assertEqual(game.claims, {A: 1, B: 1})
+                    self.assertEqual(game.energy, 180)  # 240→210→180
+                    self.assertIsNone(self.report.stop)
+                    continue
+                self.assertEqual(game.claims, {A: 1})
+                self.assertEqual(game.energy, 210+delta)
+                self.assertIn('不符', self.report.stop)
+                self.assertIn('210', self.report.stop)
+                self.assertNotIn('training_travel', [m for t, m in game.moves if t == B])
+                self.assertEqual(self.report.items[-1].status, 'stopped')
+                self.assertIn('停止', result)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_unreadable_balance_on_new_item_stops_queue(self):
+        game = FakeGame(self)
+        open_session = game.open_session
+
+        def unreadable(*args, **kwargs):
+            session = open_session(*args, **kwargs)
+            sample = session.sample
+
+            def read(reward=False, *, leaving=False):
+                view = sample(reward, leaving=leaving)
+                return tr.replace(view, energy=None) if game.target == B and view.page == 'list' else view
+            session.sample = read
+            return session
+        game.open_session = unreadable
+        self.run_queue([item(A, 1), item(B, 1)], game=game)
+        self.assertEqual(game.claims, {A: 1})
+        self.assertNotIn('training_list', [m for t, m in game.moves if t == B])
+        self.assertIn('第 2 项未入场，队列停止', self.report.stop)
 
     def test_low_real_balance_at_list_stops_instead_of_skipping_every_item(self):
         # 首项在列表读到的实际余额已低于预留：停止整个队列，不逐项导航后再跳过。
