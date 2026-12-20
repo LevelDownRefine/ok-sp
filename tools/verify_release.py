@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from tempfile import TemporaryDirectory
 
 
-TEMPLATE_MANIFEST = '5a3efddb7f8bf76dde4b6f6177317e9b596a2c78b55c135be3a0a85834b89c95'
+TEMPLATE_MANIFEST = '5292210af353f38c9f40fb4bfeeb9a46bdf731ad2eb0d1c3817ea7b93a1384ee'
 
 
 def verify_admin_launcher(data):
@@ -68,7 +68,7 @@ def verify_templates(bundle, base):
         approved[prefix+name] = digest
     present = {name for name in bundle.namelist()
                if name.replace(chr(92), '/').lower().startswith(prefix) and not name.endswith('/')}
-    if len(approved) != 412 or present != set(approved):
+    if len(approved) != 414 or present != set(approved):
         raise ValueError('发布包识别模板缺失或混入未授权文件')
     for name, digest in approved.items():
         if hashlib.sha256(bundle.read(name)).hexdigest() != digest:
