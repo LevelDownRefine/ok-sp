@@ -155,6 +155,9 @@ class Replay:
 
 
 E, F = 'reward_right_edge', 'reward_right_far'
+LF = 'reward_left_far'
+# 夹具坐标须是 observe_reward_marker 能给出的：画内标记中心 x 约 400–1520（模板宽 45，搜索区 360–1560），
+# |dx|≤180 为 walk，180<|dx|<340 为 small，|dx|≥340 为 far。
 LEAD = [[S(E)]*2 for _ in CARD_OUTCOMES]     # 战后与前 6 次视角输入后：右屏边提示稳定两帧
 
 
@@ -233,9 +236,83 @@ class GuideRecoverReplayTest(unittest.TestCase):
                 self.assertEqual(r.handoff, f'{other}_far:1')   # 不沿旧方向
                 self.assertConfirmedBeforeNext(r, f'reward_{other}_far')
 
+    def test_reread_confirmed_side_survives_brief_loss_without_old_direction_turn(self):
+        # 独立审查 A1：重读确认反向 left_far 后第三帧丢标。原实现以旧的 right_edge 方向开补找，丢标约 0.5 秒即右转。
+        seq = [S(E), S(LF, (420, 300)), S(LF, (422, 300)), S(LF, (424, 300))] + [S('reward_world')]*4 + \
+              [S(LF, (426, 300)), S(LF, (428, 301)), S(LF, (428, 301))]
+        for mirror, r in self.both(seq):
+            with self.subTest(side='左' if mirror else '右'):
+                other = 'right' if mirror else 'left'
+                self.assertContract(r)
+                self.assertIsNone(r.error, r.inputs)
+                self.assertEqual(r.handoff, f'{other}_far:1')
+                after = r.after()
+                back = max(i for i, v in enumerate(after) if v.page == 'reward_world')
+                self.assertTrue(any(near(a, b) for a, b in zip(after[back+1:], after[back+2:])),
+                                [v.page for v in after])
+
+    def test_reread_confirmed_side_long_loss_searches_confirmed_side_after_tolerance(self):
+        seq = [S(E), S(LF, (420, 300)), S(LF, (422, 300)), S(LF, (424, 300)), S('reward_world')]
+        for mirror, r in self.both(seq):
+            with self.subTest(side='左' if mirror else '右'):
+                other = 'right' if mirror else 'left'
+                self.assertContract(r)
+                self.assertIsNotNone(r.handoff, r.error)
+                lost_at = next(t for t, phase, v in r.frames
+                               if phase == len(CARD_OUTCOMES) and v.page == 'reward_world')
+                t, first = r.inputs[len(CARD_OUTCOMES)]
+                self.assertTrue(first.startswith(other), r.inputs)   # 不沿旧方向
+                self.assertGreaterEqual(t-lost_at, REREAD)
+
+    def test_edge_far_flicker_after_confirmation_keeps_rereading_within_budget(self):
+        # 独立审查 C：F,F 确认后第三帧为屏边，原实现落入 3 秒 wait 直接报「未确认历练下一步」。
+        flicker = [S(E), S(F, (1500, 300)), S(F, (1500, 300)), S(F, (1502, 300))] + [S(E), S(F, (1500, 300))]*100
+        for mirror, r in self.both(flicker):
+            with self.subTest(side='左' if mirror else '右'):
+                self.assertContract(r)
+                self.assertIsNone(r.handoff)
+                self.assertEqual(len(r.inputs), len(CARD_OUTCOMES))
+                self.assertIn(f'累计补找达到 {rs.SECONDS_CAP:.0f} 秒', r.error)
+        settle = [S(E), S(F, (1500, 300)), S(F, (1500, 300)), S(F, (1502, 300)), S(E), S(F, (1500, 300)), S(E),
+                  S('reward_right_small', (1240, 300)), S('reward_right_small', (1238, 300))]
+        for mirror, r in self.both(settle):
+            with self.subTest(case='稳定为小转', side='左' if mirror else '右'):
+                side = 'left' if mirror else 'right'
+                self.assertContract(r)
+                self.assertIsNone(r.error, r.inputs)
+                self.assertEqual(r.handoff, f'{side}_small:1')
+                self.assertConfirmedBeforeNext(r, f'reward_{side}_small')
+
+    def test_loss_tolerance_counts_from_first_lost_frame(self):
+        # 独立审查 B：先闪烁约 2 秒再丢标 4 帧（约 1.3 秒）。原实现从重读开始计时，丢标第 2 帧即转向。
+        seq = [S(E), S(F, (1500, 300))]*4 + [S(E)] + [S('reward_world')]*4 + [S(F, (1500, 300)), S(F, (1498, 300))]
+        for mirror, r in self.both(seq):
+            with self.subTest(side='左' if mirror else '右'):
+                side = 'left' if mirror else 'right'
+                self.assertContract(r)
+                self.assertIsNone(r.error, r.inputs)
+                self.assertEqual(r.handoff, f'{side}_far:1')
+                self.assertEqual(sum(v.page == 'reward_world' for v in r.after()), 4)
+                last = r.after()[-3:]   # 两帧确认加接近流程的第三帧，均为重现的画内远端
+                self.assertTrue(all(v.page == f'reward_{side}_far' for v in last), [v.page for v in r.after()])
+
+    def test_third_frame_marker_jump_needs_new_confirmation(self):
+        # 独立审查 F：确认 (1310,300) 后第三帧同名标记跳到 (1520,300)，原实现只比页面就转向。
+        seq = [S(E), S(F, (1310, 300)), S(F, (1310, 300)), S(F, (1312, 300)), S(F, (1520, 300)), S(F, (1520, 300)),
+               S(F, (1518, 300))]
+        for mirror, r in self.both(seq):
+            with self.subTest(side='左' if mirror else '右'):
+                side = 'left' if mirror else 'right'
+                self.assertContract(r)
+                self.assertEqual(r.handoff, f'{side}_far:1')
+                x = 400 if mirror else 1520
+                jumped = [v for v in r.after() if v.reward_marker and abs(v.reward_marker[0]-x) <= 2]
+                self.assertGreaterEqual(len(jumped), 3, [v.reward_marker for v in r.after()])
+
     def test_jumping_marker_never_confirms_and_stops_within_battle_budget(self):
-        # 同名远端提示在相距 300 像素的两处来回跳：不算连续确认，原地重读到同场累计时限。
-        jump = [S(F, (1500, 300)), S(F, (1200, 300))]*200
+        # 同名远端提示在相距 210 像素的两处来回跳（都是识别器能给出的远端坐标）：
+        # 不算连续确认，原地重读到同场累计时限。
+        jump = [S(F, (1310, 300)), S(F, (1520, 300))]*200
         for mirror, r in self.both(jump):
             with self.subTest(side='左' if mirror else '右'):
                 self.assertContract(r)
@@ -305,16 +382,16 @@ class SteadyTest(unittest.TestCase):
         self.assertEqual((rs.REREAD_SECONDS, rs.REREAD_PX), (REREAD, NEAR_PX))
 
     def test_same_page_and_near_marker_only(self):
-        self.assertTrue(rs.steady(S(F, (1500, 300)), S(F, (1500+rs.REREAD_PX, 300-rs.REREAD_PX))))
-        self.assertFalse(rs.steady(S(F, (1500, 300)), S(F, (1501+rs.REREAD_PX, 300))))
-        self.assertFalse(rs.steady(S(F, (1500, 300)), S('reward_right_small', (1500, 300))))
-        self.assertTrue(rs.steady(S(F, (1500, 300)), S(F)))     # 缺一帧坐标不判跳位，仍按页面比较
+        self.assertTrue(rs.steady(S(F, (1400, 300)), S(F, (1400+rs.REREAD_PX, 300-rs.REREAD_PX))))
+        self.assertFalse(rs.steady(S(F, (1400, 300)), S(F, (1401+rs.REREAD_PX, 300))))
+        self.assertFalse(rs.steady(S(F, (1310, 300)), S('reward_right_small', (1290, 300))))
+        self.assertTrue(rs.steady(S(F, (1400, 300)), S(F)))     # 缺一帧坐标不判跳位，仍按页面比较
         self.assertTrue(rs.steady(S(E), S(E)))
         self.assertFalse(rs.steady(None, S(E)))
 
     def test_same_view_rejects_jumping_reward_marker_only(self):
-        self.assertTrue(tr._same_view(S(F, (1500, 300)), S(F, (1540, 320))))
-        self.assertFalse(tr._same_view(S(F, (1500, 300)), S(F, (1200, 300))))
+        self.assertTrue(tr._same_view(S(F, (1480, 300)), S(F, (1520, 320))))
+        self.assertFalse(tr._same_view(S(F, (1310, 300)), S(F, (1520, 300))))
         # 无标记的导航画面不受影响。
         prep = tr.Scene('prep', (100, 100), 240)
         self.assertTrue(tr._same_view(prep, tr.Scene('prep', (103, 98), 240)))

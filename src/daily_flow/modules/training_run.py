@@ -806,19 +806,25 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         turn_cap = None
         overshoots = 0
         last_edge, edge_streak = None, 0
+        settling = False  # 当前 view 是转向后窗口或重读确认的，确认后尚未发输入
 
-        def reread():
-            # 转向后的短窗口内没有连续两帧同一指引（短暂丢标、屏边转入画面、方向切换只得一帧）。
+        def reread(seed=None):
+            # 转向后的短窗口内没有连续两帧同一指引（短暂丢标、屏边转入画面、方向切换只得一帧），
+            # 或确认后的下一帧又变了（seed 为该新帧，计作第一帧）。
             # 只原地取新帧，不发输入；连续两帧同一指引且标记位置相近才交回接近流程。
             # 不开新轮、不沿旧方向转动，用时计入同一场补找累计用时；指引反复变化时重读到该时限为止。
-            # 丢标持续 REREAD_SECONDS 以上才交给同一场有界补找。
+            # 自第一帧丢标起持续 REREAD_SECONDS 以上，才交给同一场有界补找。
             search.rereads += 1
             search.reason = '转向后指引未连续确认，原地重读'
             task.info_set('历练导航', '转向后指引未连续确认，原地重读，不转动')
             start = monotonic()
             until = start + max(0., SECONDS_CAP - search.spent)
             previous = fresh = Scene()
-            lost = 0
+            lost, lost_since = 0, None
+            if seed is not None:
+                previous = fresh = seed
+                if seed.page in search_pages | {'unknown'}:
+                    lost, lost_since = 1, start
             try:
                 while not search.exhausted() and monotonic() < until:
                     check_budget()
@@ -833,8 +839,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         search.reason = f'重读时离开战后画面：{fresh.page}'
                         task.info_set('历练补找', search.summary(fresh.page))
                         raise RuntimeError(f'转向后重读时离开战后画面：{fresh.page}，未继续移动')
-                    lost = lost + 1 if fresh.page in search_pages | {'unknown'} else 0
-                    if lost >= 2 and monotonic() - start >= REREAD_SECONDS:
+                    if fresh.page in search_pages | {'unknown'}:
+                        lost += 1
+                        if lost == 1:
+                            lost_since = monotonic()
+                    else:
+                        lost = 0
+                    if lost >= 2 and monotonic() - lost_since >= REREAD_SECONDS:
                         search.reason = '转向后持续丢标，交给原地补找'
                         return Scene()
                     if fresh.page in routes:
@@ -858,6 +869,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 # 只剩屏边提示说明已走过或偏离较多，旧转幅不再适用。
                 # 记下交回方向：下一帧短暂丢标时走原地补读与有界补找，而不是判为页面变化。
                 last_walk, turned_after_walk = None, False
+                settling = False
                 recent_turn = (TURNS[view.page], monotonic())
                 if view.page.endswith('_edge'):
                     last_motion = turn_cap = None
@@ -869,8 +881,22 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             check()
             journal.assert_clear()
             fresh = sample(reward)
-            if fresh != view:
+            if not _same_view(view, fresh):
                 # 接近过程中 F 提示可能恰好出现，取消原移动，先确认新状态。
+                if (reward and settling and recent_turn and fresh.page != prompt
+                        and fresh.page in routes | search_pages | {'unknown'}):
+                    # 转向后刚确认的指引在下一帧又变了（丢标、屏边与画内来回、标记跳位）：回到原地重读。
+                    # 已由新帧确认的方向取代转向前的旧方向，持续丢标后的补找也朝确认的一侧。
+                    if view.page in TURNS:
+                        recent_turn = (TURNS[view.page], recent_turn[1])
+                    view = reread(fresh)
+                    if view.page in search_pages | {'unknown'}:
+                        search.open_round('确认指引后持续丢标')
+                        task.info_set('历练导航', f'确认指引后持续丢标，第 {search.rounds} 轮原地补找')
+                        view = search_reward(view, routes, recent_turn[0], turn_cap=turn_cap)
+                        last_motion = None
+                        last_edge, edge_streak = None, 0
+                    continue
                 if reward and fresh.page in search_pages | {'unknown'} and recent_turn:
                     search.open_round('接近前短暂丢标')
                     task.info_set('历练导航', '接近前短暂丢标，继续原地补找')
@@ -971,6 +997,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         reason='未确认目标指引或交互提示，停止移动')
             if can_search and view.page in search_pages | {'unknown'}:
                 view = reread()
+            settling = can_search
             same_edge_stalled = edge_streak >= 4 and view.page == last_edge
             if can_search and (view.page in search_pages | {'unknown'} or same_edge_stalled):
                 last_walk = None
