@@ -14,6 +14,7 @@ AREAS = {'city': (370, 544, 534, 646), 'hub': (850, 324, 1066, 491)}
 LABELS = {'menu': '打开主菜单', 'city': '城中动向', 'hub': '万能事务',
           'coffee': '咖啡工坊', 'vine': '红藤秘弈', 'riding': '皇家骑术竞技赛',
           'course': '白日大道教堂北区', 'travel': '快速移动', 'approach': '靠近活动',
+          'align': '对正咖啡柜台',
           'near': '靠近接待员', 'interact': '进入红藤秘弈', 'talk': '与接待员对话',
           'join': '参加皇家骑术竞技赛'}
 
@@ -66,6 +67,13 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
                  'travel': ('approach', 'near', 'interact', 'talk', 'ready'),
                  'approach': ('approach', 'interact', 'ready'), 'near': ('near', 'talk'),
                  'interact': ('ready',), 'talk': ('join',), 'join': ('ready',)}
+    align = None
+    if mode == 'coffee':
+        # 咖啡工坊落地后可能未正对柜台：先按同一柜台的位置横移纠偏，对正后再前进。
+        following.update(travel=following['travel']+('align',),
+                         approach=following['approach']+('align',),
+                         align=('align', 'approach', 'ready'))
+        align = coffee_nav.Aligner()
     last, previous, moved = None, first, 0
     start = monotonic()
     while True:
@@ -77,7 +85,7 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
             task.sleep(.07)
         frame = read_frame()
         current = observe(mode, frame, task, matcher(frame),
-                          local_only=last in (mode, 'course', 'travel', 'approach', 'near',
+                          local_only=last in (mode, 'course', 'travel', 'approach', 'align', 'near',
                                              'interact', 'talk', 'join'))
         if monotonic()-start >= (35 if last == 'travel' else 14):
             name = LABELS[last] if last else '活动入口'
@@ -92,6 +100,9 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         if current != previous:
             previous = current
             continue
+        problem = align and align.check(key, target, monotonic())
+        if problem:
+            return problem
         journal.assert_clear()
         guard()
         if key == 'menu' and target == 'esc':
@@ -101,6 +112,10 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
                 return '未找到活动交互提示，已停止前进'
             native.activity_keys(('w',), .12, lambda: guard(holding=True))
             moved += 1
+        elif key == 'align' and align and target[0] in ('a', 'd'):
+            # 驱动只接受 0.12 秒单键 A/D。
+            native.activity_keys((target[0],), .12, lambda: guard(holding=True))
+            align.moved(target, monotonic())
         elif key in ('interact', 'talk', 'join') and target == 'f':
             native.activity_keys(('f',), .06, lambda: guard(holding=True))
         else:
