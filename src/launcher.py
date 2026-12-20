@@ -1,5 +1,6 @@
 """普通桌面的命令行任务在 OK 初始化前连接游戏。"""
 
+import logging
 import os
 import subprocess
 import time
@@ -9,50 +10,117 @@ from src.child_session_agent import LAUNCHER_EXES, _launcher_control
 from src.config import GAME_EXE, game_window
 
 
-def launcher_path():
+LOG = logging.getLogger(__name__)
+CACHE = Path("configs/official_launcher.txt")
+UNINSTALL_KEY = (
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SilverPalaceLauncherCN"
+)
+
+
+def _registered_paths():
     import winreg
 
+    folders, icons = [], []
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(
+                    root, UNINSTALL_KEY, 0, winreg.KEY_READ | view
+                ) as key:
+                    for name, bucket in (
+                        ("InstallLocation", folders),
+                        ("DisplayIcon", icons),
+                    ):
+                        try:
+                            value, kind = winreg.QueryValueEx(key, name)
+                        except FileNotFoundError:
+                            continue
+                        if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                            bucket.append(os.path.expandvars(value.strip()))
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                LOG.warning("读取启动器注册表失败 %s", exc)
+    for folder in folders:
+        for exe in ("Launcher.exe", "SilverPalaceLauncherCN.exe"):
+            yield Path(folder.strip('"')) / exe
+    for icon in icons:
+        path, comma, index = icon.rpartition(",")
+        if comma and index.strip().lstrip("-").isdigit():
+            icon = path.rstrip()
+        yield Path(icon.strip('"'))
+
+
+def _valid_path(path):
+    return (
+        path.is_absolute() and path.name.casefold() in LAUNCHER_EXES and path.is_file()
+    )
+
+
+def _official(path):
+    # 自动发现的路径可能来自用户可写的注册表或缓存。
+    script = """
+    $ErrorActionPreference = 'Stop'
+    $file = Get-Item -LiteralPath $env:SP_LAUNCHER_CHECK
+    $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+    if ($sig.Status -ne 'Valid' -or $file.VersionInfo.ProductName -ne 'SilverPalace Launcher' -or
+        $sig.SignerCertificate.Subject -notmatch 'SERIALNUMBER=91310104MA7GFL126H(,|$)') { exit 1 }
+    """
+    shell = (
+        Path(os.environ["SystemRoot"])
+        / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    )
+    # 避免 Windows PowerShell 加载 pwsh 的不兼容模块。
+    env = os.environ.copy()
+    env.pop("PSMODULEPATH", None)
+    env["SP_LAUNCHER_CHECK"] = str(path)
+    try:
+        result = subprocess.run(
+            [str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        LOG.warning("无法核验启动器 %s: %s", path, exc)
+        return False
+    if result.returncode:
+        LOG.warning("启动器签名或产品身份不匹配 %s", path)
+        return False
+    return True
+
+
+def _cache_path(path):
+    try:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE.write_text(str(path), encoding="utf8")
+    except OSError as exc:
+        LOG.warning("无法缓存启动器位置 %s", exc)
+
+
+def launcher_path():
     override = os.environ.get("OK_SP_LAUNCHER_PATH", "").strip()
     if override:
         path = Path(override)
-        if (
-            path.is_absolute()
-            and path.name.casefold() in LAUNCHER_EXES
-            and path.is_file()
-        ):
-            return path
-        raise RuntimeError("OK_SP_LAUNCHER_PATH 必须指向官方启动器的完整路径")
+        if not _valid_path(path):
+            raise RuntimeError("OK_SP_LAUNCHER_PATH 必须指向官方启动器的完整路径")
+        return path
 
-    uninstall = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
-    paths = set()
-    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
-            try:
-                key = winreg.OpenKey(root, uninstall, 0, winreg.KEY_READ | view)
-            except FileNotFoundError:
-                continue
-            with key:
-                for index in range(winreg.QueryInfoKey(key)[0]):
-                    with winreg.OpenKey(key, winreg.EnumKey(key, index)) as entry:
-                        try:
-                            name = winreg.QueryValueEx(entry, "DisplayName")[0]
-                            folder = winreg.QueryValueEx(entry, "InstallLocation")[0]
-                        except FileNotFoundError:
-                            continue
-                        if not any(
-                            tag in name.lower()
-                            for tag in ("白银之城", "silverpalace", "silver palace")
-                        ):
-                            continue
-                        base = Path(folder.strip('"'))
-                        if base.is_absolute():
-                            for exe in ("SilverPalaceLauncherCN.exe", "Launcher.exe"):
-                                if (base / exe).is_file():
-                                    paths.add(base / exe)
-                                    break
-    if len(paths) != 1:
-        raise RuntimeError("无法确定唯一启动器，请设置 OK_SP_LAUNCHER_PATH")
-    return paths.pop()
+    for path in dict.fromkeys(_registered_paths()):
+        if _valid_path(path) and _official(path):
+            _cache_path(path)
+            return path
+    try:
+        path = Path(CACHE.read_text(encoding="utf8").strip())
+    except FileNotFoundError:
+        LOG.debug("尚未缓存启动器位置")
+    except (OSError, UnicodeError) as exc:
+        LOG.warning("无法读取启动器缓存 %s", exc)
+    else:
+        if _valid_path(path) and _official(path):
+            return path
+    raise RuntimeError("未找到可验证的官方启动器，请设置 OK_SP_LAUNCHER_PATH")
 
 
 def game_running():
