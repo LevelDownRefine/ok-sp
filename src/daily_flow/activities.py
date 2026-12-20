@@ -314,8 +314,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     task.info_set('红藤切关诊断', f"{state.get('label')}；{evidence}")
                     save = getattr(task, 'screenshot', None)
                     if callable(save):
-                        from src.vision import private_screenshot
-                        save(name='红藤切关核对', frame=private_screenshot(frame))
+                        # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
+                        save(name='红藤切关核对', frame=frame)
                     return f'未确认选中已解锁且未通关的下一关：{evidence}'
                 previous = None
                 task.sleep(.25)
@@ -372,8 +372,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     save = getattr(task, 'screenshot', None)
                     if callable(save):
                         guard()
-                        from src.vision import private_screenshot
-                        save(name='红藤未识别', frame=private_screenshot(frame))
+                        # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
+                        save(name='红藤未识别', frame=frame)
                     if hand_timeout:
                         return '出牌或弃牌后画面未恢复，停止操作'
                     if rereads:
