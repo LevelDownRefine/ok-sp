@@ -174,8 +174,10 @@ class Driver:
     def __init__(self, screens, task=None):
         self.screens, self.task, self.sent, self.broken = screens, task, [], set()
         self.interrupts = {}
+        self.calls = []  # 每次进入驱动都记，含随后抛错的
 
     def send(self, action, boxes):
+        self.calls.append(action)
         if self.task is not None:
             check_task_runtime(self.task)
         if action in self.interrupts:
@@ -341,7 +343,8 @@ class DetectiveStageTests(StageHarness):
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertTrue(self.journal.has_pending())
         self.assertStopped(result, '领取阶段停止：输入或存储异常（OSError）',
-                           '已发出领取，结果未核验，保留待核验记录')
+                           '领取是否发出未确认，保留待核验记录')
+        self.assertNotIn('已发出领取', result.note)
 
     # 单帧闪现
     def test_single_frame_ready_flash_never_claims(self):
@@ -439,7 +442,8 @@ class DetectiveReviewFixTests(StageHarness):
                 self.assertEqual(self.driver.sent, ['pass_entry'])
                 self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
                 self.assertTrue(self.journal.has_pending())
-                self.assertStopped(result, '已发出领取，结果未核验，保留待核验记录')
+                self.assertStopped(result, '领取是否发出未确认，保留待核验记录')
+                self.assertNotIn('已发出领取', result.note)
 
     def test_same_page_state_change_during_presend_wait(self):
         result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE, TASKS_DONE], [HOME_VIEW])
@@ -492,6 +496,79 @@ class DetectiveReviewFixTests(StageHarness):
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertStopped(result, '未发出领取；存在非本次写入的待核验记录')
         self.assertNotIn('已发出领取', result.note)
+
+
+@unittest.skipUnless(np is not None, 'NumPy required for FrameGate frames')
+class DetectiveClaimRecordTests(StageHarness):
+    """记录存在与已进入驱动分开（维护者审查 #83）。真实 ActionGateway 与临时目录中的 ActionJournal。"""
+
+    def assertNoRetry(self, result):
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertFalse(result.returned_home)
+        self.assertTrue(self.journal.has_pending())  # 不自动撤销
+        self.assertLessEqual(self.driver.calls.count('pass_tasks_claim'), 1)
+        self.assertNotIn(ESC, self.driver.sent)
+        self.assertIn('领取结果不明，未重试', result.note)
+
+    def test_fsync_fails_after_record_created_is_not_sent(self):
+        from src.daily_flow import journal as journal_module
+        real = journal_module.os.fsync
+        failed = []
+        def fsync(fd):
+            if not failed:
+                failed.append(fd)
+                raise OSError('写盘失败')
+            return real(fd)
+        with patch.object(journal_module.os, 'fsync', fsync):
+            result = self.run_flow([MENU_VIEW], [TASKS_READY], [TASKS_DONE], [HOME_VIEW])
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(self.driver.calls, ['pass_entry'])
+        self.assertNoRetry(result)
+        self.assertStopped(result, '领取阶段停止：输入或存储异常（OSError）', '未发送领取，保留待核验记录')
+        self.assertNotIn('已发出领取', result.note)
+        self.assertNotIn('是否发出未确认', result.note)
+
+    def test_presend_check_fails_and_rollback_fails_is_not_sent(self):
+        def check():
+            if self.journal.has_pending():
+                raise RuntimeError('发送前运行检查失败')
+        self.task.check_runtime = check
+        from pathlib import Path as P
+        with patch.object(P, 'unlink', side_effect=PermissionError('撤销失败')):
+            result = self.run_flow([MENU_VIEW], [TASKS_READY], [TASKS_DONE], [HOME_VIEW])
+        self.assertEqual(self.driver.calls, ['pass_entry'])
+        self.assertNoRetry(result)
+        self.assertStopped(result, '领取阶段停止：取帧、窗口或输入检查中断（RuntimeError）',
+                           '未发送领取，保留待核验记录')
+        self.assertNotIn('已发出领取', result.note)
+
+    def test_driver_raises_before_click_or_after_mouse_moves_is_unclear(self):
+        for where in ('before', 'after'):
+            with self.subTest(where=where):
+                self.setUp()
+                if where == 'before':
+                    result = self.run_flow([MENU_VIEW], [TASKS_READY], [TASKS_DONE], [HOME_VIEW],
+                                           interrupts={'pass_tasks_claim': 'hard'})
+                else:
+                    result = self.run_flow([MENU_VIEW], [TASKS_READY], [TASKS_DONE], [HOME_VIEW],
+                                           broken={'pass_tasks_claim'})
+                self.assertEqual(self.driver.calls, ['pass_entry', 'pass_tasks_claim'])
+                self.assertNoRetry(result)
+                self.assertStopped(result, '领取是否发出未确认，保留待核验记录')
+                self.assertNotIn('已发出领取', result.note)
+                self.assertNotIn('未发送领取', result.note)
+
+    def test_dispatched_then_receipt_times_out(self):
+        self.gateway.deadline = self.clock() + 3
+        result = self.run_flow([MENU_VIEW], [TASKS_READY], [U])
+        self.assertEqual(self.driver.calls, ['pass_entry', 'pass_tasks_claim'])
+        self.assertEqual(self.driver.sent, ['pass_entry', 'pass_tasks_claim'])
+        self.assertNoRetry(result)
+        self.assertStopped(result, '领取后复核阶段停止：总超时', '已发出领取，结果未核验，保留待核验记录')
+        again = self.run_flow([TASKS_READY])
+        self.assertEqual(self.driver.calls, [])
+        self.assertEqual(again.status, ModuleStatus.UNCERTAIN)
+        self.assertTrue(self.journal.has_pending())
 
 
 class Later:

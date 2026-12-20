@@ -33,6 +33,21 @@ class FlowError(RuntimeError):
     pass
 
 
+class DriverProbe:
+    """只记是否进入过输入驱动；pending 与 send 原样转交，不改网关和驱动的约定。"""
+
+    def __init__(self, driver):
+        self.driver, self.entered = driver, False
+
+    @property
+    def pending(self):
+        return getattr(self.driver, 'pending', None)
+
+    def send(self, action, boxes):
+        self.entered = True
+        return self.driver.send(action, boxes)
+
+
 @dataclass
 class Progress:
     """分阶段模块（行令）停止时的摘要。只记阶段、页面标识、计数和原因，不记画面或识别文字。"""
@@ -44,7 +59,9 @@ class Progress:
     budget: int = 0
     rejected: int = 0           # 本次动作提交前复读与已确认页面不一致、未发送的次数
     claims: int = 0             # 本次运行已发出的领取次数
-    own_pending: bool = False   # 领取提交中出错，待核验记录由本模块写入
+    # 领取提交出错时本次记录的去向：'unsent'＝记录在但从未进入输入驱动；
+    # 'unclear'＝已进入驱动后出错，是否发出无法确定。两者都保留记录，不重试、不撤销。
+    claim_record: str | None = None
     carried: int = 0            # 同一轮被打断前已核验的领取次数
 
 
@@ -206,17 +223,22 @@ class RewardModule:
                     return current, current.targets
                 at_home = False
                 progress.rechecks = progress.budget = 0  # 提交中出错时不沿用上一次等待的计数
+                probe = DriverProbe(driver) if staged else driver
                 try:
-                    receipt = gateway.dispatch(plan, lease, driver=driver, observe_fresh=fresh,
+                    receipt = gateway.dispatch(plan, lease, driver=probe, observe_fresh=fresh,
                                                target_ok=lambda view, _: view == before and view.target(key) == target,
                                                driver_managed_pending=False, **kwargs)
                     break
                 except Exception as error:
                     rejected = type(error) is RuntimeError and str(error) == PRESEND_REJECTED
-                    # 网关在提交前拒绝（含已有待核验记录）时本模块未写记录；其余情况下出现的记录归本次领取。
-                    if (staged and claim and not rejected and not isinstance(error, PendingOperationError)
+                    # 记录存在不等于已发送：进入过驱动才可能已点击（结果不明）；
+                    # 没进入驱动而记录仍在（写盘失败、发送前校验失败且撤销失败）即未发送。
+                    # 网关在写记录前拒绝（含已有待核验记录）时，出现的记录不归本次领取。
+                    if staged and claim and probe.entered:
+                        progress.claim_record = 'unclear'
+                    elif (staged and claim and not rejected and not isinstance(error, PendingOperationError)
                             and gateway.journal.has_pending()):
-                        progress.own_pending = True
+                        progress.claim_record = 'unsent'
                     # 只重试网关自身的提交前拒绝：原文精确一致、复读帧确与已确认页面不同、
                     # 没有待核验记录、本次未发生失焦或用户接管。其余异常原样抛出。
                     unsent = (staged and rejected

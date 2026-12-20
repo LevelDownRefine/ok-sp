@@ -129,8 +129,12 @@ def stop_reason(error):
 def stage_note(progress, error, pending, verified):
     """停止摘要：阶段、原因、最后确认页、等待的步骤、新帧复核次数、领取是否已发出。"""
     label = PAGE_LABELS.get(progress.page, '尚未确认') if progress.page else '尚未确认'
-    own = pending and (progress.own_pending or progress.claims > verified)
-    claim = ('已发出领取，结果未核验，保留待核验记录' if own else
+    record = progress.claim_record if pending else None
+    own = pending and (record is not None or progress.claims > verified)
+    earlier = f'已核验领取 {verified} 次；' if verified else ''
+    claim = (earlier + '领取是否发出未确认，保留待核验记录' if record == 'unclear' else
+             earlier + '未发送领取，保留待核验记录' if record == 'unsent' else
+             '已发出领取，结果未核验，保留待核验记录' if own else
              f'已发出领取 {progress.claims} 次，已核验 {verified} 次' if progress.claims else '未发出领取')
     if pending and not own:
         claim += '；存在非本次写入的待核验记录'
