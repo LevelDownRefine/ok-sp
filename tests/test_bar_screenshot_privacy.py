@@ -67,6 +67,52 @@ def legacy_private_screenshot(frame):
     return masked
 
 
+def edge_counter_examples():
+    """名称 → 带标记的帧。2560×1440 四周黑边（16:9 客户区）与 2560×1080 左右黑边。"""
+    out = []
+    for channels in (3, 4):
+        f = marked((2560, 1440), (320, 180, 1920, 1080), seed=21, channels=channels)
+        f[0, 0, :3] = f[-1, -1, :3] = 245
+        out.append((f'对角两个亮点（{channels} 通道）', f))
+    f = marked((2560, 1440), (320, 180, 1920, 1080), seed=22)
+    f[[0, -1], :, :3] = 245
+    f[:, [0, -1], :3] = 245
+    out.append(('一圈 1 像素亮边', f))
+    f = marked((2560, 1440), (320, 180, 1920, 1080), seed=23)
+    f[[0, -1], 1200:1210, :3] = 245
+    out.append(('上下边缘短亮段', f))
+    f = marked((2560, 1440), (320, 180, 1920, 1080), seed=24)
+    for y0 in (60, 1320):  # 上下黑边里各一行稀疏文字（每 3 列一笔，约 12% 的列）
+        f[y0:y0 + 24, 400:1300:3, :3] = 230
+    for x0 in (100, 2400):  # 左右黑边里竖排的稀疏文字
+        f[300:1100:3, x0:x0 + 20, :3] = 230
+    out.append(('黑边内稀疏文字', f))
+    f = marked((2560, 1080), (320, 0, 1920, 1080), seed=25)
+    f[[0, -1], :, :3] = 245
+    f[:, [0, -1], :3] = 245
+    f[0, 5, :3] = 245
+    out.append(('左右黑边+一圈亮边', f))
+    f = marked((2560, 1600), (320, 260, 1920, 1080), seed=26)
+    f[0, 0, :3] = f[-1, -1, :3] = 245
+    out.append(('16:10 四周黑边+对角亮点', f))
+    return out
+
+
+def ok_script_saved(frame):
+    """按 ok-script 3.0.26 保存截图的方式处理：Screenshot.to_pil_image 对原始帧的副本
+    调用一次 screenshot_processor。装有 ok-script 时直接调用其函数，否则按同样步骤模拟。"""
+    from unittest.mock import patch
+    from src.config import build_config
+    config = {'screenshot_processor': build_config('test.exe')['screenshot_processor'], 'blur_area': None}
+    try:
+        from ok.core.screenshot import Screenshot
+    except Exception:  # 未装 ok-script 或缺少 Windows 依赖
+        return config['screenshot_processor'](frame.copy())
+    with patch('ok.core.screenshot.og', new=type('OG', (), {'config': config, 'global_config': None})()):
+        image = Screenshot.to_pil_image(None, frame)
+    return np.asarray(image)[..., ::-1]  # RGB → BGR
+
+
 # 名称 / 客户区 / 有效画面（最后一项为 16:9 客户区内四周留边）
 BAR_CASES = (
     ('上下黑边 1920×1200', (1920, 1200), (0, 60, 1920, 1080)),
@@ -160,14 +206,15 @@ class BarPrivacyTests(unittest.TestCase):
                  (1365, 768), (1921, 1080))
         for w, h in sizes:
             for channels in (3, 4):
-                for seed, kind in enumerate(('content', 'dark', 'gray')):
+                for seed, kind in enumerate(('content', 'dark_inside', 'gray')):
                     with self.subTest(size=(w, h), channels=channels, kind=kind):
                         if kind == 'content':
                             frame = content(w, h, seed=w + h)
-                        elif kind == 'dark':  # 暗场但四边没有暗带：不可能有黑边，按原样遮挡
+                        elif kind == 'dark_inside':  # 中间暗场，四边 60 像素内是亮内容：量不到暗带
                             frame = content(w, h, seed=w, low=0, high=18)
-                            frame[[0, -1]] = 200
-                            frame[:, [0, -1]] = 200
+                            band = content(w, h, seed=w + 1)
+                            frame[:60], frame[-60:] = band[:60], band[-60:]
+                            frame[:, :60], frame[:, -60:] = band[:, :60], band[:, -60:]
                         else:
                             frame = np.full((h, w, 3), 211, np.uint8)
                         if channels == 4:
@@ -176,6 +223,28 @@ class BarPrivacyTests(unittest.TestCase):
                         expected = legacy_private_screenshot(frame)
                         self.assertEqual(out.dtype, expected.dtype)
                         self.assertEqual(out.tobytes(), expected.tobytes())
+
+    def test_bright_specks_and_thin_edges_in_bars(self):
+        """维护者反例：黑边两侧有亮点、一圈细亮边、上下边缘短亮段或黑边里有稀疏文字。
+
+        单帧检测会被这些亮像素截断；隐私路径另量暗带，四种情况都不漏出身份区。"""
+        for name, frame in edge_counter_examples():
+            with self.subTest(case=name):
+                self.assertGreater(visible_marks(frame), 0)
+                raw = frame.copy()
+                self.check(frame, name)
+                saved = ok_script_saved(frame)
+                self.assertEqual(visible_marks(saved), 0, f'{name}：保存的图漏出身份区')
+                self.assertTrue(np.array_equal(frame, raw))
+
+    def test_dark_scene_with_bright_ring_is_masked_conservatively(self):
+        """暗场加一圈亮边与“黑边 + 细亮边”在单帧上无法区分，按黑边保守遮挡。"""
+        frame = content(1920, 1080, seed=3, low=0, high=18)
+        frame[[0, -1]] = 200
+        frame[:, [0, -1]] = 200
+        out = private_screenshot(frame)
+        legacy = legacy_private_screenshot(frame)
+        self.assertGreater(int((out[..., 0] == 0).sum()), int((legacy[..., 0] == 0).sum()))
 
     def test_normalized_recognition_frame_is_unchanged(self):
         """识别坐标帧（已缩放成 1920×1080）仍按原规则遮挡。"""
@@ -246,9 +315,10 @@ class PreviewOffscreenTests(unittest.TestCase):
         from src.preview import Preview
         preview = Preview(None)
         preview.window = QWidget()
-        for client, area in (((1920, 1200), (0, 60, 1920, 1080)), ((2560, 1080), (320, 0, 1920, 1080))):
-            with self.subTest(client=client):
-                frame = marked(client, area, seed=client[0])
+        cases = [(f'{c[0]}×{c[1]}', marked(c, a, seed=c[0]))
+                 for c, a in (((1920, 1200), (0, 60, 1920, 1080)), ((2560, 1080), (320, 0, 1920, 1080)))]
+        for name, frame in cases + edge_counter_examples():
+            with self.subTest(case=name):
                 raw = frame.copy()
                 preview.show_result(frame, '')
                 app.processEvents()
