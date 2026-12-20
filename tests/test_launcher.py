@@ -176,7 +176,7 @@ class LauncherTests(unittest.TestCase):
         ):
             launcher.enter_game(interaction, task)
         driver.click_client.assert_called_once()
-        self.assertEqual(task.sleep.call_count, 5)
+        self.assertEqual(task.sleep.call_count, 6)
         self.assertEqual(driver.hwnd_window.visible_monitors, [])
 
     def test_title_disappears_before_click(self):
@@ -187,7 +187,7 @@ class LauncherTests(unittest.TestCase):
         with (
             patch(
                 "src.child_session_runtime._title_entry_snapshot",
-                side_effect=[True, False],
+                side_effect=[True, True, False],
             ),
             patch("src.child_session_runtime._task_start_page", return_value=None),
             self.assertRaisesRegex(RuntimeError, "取消点击"),
@@ -208,3 +208,43 @@ class LauncherTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "连接超时"),
         ):
             launcher.wait_for_capture(executor)
+
+    def test_login_recovers_after_focus_loss_without_clicking(self):
+        from src.daily_flow.window_retry import WindowTemporarilyBlocked
+
+        driver, task, interaction = Mock(), Mock(), Mock()
+        driver.hwnd_window.visible_monitors = [driver]
+        interaction.foreground_input.return_value = driver
+        driver.check.side_effect = [
+            WindowTemporarilyBlocked("focus"),
+            None,
+            None,
+            None,
+            None,
+        ]
+        with patch(
+            "src.child_session_runtime._task_start_page", return_value="reward_home"
+        ):
+            launcher.enter_game(interaction, task)
+        driver.click_client.assert_not_called()
+        task.sleep.assert_any_call(3)
+
+    def test_retry_only_once_on_persistent_title(self):
+        driver, task, interaction = Mock(), Mock(), Mock()
+        driver.hwnd_window.visible_monitors = [driver]
+        interaction.foreground_input.return_value = driver
+        driver.click_client.side_effect = lambda action, point, guard: guard()
+        clock = [0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        task.sleep.side_effect = advance
+        with (
+            patch.object(launcher.time, "monotonic", side_effect=lambda: clock[0]),
+            patch("src.child_session_runtime._title_entry_snapshot", return_value=True),
+            patch("src.child_session_runtime._task_start_page", return_value=None),
+            self.assertRaisesRegex(RuntimeError, "未确认大世界"),
+        ):
+            launcher.enter_game(interaction, task)
+        self.assertEqual(driver.click_client.call_count, 2)
