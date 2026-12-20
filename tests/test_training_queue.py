@@ -77,8 +77,18 @@ class QueueSettingsTests(unittest.TestCase):
         self.assertEqual((plan.counts, plan.base.max_runs, plan.base.max_energy), ((2, 2), 4, 120))
         self.assertIn('队列 2 项', plan.text())
         self.assertIn('不是实际扣除', plan.text())
-        self.assertEqual(plan.plan_text(), '1. 日常筹备·实战锻炼 计划 2 场，预计最多 2 场；'
-                                           '2. 日常筹备·资金筹集 计划 2 场，预计最多 2 场')
+        self.assertEqual(plan.plan_text(), '1. 日常筹备·实战锻炼 计划 2 场，预计 2 场；'
+                                           '2. 日常筹备·资金筹集 计划 2 场，前项按计划完成时预计 2 场；'
+                                           '若前项跳过，剩余预算可递补到后项')
+        # PR #77：后项按分配显示 0 场时不写「最多」，并说明预算可递补；只有整队额度称为上限。
+        tight = tq.estimate(self.config([item(A, 1), item(B, 1)], **{tr.BUDGET: 30}))
+        self.assertEqual(tight.plan_text(), '1. 日常筹备·实战锻炼 计划 1 场，预计 1 场；'
+                                            '2. 日常筹备·资金筹集 计划 1 场，前项按计划完成时预计 0 场；'
+                                            '若前项跳过，剩余预算可递补到后项')
+        self.assertNotIn('最多', tight.plan_text())
+        self.assertIn('本轮预计最多 1 场、30 精力（上限', tight.text())
+        self.assertEqual(tq.estimate(self.config([item(A, 2)])).plan_text(),
+                         '1. 日常筹备·实战锻炼 计划 2 场，预计 2 场')
         self.assertEqual(tq.estimate(self.config(two, **{tr.BUDGET: 90})).counts, (2, 1))
         self.assertEqual(tq.estimate(self.config(two, **{tr.BUDGET: 60})).counts, (2, 0))
         self.assertEqual(tq.estimate(self.config(two, **{tr.RATE: tr.DOUBLE})).counts, (2, 0))
@@ -300,6 +310,16 @@ class QueueRunTests(unittest.TestCase):
         self.assertEqual(self.count('esc'), 2)  # 每项从大世界开主菜单一次
         self.assertFalse(self.journal.has_pending())
         self.assertEqual(self.game.energy, 240-120)
+
+    def test_skipped_first_item_passes_its_budget_to_the_next(self):
+        # PR #77 对照：总预算 30 只够一场，计划给后项 0 场；首项不可直达并安全返回后，预算递补到后项。
+        result = self.run_queue([item(A, 1), item(B, 1)], budget=30, unavailable={A})
+        self.assertEqual(self.plan.counts, (1, 0))
+        self.assertEqual([e.status for e in self.report.items], ['skipped', 'done'])
+        self.assertEqual(self.game.claims, {B: 1})
+        self.assertEqual(self.game.energy, 210)
+        self.assertEqual(self.report.paid(), 1)  # 整队仍不超过上限 1 场、30 精力
+        self.assertIn('2. 日常筹备·资金筹集：已核验 1/1 场', result)
 
     def test_budget_is_not_reset_when_switching_and_stops_below_one_round(self):
         result = self.run_queue([item(A, 2), item(B, 2)], budget=90)

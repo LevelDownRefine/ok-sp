@@ -128,8 +128,13 @@ class QueueEstimate:
         return f'队列 {len(self.items)} 项 · ' + self.base.text()
 
     def plan_text(self):
-        return '；'.join(f'{index}. {item.text()} 计划 {item.rounds} 场，预计最多 {count} 场'
-                        for index, (item, count) in enumerate(zip(self.items, self.counts), 1))
+        # 分项是按顺序分配的预计值，不是上限：前项跳过时剩余预算会递补到后项。只有整队额度（text）称为上限。
+        parts = [f'{index}. {item.text()} 计划 {item.rounds} 场，'
+                 + (f'预计 {count} 场' if index == 1 else f'前项按计划完成时预计 {count} 场')
+                 for index, (item, count) in enumerate(zip(self.items, self.counts), 1)]
+        if len(parts) > 1:
+            parts.append('若前项跳过，剩余预算可递补到后项')
+        return '；'.join(parts)
 
 
 def estimate(config):
