@@ -124,7 +124,18 @@ def choose(tools=False):
         viewer.exec()
         viewer.deleteLater()
 
+    def show_check():
+        # 只读自检；模态期间等待窗口暂停轮询连接（见 poll）。
+        from src.connection_check import show_dialog
+        check = show_dialog(dialog)
+        check.exec()
+        check.deleteLater()
+
     from src.estate_local import launch
+    check = QPushButton('连接自检（只读）')
+    check.setAutoDefault(False)
+    check.clicked.connect(show_check)
+    row.addWidget(check)
     if tools:
         diagnostics = QPushButton('窗口诊断（只读）')
         diagnostics.clicked.connect(lambda: run(lambda: connect_game(diagnostics=True)))

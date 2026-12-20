@@ -32,6 +32,7 @@ NEEDS_PLATFORM = {
     'src.tasks.ActivityTask': 'OK BaseTask',
     'src.tasks.AutoEstateTask': 'OK BaseTask、psutil、pywintypes',
     'src.tasks.CombatTask': 'OK BaseTask',
+    'src.tasks.ConnectionCheckTask': 'OK BaseTask',
     'src.tasks.DailyInspectionTask': 'OK BaseTask',
     'src.tasks.DailyReadTask': 'OK BaseTask',
     'src.tasks.DailyRoundTask': 'OK BaseTask',

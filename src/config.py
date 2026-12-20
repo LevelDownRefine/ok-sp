@@ -59,6 +59,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
         'onetime_tasks': [['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
                           ['src.tasks.AutoEstateTask', 'GameEstateTask']] if not diagnostics else [
+                          ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
                           ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],
