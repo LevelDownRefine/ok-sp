@@ -200,6 +200,34 @@ class ListingTests(Fixture):
                 self.archive(record)
             self.assertEqual((self.dir / 'estate-pending.txt').read_bytes(), data)
 
+    def test_record_times_must_be_real_dates_in_the_format_begin_writes(self):
+        invalid = ['2026-02-31T12:00:00+08:00', '2026-01-01T35:77:00+99:59', '2026-12-19T20:00+08:00',
+                   '2026-12-19T20:00:00.5+08:00', '2026-12-19T20:00:00:00+08:00', '2026-12-19T20:00:00',
+                   '2026-12-19T20:00:00Z', '2026-12-19T20:00:00+14:01', '2026-12-19T20:00:00-14:30',
+                   '2026-12-19T24:00:00+08:00', '2026-12-19T20:00:60+08:00', '2025-02-29T12:00:00+08:00']
+        valid = ['2028-02-29T12:00:00+08:00', '2026-12-19T20:00:00+14:00', '2026-12-19T20:00:00-14:00',
+                 '2026-12-19T20:00:00+00:00', '2026-12-19T20:00:00+05:45']
+        for value in invalid:
+            for field in ('created_at', 'updated_at'):
+                self.write('daily-pending.json', daily_record(**{field: value}))
+                record = self.record(DAILY)
+                self.assertFalse(record.archivable, (field, value))
+                self.assertEqual(record.created_at, '' if field == 'created_at' else '2026-12-19T20:00:00+08:00')
+        for value in valid:
+            self.write('daily-pending.json', daily_record(created_at=value, updated_at=value))
+            record = self.record(DAILY)
+            self.assertTrue(record.archivable, value)
+            self.assertEqual(record.created_at, value)
+        # begin 和 mark_uncertain 实际写出的时间可核对
+        self.reset_records()
+        token = self.journal.begin(plan())
+        self.journal.mark_uncertain(token, 'x')
+        self.assertTrue(self.record(DAILY).archivable)
+
+    def reset_records(self):
+        for path in self.dir.glob('daily-pending*.json'):
+            path.unlink()
+
     def test_json_record_missing_or_malformed_fields_is_read_only(self):
         minimal = {'module_id': 'mail', 'action_id': 'mail_all', 'token': 'mail:mail_all:', 'created_at': 'invalid'}
         full = daily_record()
@@ -546,7 +574,7 @@ class ArchiveFailureTests(Fixture):
         from src.daily_flow.report import pending_summary
         summary = pending_summary(restarted.pending_message())
         self.assertIsNotNone(summary)
-        self.assertIn('记录文件 daily-pending-blocked-', summary)
+        self.assertRegex(summary, '记录文件 daily-pending-(blocked|archiving)-')
         self.assertNotIn(self.tmp.name, summary)
         return restarted
 
@@ -641,21 +669,23 @@ class ArchiveFailureTests(Fixture):
         self.assert_globally_blocked_after_restart()
         self.assertEqual([r.kind for r in list_pending_records(self.journal)], [BLOCKER])
 
-    def test_total_failure_reports_lost_protection_loudly(self):
+    def test_blocker_write_failure_keeps_guard_blocking(self):
         self.write('daily-pending.json', daily_record())
         record = self.record(DAILY)
         real_open = Path.open
 
         def open_(path, mode='r', *args, **kwargs):
-            if path.parent == self.dir and path.name.startswith('daily-pending') and 'x' in mode:
-                raise PermissionError('read-only')  # 原位重建和保护记录都写不了
+            if path.parent == self.dir and '-blocked-' in path.name and 'x' in mode:
+                raise PermissionError('read-only')  # 保护记录写不了
             return real_open(path, mode, *args, **kwargs)
 
         with self.swap_and_block_put_back(), patch.object(Path, 'open', open_):
-            with self.assertRaisesRegex(PendingArchiveError, '严重.*保护可能已失效.*移回') as caught:
+            with self.assertRaisesRegex(PendingArchiveError, '保护记录也无法写入.*归档进行中标记.*仍保留') as caught:
                 self.archive(record)
         self.assertNotIn(self.tmp.name, str(caught.exception))
-        self.assertIn('严重', self.meta()['status'])
+        self.assertIn('归档进行中标记', self.meta()['status'])
+        self.assert_globally_blocked_after_restart()
+        self.assertEqual([r.kind for r in list_pending_records(self.journal)], [BLOCKER])
 
     def test_new_record_at_original_place_is_not_overwritten(self):
         self.write('daily-pending.json', daily_record())
@@ -709,6 +739,192 @@ class ArchiveFailureTests(Fixture):
         archive_pending_record(record, confirmed=True, journal=self.journal)
         self.assertFalse(self.journal.has_pending())
         acquire_window_lease().release()
+
+
+class Kill(BaseException):
+    """模拟进程在某一步被杀：不经过任何 except/finally 之外的清理。"""
+
+
+class CrashSafetyTests(Fixture):
+    """归档进行中进程被杀：重启后凡有未核对记录都必须阻止，已完成的归档不能被永久锁住。"""
+
+    PRE_MOVE = ('verified', 'copy_written', 'result_written', 'guard_tmp_written', 'guard_written')
+    POST_MOVE = ('moved', 'checked', 'duplicate_removed', 'guard_released')
+
+    def reset(self):
+        import shutil
+        shutil.rmtree(self.dir)
+        self.dir.mkdir()
+
+    def kill_at(self, step):
+        def point(name):
+            if name == step:
+                raise Kill(name)
+        return patch('src.daily_flow.journal._crash_point', side_effect=point)
+
+    def restarted(self):
+        return ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
+
+    def training_bytes(self):
+        return json.dumps({'token': 'training:training_reward:1766000000000000009', 'module_id': 'training',
+                           'action_id': 'training_reward', 'target_key': 'training_confirm',
+                           'expected_page': 'reward', 'expected_effect': '核对', 'created_at': '2026-12-19T23:00:00+08:00',
+                           'uncertain': ''}).encode()
+
+    def assert_blocked(self, journal, everywhere=True):
+        for _ in range(2):
+            self.assertTrue(journal.has_pending())
+        with self.assertRaises(PendingOperationError):
+            journal.begin(plan())
+        self.assertTrue(list_pending_records(journal))
+        if not everywhere:  # 原位记录按平时规则只阻止它所在的作用域
+            return
+        with self.assertRaises(PendingOperationError):
+            journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', 'x',
+                                                     mutating=True))
+        self.assertTrue(journal.vine_shop().has_pending())
+        self.assertTrue(list_pending_records(journal))
+
+    def test_maintainer_repro_kill_right_after_swapped_move(self):
+        self.write('daily-pending.json', daily_record())
+        record = self.record(DAILY)
+        real_rename = Path.rename
+        training = self.training_bytes()
+
+        def rename(path, target):
+            if path.name == 'daily-pending.json' and '.released' in Path(target).name:
+                path.write_bytes(training)
+                real_rename(path, target)
+                raise Kill('killed after move')
+            return real_rename(path, target)
+
+        with patch.object(Path, 'rename', rename):
+            with self.assertRaises(Kill):
+                self.archive(record)
+        journal = self.restarted()
+        self.assert_blocked(journal)
+        [entry] = list_pending_records(journal)
+        self.assertEqual(entry.kind, BLOCKER)
+        self.assertFalse(entry.archivable)
+        [released] = [n for n in self.archived() if '.released' in n]
+        self.assertIn(released, entry.refusal)
+        self.assertEqual((self.dir / ARCHIVE_DIR_NAME / released).read_bytes(), training)
+
+    def test_kill_at_every_step_of_a_normal_archive(self):
+        for step in self.PRE_MOVE + self.POST_MOVE:
+            with self.subTest(step):
+                self.reset()
+                self.write('daily-pending.json', daily_record())
+                with self.kill_at(step), self.assertRaises(Kill):
+                    self.archive(self.record(DAILY))
+                journal = self.restarted()
+                if step in self.PRE_MOVE:
+                    self.assert_blocked(journal, everywhere=False)
+                    self.assertFalse(journal.coffee_reward().has_pending())  # 已解决的标记不阻止其他作用域
+                    [entry] = list_pending_records(journal)
+                    self.assertEqual(entry.kind, DAILY)  # 原记录仍在原位，可重新核对归档
+                    self.archive(entry)
+                else:
+                    # 移出的就是核对过的内容：归档已完成，重启后不能被永久锁住。
+                    self.assertFalse(journal.has_pending(), step)
+                    self.assertEqual(list_pending_records(journal), [])
+                    journal.begin(plan())
+                    self.assertTrue(journal.has_pending())
+                    self.archive(self.record(DAILY))  # 下一次归档顺带清理已解决的标记
+                self.assertFalse(self.restarted().has_pending(), step)
+                self.assertEqual([p.name for p in self.dir.glob('*-archiving-*')], [], step)
+
+    def test_kill_at_every_step_after_a_swapped_move_keeps_blocking(self):
+        training = self.training_bytes()
+        steps = (('moved', True), ('moved', False), ('put_back', False), ('blocker_written', True))
+        for step, block_link in steps:
+            with self.subTest(step=step, block_link=block_link):
+                self.reset()
+                self.write('daily-pending.json', coffee_record())  # 未迁移、会被迁走的记录
+                record = self.record(DAILY)
+                real_rename = Path.rename
+
+                def rename(path, target):
+                    if path.name == 'daily-pending.json' and '.released' in Path(target).name:
+                        path.write_bytes(training)
+                    return real_rename(path, target)
+
+                with patch.object(Path, 'rename', rename), self.kill_at(step), self.assertRaises(Kill):
+                    if block_link:
+                        with patch('src.daily_flow.journal.os.link', side_effect=PermissionError('locked')):
+                            self.archive(record)
+                    else:
+                        self.archive(record)
+                # 已原样放回时原位记录按平时规则阻止；其余情况由标记或保护记录在所有作用域阻止。
+                self.assert_blocked(self.restarted(), everywhere=step != 'put_back')
+
+    def test_kill_after_move_with_unreadable_moved_file_keeps_blocking(self):
+        # 杀毒软件等在重启后锁住移出的文件：无法复核就不能当作已完成。
+        self.write('daily-pending.json', daily_record())
+        with self.kill_at('moved'), self.assertRaises(Kill):
+            self.archive(self.record(DAILY))
+        real_read = Path.read_bytes
+
+        def read_bytes(path):
+            if '.released' in path.name:
+                raise PermissionError('scanner lock')
+            return real_read(path)
+
+        with patch.object(Path, 'read_bytes', read_bytes):
+            self.assert_blocked(self.restarted())
+        self.assertFalse(self.restarted().has_pending())  # 解锁后可复核，归档已完成
+
+    def test_guard_that_does_not_read_back_aborts_before_moving(self):
+        files = self.write_all()
+        real_replace = os.replace
+
+        def replace(src, dst):
+            real_replace(src, dst)
+            if '-archiving-' in str(dst):
+                Path(dst).write_text('{"kind": "archive_guard"}', encoding='utf8')  # 落盘内容与写入的不一致
+
+        with patch('src.daily_flow.journal.os.replace', replace):
+            with self.assertRaisesRegex(PendingArchiveError, '标记复核不一致.*原记录保留在原位'):
+                self.archive(self.record(DAILY))
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), files['daily-pending.json'])
+        self.assertFalse([n for n in self.archived() if '.released' in n])
+        self.assertEqual(list(self.dir.glob('*-archiving-*.json')), [])  # 中止时移走无效标记，不额外锁住
+        self.assertEqual(sorted(r.kind for r in list_pending_records(self.restarted())),
+                         sorted([DAILY, COFFEE, VINE_SHOP, LEGACY_ESTATE]))
+
+    def test_partial_guard_file_blocks(self):
+        (self.dir / 'daily-pending-archiving-20261220-000000-000000001.json').write_bytes(b'{"kind": "archive_gu')
+        journal = self.restarted()
+        self.assert_blocked(journal)
+        [entry] = list_pending_records(journal)
+        self.assertEqual(entry.kind, BLOCKER)
+        self.assertFalse(entry.archivable)
+
+    def test_duplicate_or_guard_cleanup_failure_neither_locks_forever_nor_falsely_releases(self):
+        for pattern in ('.released', '-archiving-'):
+            with self.subTest(pattern):
+                self.reset()
+                self.write('daily-pending.json', daily_record())
+                real_unlink = Path.unlink
+
+                def unlink(path, *args, **kwargs):
+                    if pattern in path.name:
+                        raise PermissionError('locked by scanner')
+                    return real_unlink(path, *args, **kwargs)
+
+                with patch.object(Path, 'unlink', unlink):
+                    self.archive(self.record(DAILY))
+                journal = self.restarted()
+                self.assertFalse(journal.has_pending())
+                journal.begin(plan())  # 不会永久锁住
+                (self.dir / 'daily-pending.json').unlink()
+                leftovers = [p for p in (self.dir / ARCHIVE_DIR_NAME).glob('*.released.json')]
+                if pattern == '.released':
+                    [left] = leftovers
+                    left.write_bytes(self.training_bytes())  # 遗留副本之后被改动：不能当作已解决
+                    self.assert_blocked(self.restarted())
+                else:
+                    self.assertEqual(leftovers, [])
 
 
 # 在子进程中运行，原生崩溃（double free / abort）表现为非零退出码而不是让整轮测试崩掉。

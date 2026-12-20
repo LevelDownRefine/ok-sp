@@ -13,6 +13,7 @@ from src.daily_flow.contracts import ActionPlan
 DEFAULT_PENDING_PATH = Path('configs/daily-pending.json')
 LEGACY_ESTATE_PENDING_PATH = Path('configs/estate-pending.txt')
 BLOCKER_INFIX = '-blocked-'  # daily-pending-blocked-*.json：归档复核失败后的保护记录（#68）
+GUARD_INFIX = '-archiving-'  # daily-pending-archiving-*.json：移出原记录前写下的归档进行中标记（#68）
 
 
 class PendingOperationError(RuntimeError):
@@ -41,9 +42,21 @@ class ActionJournal:
         self._root = Path(_root) if _root is not None else self.path  # 全局日常记录，用于定位归档异常保护记录
 
     def blocker_paths(self) -> list[Path]:
-        """归档复核失败时写下的保护记录。所有作用域都认，旧记录迁移也不会碰它。"""
+        """仍在阻止的保护记录：归档复核失败时写下的保护记录，以及未解决的归档进行中标记。
+
+        所有作用域都认，旧记录迁移也不会碰它们。标记登记的移出文件已不存在、与核对内容一致，
+        或与原位置当前的记录逐字节相同时视为已解决，不再阻止；读不出或不一致时一直阻止。
+        """
         try:
-            return sorted(self._root.parent.glob(self._root.stem + BLOCKER_INFIX + '*.json'))
+            blockers = sorted(self._root.parent.glob(self._root.stem + BLOCKER_INFIX + '*.json'))
+            guards = sorted(self._root.parent.glob(self._root.stem + GUARD_INFIX + '*.json'))
+        except OSError:
+            return []
+        return blockers + [guard for guard in guards if not _guard_resolved(guard)]
+
+    def guard_paths(self) -> list[Path]:
+        try:
+            return sorted(self._root.parent.glob(self._root.stem + GUARD_INFIX + '*.json'))
         except OSError:
             return []
 
@@ -264,7 +277,20 @@ _MAX_RECORD_BYTES = 64 * 1024
 _LEGACY_LINE = re.compile(r'(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) (可获得奖励|当前可领取)')
 _ID = re.compile(r'[A-Za-z0-9_.-]{1,32}')
 _LONG_DIGITS = re.compile(r'\d{6,}')
-_CREATED = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?')
+# begin 和 mark_uncertain 写出的时间：datetime.now().astimezone().isoformat(timespec='seconds')。
+_CREATED = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}')
+_MAX_OFFSET = 14 * 3600
+
+
+def _valid_time(value) -> bool:
+    """格式与 begin 写出的一致，且是真实存在的日期时间，时区偏移不超过 ±14:00。"""
+    if not isinstance(value, str) or not _CREATED.fullmatch(value):
+        return False
+    try:
+        offset = datetime.fromisoformat(value).utcoffset()
+    except ValueError:
+        return False
+    return offset is not None and abs(offset.total_seconds()) <= _MAX_OFFSET
 _KIND_TEXT = {
     DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
     COFFEE: ('咖啡工坊 20 行程领奖记录', '只锁定咖啡工坊新的付费领奖；免费刷关和其他任务不受影响。'),
@@ -365,14 +391,13 @@ def _json_record_fields(kind: str, data: bytes):
     if not isinstance(record, dict):
         return '', '', _BAD_FORMAT, refusal
     created = record.get('created_at')
-    created = created if isinstance(created, str) and _CREATED.fullmatch(created) else ''
+    created = created if _valid_time(created) else ''
     module_id, action_id, token = record.get('module_id'), record.get('action_id'), record.get('token')
     extra = set(record) - _UNSENT_FIELDS
     valid = (_UNSENT_FIELDS <= set(record)
              and all(isinstance(record[key], str) for key in _UNSENT_FIELDS)
              and extra <= {'updated_at', 'overlay_close_attempted'}
-             and ('updated_at' not in record or (isinstance(record['updated_at'], str)
-                                                  and _CREATED.fullmatch(record['updated_at'])))
+             and ('updated_at' not in record or _valid_time(record['updated_at']))
              and record.get('overlay_close_attempted', True) is True
              and bool(created)
              and _ID.fullmatch(module_id) and _ID.fullmatch(action_id)
@@ -458,12 +483,16 @@ def _blocker_snapshot(path: Path) -> PendingRecord:
         data = json.loads(path.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
         if isinstance(data, dict):
             value = data.get('created_at')
-            created = value if isinstance(value, str) and _CREATED.fullmatch(value) else ''
+            created = value if _valid_time(value) else ''
             value = data.get('unverified_file')
             released = value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,120}', value) else ''
     except (OSError, ValueError, UnicodeDecodeError):
         pass
     where = f'{ARCHIVE_DIR_NAME} 中的 {released}' if released else f'{ARCHIVE_DIR_NAME} 中带 .released 的文件'
+    if GUARD_INFIX in path.name:
+        return PendingRecord(BLOCKER, path.name, None, '', created, '归档中途中断，移出的记录未经核对', False,
+                             f'这是归档进行中的标记：归档中途中断，移出的记录与核对内容不一致或无法读取。'
+                             f'助手内不能解除。请人工核对 {where}；处理完毕后联系维护者再移走本文件。')
     return PendingRecord(BLOCKER, path.name, None, '', created, '归档复核失败，未核对的记录只在归档目录', False,
                          f'这是归档复核失败时写下的保护记录，助手内不能解除。请人工核对 {where}；'
                          '处理完毕后联系维护者再移走本文件。')
@@ -516,6 +545,8 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             raise PendingArchiveError('记录已不存在（可能已被核验或迁移），请刷新列表。')
         if current.digest != record.digest or not current.archivable or verified is None:
             raise PendingArchiveError('记录内容已变化或无法读取，未归档；请刷新后重新核对。')
+        _clear_resolved_guards(journal)
+        _crash_point('verified')
         folder = path.parent / ARCHIVE_DIR_NAME
         stamp = datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
         target = folder / f'{path.stem}-{stamp}{path.suffix}'
@@ -544,13 +575,19 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
                 raise PendingArchiveError('归档副本复核不一致，未归档。' + keep)
         except OSError as error:
             raise PendingArchiveError(f'无法写入归档副本（{type(error).__name__}），未归档。' + keep) from error
+        _crash_point('copy_written')
         try:
             _write_new(result_path, result)
         except OSError as error:
             raise PendingArchiveError(f'无法写入归档结果（{type(error).__name__}），未归档。' + keep) from error
+        _crash_point('result_written')
+        # 移出原记录前先落盘归档进行中标记：之后任何时刻进程被杀，重启时都由它判断是否仍需阻止。
+        guard = _write_guard(journal, path, released, target, result_path, record.digest)
+        _crash_point('guard_written')
         try:
             path.rename(released)
         except OSError as error:
+            _release_guard(guard)  # 没有移动任何文件，标记已无意义
             if path.exists():
                 _mark_result(result_path, result, '未归档：无法移出原记录，原记录保留在原位')
                 raise PendingArchiveError(f'无法移出原记录（{type(error).__name__}），未归档。' + keep) from error
@@ -558,6 +595,9 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             _mark_result(result_path, result, '未归档：原文件已被移走（可能迁移到对应类型的记录文件），本次未移动')
             raise PendingArchiveError('记录在归档前已被移走（可能迁移到对应类型的记录文件），本次未归档；'
                                       '请刷新列表查看它现在的位置。') from error
+        _fsync_dir(path.parent)
+        _fsync_dir(folder)
+        _crash_point('moved')
         try:
             moved = _digest(released.read_bytes())
         except OSError:
@@ -566,6 +606,8 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             # 原位置的记录在移出瞬间被替换，或移出的文件无法复核。
             if _put_back(path, released):
                 # 放回的是原位置当时的那个文件本身，原样恢复，迁移规则与平时相同。
+                _crash_point('put_back')
+                _release_guard(guard)
                 _mark_result(result_path, result, '已撤回：记录在归档瞬间被替换或无法复核，已放回原位')
                 raise PendingArchiveError('记录在归档瞬间发生变化或无法复核，已放回原位，保护仍有效；'
                                           '请刷新后重新核对。')
@@ -573,27 +615,30 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             # 所以写一份所有作用域都认、迁移不会碰的保护记录。
             blocker = _write_blocker(journal, released, result_path)
             if blocker is not None:
+                _crash_point('blocker_written')
+                _release_guard(guard)
                 _mark_result(result_path, result, f'异常：未核对的记录只在 {released.name}，'
                                                   f'已写入保护记录 {blocker.name}')
                 raise PendingArchiveError(f'记录在归档瞬间发生变化或无法复核，未能放回原位。已写入保护记录 {blocker.name}，'
                                           f'所有自动输入暂停，保护仍有效。{ARCHIVE_DIR_NAME} 中的 {released.name} 未经核对，'
                                           '请勿删除，人工核对后联系维护者处理。')
-            rebuilt = False
-            if not path.exists():
-                try:
-                    _write_new_bytes(path, verified)
-                    rebuilt = True
-                except OSError:
-                    pass
-            _mark_result(result_path, result, f'严重：保护记录写入失败；请把 {released.name} 移回为 {path.name}')
-            raise PendingArchiveError(f'严重：归档复核失败且无法写入保护记录，{record.title}的保护可能已失效'
-                                      f'{"（已在原位重建旧内容，但它可能被迁走）" if rebuilt else ""}。'
-                                      f'请先不要运行任何任务，手动把 {ARCHIVE_DIR_NAME} 中的 {released.name} '
-                                      f'移回 configs 并改名为 {path.name}，然后联系维护者。')
+            # 保护记录写不了：归档进行中标记仍在，且移出文件与核对内容不符，它会一直阻止。
+            _mark_result(result_path, result, f'异常：未核对的记录只在 {released.name}，'
+                                              f'由归档进行中标记 {guard.name} 阻止')
+            raise PendingArchiveError(f'记录在归档瞬间发生变化或无法复核，未能放回原位，保护记录也无法写入。'
+                                      f'归档进行中标记 {guard.name} 仍保留并阻止所有新的自动输入，保护仍有效。'
+                                      f'{ARCHIVE_DIR_NAME} 中的 {released.name} 未经核对，请勿删除，人工核对后联系维护者处理。')
+        _crash_point('checked')
         try:
             released.unlink()  # 与已复核的归档副本逐字节相同，删除的只是重复件。
+            removed = True
         except OSError:
-            pass
+            removed = False
+        _crash_point('duplicate_removed')
+        if removed:
+            _release_guard(guard)
+        # 重复件删不掉时保留标记：它与核对内容一致，标记视为已解决、不阻止；之后若被改动则重新阻止。
+        _crash_point('guard_released')
         return ArchiveResult(path.name, target.name, result_path.name)
     finally:
         lease.release()
@@ -604,6 +649,104 @@ def _write_new_bytes(path: Path, data: bytes) -> None:
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def _crash_point(step: str) -> None:
+    """测试注入点：模拟进程在这一步之后被杀。正常运行时什么也不做。"""
+
+
+def _fsync_dir(folder: Path) -> None:
+    """POSIX 上让新建、改名的目录项落盘；Windows 不支持打开目录，跳过。"""
+    if os.name == 'nt':
+        return
+    try:
+        handle = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(handle)
+    except OSError:
+        pass
+    finally:
+        os.close(handle)
+
+
+_GUARD_NAME = re.compile(r'[A-Za-z0-9_.-]{1,120}')
+
+
+def _write_guard(journal: 'ActionJournal', path: Path, released: Path, target: Path, result_path: Path,
+                 digest: str) -> Path:
+    """写入并复核归档进行中标记。失败时抛 PendingArchiveError，此时原记录尚未移动。"""
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
+    guard = journal._root.with_name(journal._root.stem + GUARD_INFIX + stamp + '.json')
+    payload = {'kind': 'archive_guard', 'created_at': _now(), 'original_file': path.name,
+               'unverified_file': released.name, 'archived_file': target.name, 'result_file': result_path.name,
+               'sha256': digest,
+               'note': '归档进行中：移出的记录与 sha256 一致即视为完成；不一致或无法读取时阻止所有新的自动输入。'}
+    keep = '原记录保留在原位，保护仍有效。'
+    try:
+        # 先写临时文件再原子改名：标记要么完整存在，要么不存在（临时名不匹配 *.json，不参与判断）。
+        tmp = guard.with_name(guard.name + '.tmp')
+        _write_new(tmp, payload)
+        _crash_point('guard_tmp_written')
+        if guard.exists():
+            raise FileExistsError(guard.name)
+        os.replace(tmp, guard)
+        _fsync_dir(guard.parent)
+        written = json.loads(guard.read_bytes().decode('utf8'))
+    except (OSError, ValueError, UnicodeDecodeError) as error:
+        _release_guard(guard)  # 原记录尚未移动，标记无意义；删不掉时它按未解决处理，只会多阻止
+        raise PendingArchiveError(f'无法写入归档进行中标记（{type(error).__name__}），未归档。' + keep) from error
+    if written != payload:
+        _release_guard(guard)
+        raise PendingArchiveError('归档进行中标记复核不一致，未归档。' + keep)
+    return guard
+
+
+def _guard_resolved(guard: Path) -> bool:
+    """标记是否已不再需要阻止。任何读不出、格式不对或内容不符都按未解决处理。"""
+    try:
+        data = json.loads(guard.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+    if not (isinstance(data, dict) and data.get('kind') == 'archive_guard'
+            and isinstance(data.get('sha256'), str) and re.fullmatch(r'[0-9a-f]{64}', data['sha256'])
+            and all(isinstance(data.get(key), str) and _GUARD_NAME.fullmatch(data[key])
+                    for key in ('original_file', 'unverified_file'))):
+        return False
+    released = guard.parent / ARCHIVE_DIR_NAME / data['unverified_file']
+    try:
+        moved = released.read_bytes()
+    except FileNotFoundError:
+        return True  # 从未移出（原记录仍在原位或被正常迁移），或已放回、已清理重复件
+    except OSError:
+        return False
+    if _digest(moved) == data['sha256']:
+        return True  # 移出的就是核对过的内容，归档已完成
+    try:
+        return (guard.parent / data['original_file']).read_bytes() == moved  # 已原样放回原位
+    except OSError:
+        return False
+
+
+def _release_guard(guard: Path) -> None:
+    try:
+        guard.unlink()
+    except OSError:
+        pass  # 留下的标记按上面的规则判断，已解决的不会阻止
+
+
+def _clear_resolved_guards(journal: 'ActionJournal') -> None:
+    """持租约时清理已解决的旧标记；未解决的保留。"""
+    for guard in journal.guard_paths():
+        if _guard_resolved(guard):
+            _release_guard(guard)
+    try:  # 改名前中断留下的临时标记从未生效，可直接清理
+        stale = list(journal._root.parent.glob(journal._root.stem + GUARD_INFIX + '*.json.tmp'))
+    except OSError:
+        stale = []
+    for tmp in stale:
+        _release_guard(tmp)
 
 
 def _put_back(path: Path, moved: Path) -> bool:
