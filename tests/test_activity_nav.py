@@ -81,3 +81,92 @@ class NavigationTests(unittest.TestCase):
         native,status = self.run_steps('riding',[('course',(1490,990))]*2)
         self.assertIn('位置异常',status)
         native.click_client.assert_not_called()
+
+
+class CoffeeAlignScenarioTests(unittest.TestCase):
+    """合成场景：几何与步长均为假设值，只比较动作序列，不代表实机步长。"""
+
+    def run_case(self, name):
+        from tests import coffee_align_sim as sim
+        r = sim.run(sim.SCENARIOS[name]())
+        self.assertEqual((r['wrong'], r['violations']), (0, 0), (name, r))
+        return r
+
+    def test_centered_keeps_original_path(self):
+        r = self.run_case('正对')
+        self.assertTrue(r['ready'])
+        self.assertEqual(r['inputs'], ['w']*6)
+
+    def test_mirrored_offsets_realign_then_approach(self):
+        for name, side in (('左偏', 'a'), ('右偏', 'd'), ('左偏丢标恢复', 'a'), ('右偏丢标恢复', 'd')):
+            with self.subTest(name=name):
+                r = self.run_case(name)
+                self.assertTrue(r['ready'], r)
+                self.assertEqual(r['inputs'], [side]*3+['w']*6)
+        r = self.run_case('前进中偏出后再对正')
+        self.assertTrue(r['ready'], r)
+        self.assertEqual(r['inputs'], ['w', 'w', 'w', 'd', 'w', 'w', 'w'])
+
+    def test_no_progress_growth_crossing_and_caps_stop_without_oscillation(self):
+        for name, inputs, cause in (
+                ('左偏无进展', ['a', 'a'], '无进展'), ('右偏无进展', ['d', 'd'], '无进展'),
+                ('左偏偏差增大', ['a'], '偏差增大'), ('右偏偏差增大', ['d'], '偏差增大'),
+                ('左偏越过目标', ['a'], '越过正前方'), ('右偏越过目标', ['d'], '越过正前方'),
+                ('纠偏步长过小（次数上限）', ['a']*6, '已达 6 次'),
+                ('纠偏中长时间丢标', ['a'], '未确认下一步')):
+            with self.subTest(name=name):
+                r = self.run_case(name)
+                self.assertFalse(r['ready'])
+                self.assertEqual(r['inputs'], inputs)
+                self.assertIn(cause, r['status'])
+
+    def test_wrong_target_or_partial_prompt_never_walks_blind(self):
+        for name in ('错列（店名不在杯下）', '远近标记指向两处'):
+            with self.subTest(name=name):
+                r = self.run_case(name)
+                self.assertEqual(r['inputs'], [])
+                self.assertIn('未确认下一步', r['status'])
+        r = self.run_case('只见部分交互提示')
+        self.assertEqual(r['inputs'], ['w']*6)   # 部分提示出现后不再前进
+        self.assertIn('未确认下一步', r['status'])
+
+    def test_driver_contract_matches_both_input_drivers(self):
+        from tests import coffee_align_sim as sim
+        for keys, seconds in ((('a',), .12), (('d',), .12), (('w',), .12)):
+            self.assertTrue(sim.driver_accepts(keys, seconds), (keys, seconds))
+        for keys, seconds in ((('a',), .06), (('d',), .24), (('s',), .12), (('a', 'w'), .12)):
+            self.assertFalse(sim.driver_accepts(keys, seconds), (keys, seconds))
+        try:
+            from src.estate_live import LiveInput
+        except ModuleNotFoundError:
+            return  # 前台驱动依赖 Win32，仅在 Windows 上核对两份规则一致
+        # activity_keys 通过类直接调用 LiveInput._guarded_activity_keys，只替换该发送入口。
+        with patch.object(LiveInput, '_guarded_activity_keys', return_value=None) as send:
+            for keys in (('a',), ('d',), ('w',), ('s',), ('w', 'a')):
+                for seconds in (.06, .12, .24):
+                    try:
+                        LiveInput.activity_keys(object(), keys, seconds, lambda: None)
+                        live = True
+                    except RuntimeError as exc:
+                        self.assertEqual(str(exc), '不支持的操作')
+                        live = False
+                    self.assertEqual(live, sim.driver_accepts(keys, seconds), (keys, seconds))
+        self.assertTrue(send.called)
+
+    def test_align_target_is_ignored_outside_coffee(self):
+        # 骑术与红藤的状态表不含纠偏，即使收到也不横移。
+        for mode in ('vine', 'riding'):
+            with self.subTest(mode=mode):
+                events = [('travel', (1618, 988))]*2 + [('align', ('a', 700))]*30
+                native, task = Mock(), Mock()
+                clock = iter(range(0, 10**6))   # 每次读时钟前进 1 秒，超时后停止
+                with patch.object(nav, 'observe', side_effect=events[1:]+[None]*400), \
+                        patch.object(nav, 'monotonic', lambda: next(clock)):
+                    status = nav.navigate(mode, events[0], task, native, Mock(assert_clear=Mock()),
+                                          Mock(), Mock(), Mock())
+                native.activity_keys.assert_not_called()
+                self.assertIn('未确认下一步', status)
+
+
+if __name__ == '__main__':
+    unittest.main()

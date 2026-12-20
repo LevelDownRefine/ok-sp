@@ -16,12 +16,15 @@ class CoffeeNavTests(unittest.TestCase):
         self.hud = {'hud_h': (335, 55), 'coffee_nav_cup': (839, 375),
                     'coffee_nav_counter': (837, 433)}
 
-    def step(self, hits):
+    def step(self, hits, strict=True):
+        # strict：画面上的标记必须落在搜索区域内；否则像真实匹配一样在区域外找不到。
         def hit(key, x, y, r, b, threshold=.9):
             if key in hits:
                 px, py = hits[key]
-                self.assertTrue(x <= px < r and y <= py < b)
-                return px, py
+                inside = x <= px < r and y <= py < b
+                if strict:
+                    self.assertTrue(inside)
+                return (px, py) if inside else None
         return nav.step(self.frame, None, hit)
 
     def test_map_requires_destination_location_and_active_button(self):
@@ -63,3 +66,68 @@ class CoffeeNavTests(unittest.TestCase):
             self.frame[552:568,1058:1076]=235
             self.assertEqual(self.step(markers | {'coffee_enter_key':(945,565),
                                                   'coffee_enter_hint':(1080,566)}), ('ready', None))
+
+    def test_off_center_counter_strafes_toward_the_same_counter(self):
+        # 左右镜像：同一柜台在正前方范围外时，按其位置选择横移方向；远近两套标记一致。
+        for suffix, y in (('', 375), ('_near', 358)):
+            for x, side in ((806, 'a'), (700, 'a'), (460, 'a'), (856, 'd'), (962, 'd'), (1200, 'd')):
+                with self.subTest(suffix=suffix, x=x):
+                    markers = {'hud_h': (335, 55), 'coffee_nav_cup'+suffix: (x, y),
+                               'coffee_nav_counter'+suffix: (x-1, y+58)}
+                    self.assertEqual(self.step(markers, False), ('align', (side, x)))
+                    # 店名错列、缺失或提示只出现一部分时不横移。
+                    self.assertIsNone(self.step(markers | {'coffee_nav_counter'+suffix: (x+20, y+58)}, False))
+                    self.assertIsNone(self.step({k: v for k, v in markers.items()
+                                                 if not k.startswith('coffee_nav_counter')}, False))
+                    self.assertIsNone(self.step(markers | {'coffee_enter_key': (945, 565)}, False))
+        # 区域外仍不认（不放宽到整屏）。
+        self.assertIsNone(self.step({'hud_h': (335, 55), 'coffee_nav_cup': (1300, 375),
+                                     'coffee_nav_counter': (1299, 433)}, False))
+
+    def test_two_marker_sets_pointing_to_different_counters_never_align(self):
+        far = {'hud_h': (335, 55), 'coffee_nav_cup': (700, 375), 'coffee_nav_counter': (699, 433)}
+        self.assertIsNone(self.step(far | {'coffee_nav_cup_near': (760, 358),
+                                           'coffee_nav_counter_near': (759, 418)}, False))
+        self.assertIsNone(self.step(far | {'coffee_nav_cup_near': (900, 358),
+                                           'coffee_nav_counter_near': (899, 418)}, False))
+        # 另一套只有杯子、店名错列，同样视为冲突。
+        self.assertIsNone(self.step(far | {'coffee_nav_cup_near': (700, 358),
+                                           'coffee_nav_counter_near': (740, 418)}, False))
+        self.assertEqual(self.step(far | {'coffee_nav_cup_near': (704, 358),
+                                          'coffee_nav_counter_near': (703, 418)}, False), ('align', ('a', 700)))
+
+
+class AlignerTests(unittest.TestCase):
+    def test_crossing_growth_and_stall_stop_without_reversing(self):
+        for side, start, cross, grow, stall in (('a', 700, 900, 640, 703), ('d', 960, 760, 1020, 957)):
+            with self.subTest(side=side):
+                other = 'd' if side == 'a' else 'a'
+                for after, cause in (((other, cross), '越过正前方'), ((side, grow), '偏差增大')):
+                    a = nav.Aligner()
+                    self.assertIsNone(a.check('align', (side, start), 0))
+                    a.moved((side, start), 0)
+                    self.assertIn(cause, a.check('align', after, 1))
+                a = nav.Aligner()
+                a.moved((side, start), 0)
+                self.assertIsNone(a.check('align', (side, stall), 1))
+                a.moved((side, stall), 1)
+                self.assertIn('无进展', a.check('align', (side, stall), 2))
+
+    def test_progress_approach_and_limits(self):
+        a = nav.Aligner()
+        a.moved(('a', 700), 0)
+        self.assertIsNone(a.check('approach', 'w', 1))   # 对正后沿原路径前进
+        self.assertIsNone(a.check('approach', 'w', 2))
+        for i in range(1, nav.ALIGN_CAP):
+            self.assertIsNone(a.check('align', ('a', 700+10*i), i))
+            a.moved(('a', 700+10*i), i)
+        self.assertIn('次', a.check('align', ('a', 700+10*nav.ALIGN_CAP), 9))
+        a = nav.Aligner()
+        a.moved(('d', 1000), 0)
+        self.assertIsNone(a.check('align', ('d', 980), nav.ALIGN_SECONDS-1))
+        a.moved(('d', 980), nav.ALIGN_SECONDS-1)
+        self.assertIn('秒', a.check('align', ('d', 960), nav.ALIGN_SECONDS))
+
+
+if __name__ == '__main__':
+    unittest.main()
