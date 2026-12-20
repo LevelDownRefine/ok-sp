@@ -1,0 +1,564 @@
+"""#79：点击「地产」后的入页确认、拒绝分类与安全返回。仅合成画面和合成时钟。"""
+from dataclasses import replace
+from threading import Event
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
+from src.daily_flow.journal import NoPendingJournal
+from src.daily_flow.modules.estate import EstateModule
+from src.daily_flow.orchestrator import DailyOrchestrator
+from src.daily_flow.window_retry import INTERRUPTIONS, blocked
+from src.estate import CITY, ESTATE, HOME, MENU, View
+from src.estate_run import (
+    DIM, ENTRY_FRAMES, ESC, INCOME, INCOME_STATE, MILESTONE, PARTIAL, PARTIAL_FRAMES, PLAN, RATE,
+    REJECT, TAKEOVER, TITLE, EstateRun, rejection)
+
+READY = View(ESTATE, (33, 0), (1, 0), (90, 40), True, None, (10, 30), 1, False, False)
+PAID = replace(READY, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
+COOL = replace(READY, amount=(0, 0), available=False, cooldown=150)
+UNKNOWN_VIEW = View()
+
+
+def logs_for(reason):
+    return [REJECT + reason] if reason else []
+
+
+class Clock:
+    def __init__(self, start=1000.0):
+        self.t = start
+
+    def __call__(self):
+        return self.t
+
+
+class EntryRunTests(unittest.TestCase):
+    """EstateRun 本身：合成时钟逐帧喂入 inspect 的输出（视图 + 拒绝分类日志）。"""
+
+    def setUp(self):
+        self.t = 0.0
+        self.frames = 0
+        self.run = EstateRun(self.t)
+        self.keys = []
+        for page in (HOME, HOME, MENU, MENU, CITY, CITY):
+            self.frame(View(page), step=.2)
+        self.assertEqual(self.keys, [ESC, CITY, '地产'])
+
+    def frame(self, view, reason=None, step=.55):
+        self.frames += 1
+        if self.frames > 200:
+            self.fail('超过 200 帧仍未收口')
+        self.t += step
+        key = self.run.tick(self.run.observe(view, logs_for(reason)), self.t)
+        if key:
+            self.keys.append(key)
+        return key
+
+    def back(self):
+        for page in (CITY, CITY, MENU, MENU, HOME, HOME):
+            self.frame(View(page), step=.2)
+
+    def test_ten_seconds_of_unknown_stops_without_input(self):
+        # 现场第一轮：点击后约 10 秒连续未知。不再点入口，不盲按 Esc。
+        clicked = self.t
+        frames = 0
+        while not self.run.finished:
+            self.frame(UNKNOWN_VIEW, TITLE)
+            frames += 1
+        self.assertEqual(self.keys, [ESC, CITY, '地产'])
+        self.assertFalse(self.run.home)
+        self.assertGreaterEqual(self.t - clicked, 10)
+        self.assertEqual(frames, 19)
+        report = self.run.report()
+        self.assertIn(f'入页确认最后拒绝：{TITLE}，连续 {frames} 帧', report)
+        self.assertIn(TAKEOVER, report)
+        self.assertTrue(self.run.incomplete_evidence)
+
+    def test_unknown_count_is_bounded_before_time_limit(self):
+        while not self.run.finished:
+            self.frame(UNKNOWN_VIEW, DIM, step=.1)
+        self.assertEqual(self.run.rejected, ENTRY_FRAMES)
+        self.assertEqual(self.keys, [ESC, CITY, '地产'])
+        self.assertIn(f'{DIM}，连续 {ENTRY_FRAMES} 帧', self.run.report())
+
+    def test_short_unknown_then_recovery_claims_and_records(self):
+        # 短暂暗场或收益动画后恢复：照常领取并返回，诊断保留最后拒绝原因、次数和阶段。
+        for _ in range(3):
+            self.frame(UNKNOWN_VIEW, DIM)
+        self.frame(READY)
+        self.frame(READY)
+        self.assertEqual(self.keys[-1], INCOME)
+        self.assertEqual(self.run.diagnosis(), f'入页确认最后拒绝：{DIM}，连续 3 帧')
+        self.frame(PAID)
+        self.frame(PAID)
+        self.back()
+        self.assertTrue(self.run.home)
+        self.assertEqual(self.keys, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+
+    def test_streak_restarts_after_recognized_frame(self):
+        for _ in range(3):
+            self.frame(UNKNOWN_VIEW, DIM)
+        self.frame(View(CITY))
+        for _ in range(2):
+            self.frame(UNKNOWN_VIEW, TITLE)
+        self.assertEqual(self.run.diagnosis(), f'入页确认最后拒绝：{TITLE}，连续 2 帧')
+
+    def test_partial_estate_never_claims_and_returns_within_bounds(self):
+        for reason in (INCOME_STATE, MILESTONE, PLAN, RATE):
+            with self.subTest(reason=reason):
+                self.setUp()
+                while ESC not in self.keys[3:]:
+                    self.frame(UNKNOWN_VIEW, reason)
+                    self.assertLessEqual(self.run.partial_count, PARTIAL_FRAMES)
+                self.assertEqual(self.keys, [ESC, CITY, '地产', ESC])
+                self.back()
+                self.assertTrue(self.run.home)
+                self.assertNotIn(INCOME, self.keys)
+                self.assertTrue(self.run.incomplete_evidence)
+                report = self.run.report()
+                self.assertIn('已到城市地产但读数不全', report)
+                self.assertIn(f'只读复核 {PARTIAL_FRAMES} 次', report)
+                self.assertIn(reason, report)
+
+    def test_partial_time_limit(self):
+        # 帧很慢时按总时间收口，不等到入页 10 秒时限。
+        clicked = self.t
+        while ESC not in self.keys[3:]:
+            self.frame(UNKNOWN_VIEW, MILESTONE, step=1.5)
+        self.assertLess(self.run.partial_count, PARTIAL_FRAMES)
+        self.assertLess(self.t - clicked, 10)
+
+    def test_short_partial_then_ready_claims(self):
+        for _ in range(3):
+            self.frame(UNKNOWN_VIEW, INCOME_STATE)
+        self.frame(READY)
+        self.frame(READY)
+        self.assertEqual(self.keys[3:], [INCOME])
+
+    def test_partial_then_cooldown_skips(self):
+        self.frame(UNKNOWN_VIEW, RATE)
+        self.frame(COOL)
+        self.frame(COOL)
+        self.assertEqual(self.keys[3:], [ESC])
+        self.assertTrue(self.run.skipped_cooldown)
+
+    def test_page_did_not_switch_returns_without_reclicking(self):
+        while ESC not in self.keys[3:]:
+            self.frame(View(CITY))
+            self.assertLess(len(self.keys), 5)
+        self.assertEqual(self.keys, [ESC, CITY, '地产', ESC])
+        self.assertIn('页面未切换', self.run.report())
+        for page in (MENU, MENU, HOME, HOME):
+            self.frame(View(page), step=.2)
+        self.assertTrue(self.run.home)
+        self.assertEqual(self.keys.count('地产'), 1)
+
+    def test_unknown_last_frame_after_partial_does_not_press_esc(self):
+        # 读数不全与无法确认交替：时限到时本帧未知，不按 Esc。
+        while not self.run.finished:
+            self.frame(UNKNOWN_VIEW, MILESTONE)
+            if not self.run.finished:
+                self.frame(UNKNOWN_VIEW, DIM)
+        self.assertEqual(self.keys, [ESC, CITY, '地产'])
+        self.assertIn(TAKEOVER, self.run.report())
+
+    def test_adjacent_page_and_popup_stop_without_input(self):
+        for reason in (TITLE, DIM):
+            with self.subTest(reason=reason):
+                self.setUp()
+                while not self.run.finished:
+                    self.frame(UNKNOWN_VIEW, reason)
+                self.assertEqual(self.keys, [ESC, CITY, '地产'])
+                self.assertFalse(self.run.home)
+
+    def test_home_after_unknown_counts_as_returned(self):
+        while not self.run.finished:
+            self.frame(View(HOME))
+        self.assertTrue(self.run.home)
+        self.assertEqual(self.keys, [ESC, CITY, '地产'])
+
+    def test_rejection_parser_only_accepts_known_categories(self):
+        self.assertEqual(rejection(['模板命中 · 城市地产', REJECT + PLAN]), PLAN)
+        self.assertIsNone(rejection([REJECT + '玩家甲']))
+        self.assertIsNone(rejection([]))
+        self.assertIs(self.run.observe(UNKNOWN_VIEW, logs_for(TITLE)), UNKNOWN_VIEW)
+        self.assertEqual(self.run.observe(UNKNOWN_VIEW, logs_for(PLAN)), PARTIAL)
+        # 已识别页面不受日志影响。
+        self.assertIs(self.run.observe(READY, logs_for(PLAN)), READY)
+
+
+def boxes():
+    return [
+        SimpleNamespace(name=CITY, x=380, y=570, width=40, height=20),
+        SimpleNamespace(name='地产', x=470, y=570, width=60, height=20),
+        SimpleNamespace(name=INCOME, x=345, y=106, width=30, height=12),
+    ]
+
+
+class Screen:
+    """模拟游戏：点击地产后按脚本给出画面（视图, 拒绝分类），脚本用完后停在最后一帧。"""
+
+    def __init__(self, estate_script, page=HOME):
+        self.view, self.reason = View(page), None
+        self.script = list(estate_script)
+        self.index = None
+
+    def read(self, *_):
+        if self.index is not None:
+            self.view, self.reason = self.script[min(self.index, len(self.script) - 1)]
+            self.index += 1
+        return self.view, boxes(), logs_for(self.reason)
+
+    def advance(self, action):
+        page = self.view.page
+        on_estate = self.index is not None
+        if action == '地产':
+            self.index = 0
+            return
+        self.index = None
+        self.reason = None
+        if action == INCOME:
+            self.view = PAID
+        elif action == CITY:
+            self.view = View(CITY)
+        elif action == ESC and (page == ESTATE or (on_estate and page != CITY)):
+            # 按 Esc 时仍停在地产页（含读数不全的帧）。
+            self.view = View(CITY)
+        elif action == ESC:
+            self.view = View({ESTATE: CITY, CITY: MENU, MENU: HOME, HOME: MENU}.get(page, page))
+
+
+class Driver:
+    def __init__(self, screen):
+        self.screen = screen
+        self.target = 7
+        self.size = (1920, 1080)
+        self.hwnd_window = SimpleNamespace(hwnd=7, visible_monitors=[])
+        self.pending = None
+        self.sent = []
+        self.confirmations = []
+        self.check = Mock(return_value=True)
+
+    def send(self, action, _boxes):
+        self.sent.append(action)
+        if action == INCOME:
+            self.pending = action
+        self.screen.advance(action)
+
+    def confirmed(self, action):
+        self.confirmations.append(action)
+        self.pending = None
+
+
+class Executor:
+    """遵守 #69 的新帧约定：每次新对象，捕获时间随合成时钟前进。"""
+
+    def __init__(self, driver, clock, step):
+        self.interaction = SimpleNamespace(estate_input=lambda: driver)
+        self.method = SimpleNamespace(hwnd_window=driver.hwnd_window)
+        self.clock, self.step = clock, step
+        self._last_frame_time = clock()
+        self.exit_event = Event()
+        self.check_enabled = Mock()
+        self.repeat = False
+        self._frame = None
+
+    def next_frame(self):
+        self.clock.t += self.step
+        self._last_frame_time = self.clock.t
+        if not (self.repeat and self._frame is not None):
+            self._frame = SimpleNamespace(shape=(1080, 1920, 3))
+        return self._frame
+
+
+class Next:
+    """排在地产之后的模块，用来确认整轮是否继续。"""
+    module_id, title, config_key, order = 'next', '后续', '后续', 20
+    evidence_level = EvidenceLevel.LIVE_PARTIAL
+
+    def __init__(self):
+        self.runs = 0
+
+    def run(self, task, lease, gateway, **_):
+        self.runs += 1
+        return ModuleResult(self.module_id, self.title, ModuleStatus.COMPLETED, self.evidence_level,
+                            returned_home=True)
+
+
+class EntryModuleTests(unittest.TestCase):
+    """一键日常地产模块：真实 FrameGate、ActionGateway、EstateRun 和共享循环。"""
+
+    def setUp(self):
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+
+    def make(self, script, step=.55):
+        clock = Clock()
+        screen = Screen(script)
+        driver = Driver(screen)
+        task = SimpleNamespace(info_set=Mock(), log_info=Mock(), log_warning=Mock(), sleep=Mock(),
+                               recover_daily=Mock(return_value=None))
+        task.executor = Executor(driver, clock, step)
+        task.next_frame = task.executor.next_frame
+        self.enterContext(patch('src.daily_flow.estate_runner.monotonic', clock))
+        self.enterContext(patch('src.daily_flow.modules.estate.monotonic', clock))
+        self.enterContext(patch('src.daily_flow.modules.estate._read_estate', side_effect=screen.read))
+        return task, driver, clock
+
+    def run_module(self, task):
+        gateway = ActionGateway(task, NoPendingJournal())
+        lease = WindowLeaseManager().acquire()
+        try:
+            return EstateModule().run(task, lease, gateway)
+        finally:
+            lease.release()
+
+    def run_daily(self, task, clock):
+        after = Next()
+        gateway = ActionGateway(task, NoPendingJournal())
+        config = {'自动执行授权': True, '城市地产': True, '后续': True}
+        report = DailyOrchestrator(task, [EstateModule(), after], gateway, config=config,
+                                   lease_manager=WindowLeaseManager(), clock=clock).run()
+        return report, after
+
+    def diagnosis_logged(self, task):
+        texts = [c.args[1] for c in task.info_set.call_args_list if c.args[0] == '地产识别诊断']
+        self.assertTrue(texts)
+        return texts[-1]
+
+    def test_round_one_continuous_unknown_stops_round(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, TITLE)])
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        estate = report.modules[0]
+        self.assertEqual(estate.status, ModuleStatus.NOT_RETURNED)
+        self.assertIn(f'入页确认最后拒绝：{TITLE}', estate.note)
+        self.assertIn(TAKEOVER, estate.note)
+        self.assertIn(TITLE, self.diagnosis_logged(task))
+        task.recover_daily.assert_called_once()
+        self.assertEqual(after.runs, 0)
+        self.assertEqual(report.modules[1].status, ModuleStatus.PENDING)
+
+    def test_short_unknown_then_recovery_completes_and_continues(self):
+        script = [(UNKNOWN_VIEW, DIM)] * 4 + [(READY, None)]
+        task, driver, clock = self.make(script)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.confirmations, [INCOME])
+        self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
+        self.assertEqual(self.diagnosis_logged(task), f'入页确认最后拒绝：{DIM}，连续 4 帧')
+        self.assertEqual(after.runs, 1)
+
+    def test_partial_estate_returns_safely_and_continues(self):
+        for reason in (INCOME_STATE, MILESTONE, PLAN, RATE):
+            with self.subTest(reason=reason):
+                task, driver, clock = self.make([(UNKNOWN_VIEW, reason)])
+                report, after = self.run_daily(task, clock)
+                self.assertEqual(driver.sent, [ESC, CITY, '地产', ESC, ESC, ESC])
+                self.assertNotIn(INCOME, driver.sent)
+                estate = report.modules[0]
+                self.assertEqual(estate.status, ModuleStatus.UNCONFIRMED)
+                self.assertTrue(estate.returned_home)
+                self.assertIn(reason, estate.note)
+                self.assertEqual(after.runs, 1)
+                task.recover_daily.assert_not_called()
+
+    def test_cooldown_after_short_partial_skips(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, INCOME_STATE), (COOL, None)])
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', ESC, ESC, ESC])
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_COOLDOWN)
+
+    def test_popup_or_adjacent_page_sends_no_more_input(self):
+        for reason in (DIM, TITLE):
+            with self.subTest(reason=reason):
+                task, driver, clock = self.make([(UNKNOWN_VIEW, reason)])
+                result = self.run_module(task)
+                self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+                self.assertEqual(result.status, ModuleStatus.NOT_RETURNED)
+                self.assertFalse(result.returned_home)
+
+    def test_page_not_switched_returns_and_continues(self):
+        task, driver, clock = self.make([(View(CITY), None)])
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', ESC, ESC])
+        self.assertIn('页面未切换', report.modules[0].note)
+        self.assertEqual(after.runs, 1)
+
+    def test_focus_loss_during_entry_stops_input(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, DIM)])
+        calls = {'n': 0}
+
+        def check():
+            if driver.sent[-1:] == ['地产']:
+                calls['n'] += 1
+            if calls['n'] > 3:
+                raise blocked('所选窗口不在前台，已停止输入。')
+        driver.check.side_effect = check
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        self.assertIn('不在前台', result.note)
+        self.assertIn(f'入页确认最后拒绝：{DIM}', result.note)
+        self.assertTrue(INTERRUPTIONS.resumable())
+
+    def test_esc_needs_confirmed_page_on_fresh_frame(self):
+        # 第 7 帧满足只读复核上限，准备按 Esc；按前新帧变暗则不按。
+        script = [(UNKNOWN_VIEW, MILESTONE)] * (PARTIAL_FRAMES + 1) + [(UNKNOWN_VIEW, DIM)]
+        task, driver, clock = self.make(script)
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        self.assertIn('返回前页面变化', result.note)
+
+    def test_unknown_after_claim_keeps_pending_and_stops(self):
+        task, driver, clock = self.make([(READY, None)])
+        original = driver.screen.advance
+
+        def advance(action):
+            original(action)
+            if action == INCOME:
+                driver.screen.view, driver.screen.reason = UNKNOWN_VIEW, MILESTONE
+        driver.screen.advance = advance
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME])
+        self.assertEqual(driver.pending, INCOME)
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertFalse(result.returned_home)
+
+    def test_repeated_frame_is_not_a_new_recheck(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, MILESTONE)])
+        original = driver.send
+
+        def send(action, found):
+            original(action, found)
+            if action == '地产':
+                task.executor.repeat = True
+        driver.send = send
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        self.assertIn('重复画面对象', result.note)
+
+
+class InspectRejectionTests(unittest.TestCase):
+    """estate_reader.inspect：合成 16:9 画面和按区域应答的 OCR 替身。"""
+
+    REGIONS = {
+        'panel': (16, 32, 490, 251, 2, False), 'buttons': (238, 385, 811, 660, 1.4, False),
+        'left': (20, 10, 380, 230, 2, False), 'right': (1700, 0, 1915, 150, 2, False),
+        'side': (22, 246, 482, 512, 1.65, False), 'plan': (810, 10, 1120, 215, 2, False),
+        'wallet': (1420, 25, 1740, 110, 2.5, False),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import cv2
+            import numpy as np
+            from src.estate_reader import inspect
+        except ModuleNotFoundError as error:
+            if error.name not in ('numpy', 'cv2', 'ok'):
+                raise
+            raise unittest.SkipTest(f'需要本机 OK 识别环境：{error.name}')
+        cls.cv2, cls.np, cls.inspect = cv2, np, staticmethod(inspect)
+
+    def shape(self, region):
+        x, y, r, b, zoom, pad = region
+        part = self.np.zeros((b - y + (10 if pad else 0), r - x + (20 if pad else 0), 3), self.np.uint8)
+        return self.cv2.resize(part, None, fx=zoom, fy=zoom, interpolation=self.cv2.INTER_CUBIC).shape[:2]
+
+    def words(self, **changes):
+        words = {
+            'panel': [('城市地产', 40, 50, 120, 30), ('当前可领取', 330, 100, 90, 20),
+                      ('33', 120, 140, 40, 25), ('0', 350, 140, 20, 25),
+                      ('+1/分钟', 110, 180, 80, 20), ('+0/分钟', 330, 180, 80, 20),
+                      ('玩家甲UID123456', 300, 40, 150, 20)],
+            'side': [('里程碑', 40, 260, 60, 20), ('可获得奖励', 100, 400, 70, 20)],
+            'plan': [('计划阶段', 880, 130, 100, 25), ('1', 950, 70, 20, 30)],
+            'wallet': [('90', 1500, 50, 40, 22), ('40', 1650, 50, 40, 22)],
+        }
+        words.update(changes)
+        return words
+
+    def image(self, dark=False, flying=False):
+        image = self.np.zeros((1080, 1920, 3), self.np.uint8)
+        if not dark:
+            image[42:88, 107:227] = 255
+            image[139:160, 145:221] = 255
+        if flying:
+            image[165:187, 48:210] = 255
+        return image
+
+    def read(self, words):
+        table = {}
+        for key, region in self.REGIONS.items():
+            table[self.shape(region)] = (region, words.get(key, ()))
+
+        def read(part):
+            region, found = table.get(part.shape[:2], (None, ()))
+            if region is None:
+                return []
+            x, y, _, _, zoom, _ = region
+            return [SimpleNamespace(name=t, x=(ax - x) * zoom, y=(ay - y) * zoom, width=w * zoom,
+                                    height=h * zoom, confidence=.99) for t, ax, ay, w, h in found]
+        return read
+
+    def check(self, image, words):
+        view, found, logs = self.inspect(image, None, self.read(words))
+        for line in logs:
+            self.assertNotIn('玩家甲', line)
+            self.assertNotIn('UID', line)
+        return view, rejection(logs), logs
+
+    def test_ready_and_cooldown_pages_have_no_rejection(self):
+        view, reason, logs = self.check(self.image(), self.words())
+        self.assertEqual((view.page, view.amount, view.rate, view.stage), (ESTATE, (33, 0), (1, 0), 1))
+        self.assertTrue(view.ready)
+        self.assertIsNone(reason)
+        self.assertEqual(logs, [])
+        panel = self.words()['panel']
+        cool = [w for w in panel if w[0] != '当前可领取'] + [('04:59后可领取收益', 330, 100, 150, 20)]
+        view, reason, _ = self.check(self.image(), self.words(panel=cool))
+        self.assertEqual((view.page, view.cooldown, reason), (ESTATE, 299, None))
+
+    def test_each_rejection_category(self):
+        panel = self.words()['panel']
+        no_ready = [w for w in panel if w[0] != '当前可领取']
+        cool_no_rate = [w for w in no_ready if '分钟' not in w[0]] + [('04:59后可领取收益', 330, 100, 150, 20)]
+        cases = {
+            '相邻非地产页面': (self.image(), self.words(panel=[('其他页面', 40, 50, 120, 30)]), TITLE),
+            '标题冲突': (self.image(), self.words(panel=panel + [(CITY, 170, 50, 100, 30)]), TITLE),
+            '暗场或弹窗': (self.image(dark=True), self.words(), DIM),
+            '收益动画': (self.image(flying=True), self.words(), DIM),
+            '无可领取或冷却': (self.image(), self.words(panel=no_ready), INCOME_STATE),
+            '可领取与冷却冲突': (self.image(), self.words(
+                panel=panel + [('04:59后可领取收益', 330, 120, 150, 10)]), INCOME_STATE),
+            '里程碑标题缺失': (self.image(), self.words(side=[('可获得奖励', 100, 400, 70, 20)]), MILESTONE),
+            '里程碑重排': (self.image(), self.words(side=[('里程碑', 40, 260, 60, 20)]), MILESTONE),
+            '计划阶段缺失': (self.image(), self.words(plan=[('1', 950, 70, 20, 30)]), PLAN),
+            '冷却时速率缺失': (self.image(), self.words(panel=cool_no_rate), RATE),
+        }
+        for name, (image, words, expected) in cases.items():
+            with self.subTest(name):
+                view, reason, logs = self.check(image, words)
+                self.assertEqual(view, UNKNOWN_VIEW)
+                self.assertEqual(reason, expected)
+                self.assertEqual(logs, [REJECT + expected])
+
+    def test_non_16_9_frame(self):
+        view, reason, _ = self.check(self.np.zeros((1000, 1000, 3), self.np.uint8), {})
+        self.assertEqual((view, reason), (UNKNOWN_VIEW, '画面比例'))
+
+    def test_navigation_pages_unchanged(self):
+        city = self.words(panel=[(CITY, 40, 50, 120, 30)], buttons=[('地产', 470, 570, 60, 20)])
+        self.assertEqual(self.check(self.image(), city)[:2], (View(CITY), None))
+        menu = self.words(panel=[], buttons=[(CITY, 300, 570, 80, 20), ('待办事项', 500, 450, 80, 20),
+                                             ('背包', 650, 450, 40, 20)])
+        self.assertEqual(self.check(self.image(), menu)[:2], (View(MENU), None))
+
+
+if __name__ == '__main__':
+    unittest.main()

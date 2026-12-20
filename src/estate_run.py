@@ -1,9 +1,23 @@
 """单轮地产任务。每次动作前切换等待状态，后续只能用新画面确认。"""
-from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, EstateSession, clock, delta, pair
+from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, EstateSession, View, clock, delta, pair
 
 ESC = 'Esc'
 BONUS = '可获得奖励'
 INCOME = '当前可领取'
+# 识别拒绝分类（#79）。estate_reader.inspect 在日志里写 REJECT + 分类，只记分类，不记原文或画面。
+REJECT = '未确认 · '
+TITLE, DIM, INCOME_STATE, MILESTONE, PLAN, RATE, FRAME = (
+    '标题/冲突', '暗场或收益动画', '可领取/冷却', '里程碑', '计划阶段', '速率证据不足', '画面比例')
+REASONS = (TITLE, DIM, INCOME_STATE, MILESTONE, PLAN, RATE, FRAME)
+# 标题已确认、未变暗且无收益动画，只是局部读数不全：确认在地产页，但不得领取。
+PAGE_CONFIRMED = frozenset({INCOME_STATE, MILESTONE, PLAN, RATE})
+# 已确认地产页、读数不全时的占位。inspect 的地产读数总带可领取或冷却，不会等于它。
+PARTIAL = View(ESTATE)
+ENTRY_FRAMES = 30  # 点击「地产」后最多复核的未确认新帧；总时间另受 10 秒入页时限约束
+PARTIAL_FRAMES, PARTIAL_SECONDS = 6, 4.0  # 已到地产但读数不全时的只读复核上限
+NEXT_PAGE = {ESTATE: CITY, CITY: MENU, MENU: HOME}
+TAKEOVER = '接手提示：请手动关闭弹窗或等待加载结束，返回主界面后再运行。'
+
 # 只接受指定区域内唯一的 OCR 按钮。坐标来自归一化的客户区。
 TARGETS = {CITY: (318, 552, 507, 623), '地产': (414, 556, 631, 619),
            BONUS: (82, 351, 163, 459), INCOME: (317, 96, 428, 129)}
@@ -14,6 +28,12 @@ def button(action, boxes):
     points = [(round(a.x+a.width/2), round(a.y+a.height/2)) for a in boxes if a.name == action]
     found = [(i, j) for i, j in points if x < i < r and y < j < b]
     return found[0] if len(found) == 1 else None
+
+
+def rejection(logs):
+    """取 inspect 日志里本帧的拒绝分类；已识别或无分类时返回 None。"""
+    found = [t[len(REJECT):] for t in logs or () if isinstance(t, str) and t.startswith(REJECT)]
+    return found[-1] if found and found[-1] in REASONS else None
 
 
 class EstateRun:
@@ -30,11 +50,57 @@ class EstateRun:
         self.pending = None
         self.before = None
         self.notes = []
+        self.reason = None  # 读取方写入的本帧拒绝分类
+        self.rejected = 0  # 当前阶段连续未确认帧
+        self.last_reject = None  # (阶段, 分类, 连续帧数)
+        self.partial_since = None
+        self.partial_count = 0
+
+    def observe(self, view, logs):
+        """读取方在每帧调用：记下拒绝分类；标题已确认但读数不全时换成 PARTIAL。"""
+        self.reason = rejection(logs) if view.page == UNKNOWN else None
+        return PARTIAL if self.reason in PAGE_CONFIRMED else view
+
+    def _stage(self):
+        if self.returning:
+            return '返回'
+        if self.pending:
+            return '领取核验'
+        return '入页确认' if self.expected == ESTATE else '导航'
+
+    def _entry(self):
+        return self.expected == ESTATE and not self.returning and not self.pending
+
+    def diagnosis(self):
+        """脱敏诊断：只含阶段、拒绝分类和帧数。"""
+        if self.last_reject is None:
+            return ''
+        stage, reason, count = self.last_reject
+        return f'{stage}最后拒绝：{reason}，连续 {count} 帧'
+
+    def _entry_stop(self, stable, now, what=''):
+        """入页确认失败：未领取。只有已确认的页面才按 Esc 逐级返回，未知画面不输入。"""
+        diag = self.diagnosis() or '未取得拒绝分类'
+        self.incomplete_evidence = True
+        if stable in NEXT_PAGE:
+            what = what or {ESTATE: '已到城市地产但读数不全', CITY: '页面未切换，仍在城中动向',
+                            MENU: '页面已退回主菜单'}[stable]
+            self.notes.append(f'{what}（{diag}），未领取，返回主界面。')
+            self.returning = True
+            return self._send(ESC, NEXT_PAGE[stable], now)
+        self.finished = True
+        if stable == HOME:
+            self.home = True
+            self.notes.append(f'页面已回到主界面（{diag}），未领取。')
+            return
+        self.notes.append(f'未确认城市地产（{diag}），未领取，已停止输入。{TAKEOVER}')
 
     def _send(self, action, expected, now):
         self.expected = expected
         self.deadline = now + 10
         self.session.last = None
+        self.rejected = self.partial_count = 0
+        self.partial_since = None
         return action
 
     def _leave(self, now):
@@ -47,7 +113,14 @@ class EstateRun:
         previous = self.session.last
         previous_time = self.session.last_time
         stable = self.session.feed(view, now).page
-        if now >= self.deadline:
+        if view.page == UNKNOWN or view == PARTIAL:
+            self.rejected += 1
+            self.last_reject = (self._stage(), self.reason or '未分类', self.rejected)
+        else:
+            self.rejected = 0
+        if now >= self.deadline or (self._entry() and self.rejected >= ENTRY_FRAMES):
+            if self._entry():
+                return self._entry_stop(stable, now)
             if self.pending:
                 self.notes.append(self.pending + '结果不明，停止领取，不再提交。')
                 if self.stop_uncertain:
@@ -86,6 +159,14 @@ class EstateRun:
         if stable == CITY:
             return self._send('地产', ESTATE, now)
 
+        if view == PARTIAL and not self.pending:
+            # 已确认地产页但读数不全：只读复核有限新帧，不领取、不重复点入口。
+            if self.partial_since is None:
+                self.partial_since = now
+            self.partial_count += 1
+            if self.partial_count < PARTIAL_FRAMES and now - self.partial_since < PARTIAL_SECONDS:
+                return
+            return self._entry_stop(ESTATE, now, f'已到城市地产但读数不全，只读复核 {self.partial_count} 次未补全')
         if self.pending == BONUS:
             old = self.before
             if (view.milestone_ready is not False or view.milestone == old.milestone or
