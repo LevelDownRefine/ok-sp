@@ -11,7 +11,7 @@ class TrainingTask(CombatTask):
         super().__init__(*args, **kwargs)
         self.name = '自动历练（最高已解锁）'
         self.description = ('从大世界、主菜单或历练页开始。自动打最高已解锁难度，默认一场。授权后默认单倍 30 精力，可选双倍 60 精力。'
-                            '可设连续挑战场数和本轮总预算（含首场）。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。')
+                            '可设连续挑战场数、本轮总预算（含首场）和预留精力。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。')
         self.default_config.pop(combat.SINGLE, None)
         self.default_config[combat.ATTACK] = True
         training_run.configure(self)
