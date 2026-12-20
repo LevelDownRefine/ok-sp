@@ -31,7 +31,7 @@ class DailyUnifiedTask(BaseTask):
         self.icon = icon('scan')
         self.name = '一键日常'
         self.description = ('从大世界或主菜单开始。历练可按分类选择直达副本，选定副本并授权后，默认最高已解锁难度单倍 30 精力，'
-                            '最多连续三场，预算 180 精力，可选双倍 60。运行开始时显示本轮预计最多消耗。')
+                            '最多连续三场，预算 180 精力，可选双倍 60，可设预留精力。运行开始时显示本轮预计最多消耗。')
         self.default_config.update({
             '城市地产': True,
             '活动签到': True,
