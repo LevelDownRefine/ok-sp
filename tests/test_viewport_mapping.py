@@ -283,6 +283,58 @@ class FrameGateViewportTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '重复画面对象'):
             no_stamp.accept(frame, viewport=view)
 
+    def frame(self, size):
+        return SimpleNamespace(shape=(size[1], size[0], 3))
+
+    def test_viewport_then_legacy_size_change_refused(self):
+        # 维护者复核（PR #56）：先传 viewport，后改用旧接口传新尺寸，必须停止。
+        gate = self.Gate()
+        gate.accept(self.frame((1920, 1080)), self.executor(1.), client_size=(1920, 1080),
+                    viewport=Viewport.full((1920, 1080)))
+        with self.assertRaisesRegex(RuntimeError, '画面布局由'):
+            gate.accept(self.frame((1280, 720)), self.executor(2.), client_size=(1280, 720))
+        # 被拒的帧不改变记录的布局，原尺寸仍可继续。
+        gate.accept(self.frame((1920, 1080)), self.executor(3.), client_size=(1920, 1080))
+
+    def test_legacy_then_viewport_size_change_refused(self):
+        gate = self.Gate()
+        gate.accept(self.frame((1920, 1080)), self.executor(1.), client_size=(1920, 1080))
+        with self.assertRaisesRegex(RuntimeError, '画面布局由'):
+            gate.accept(self.frame((1280, 720)), self.executor(2.), viewport=Viewport.full((1280, 720)))
+
+    def test_same_size_switches_accepted(self):
+        gate = self.Gate()
+        view = Viewport.full((1920, 1080))
+        frames = [self.frame((1920, 1080)) for _ in range(4)]
+        self.assertIs(gate.accept(frames[0], self.executor(1.), client_size=(1920, 1080)), frames[0])
+        self.assertIs(gate.accept(frames[1], self.executor(2.), viewport=view), frames[1])
+        self.assertIs(gate.accept(frames[2], self.executor(3.), client_size=[1920, 1080]), frames[2])
+        self.assertIs(gate.accept(frames[3], self.executor(4.), viewport=Viewport.full((1920, 1080))), frames[3])
+
+    def test_missing_client_size_around_viewport_refused(self):
+        gate = self.Gate()
+        gate.accept(self.frame((1920, 1080)), self.executor(1.), viewport=Viewport.full((1920, 1080)))
+        with self.assertRaisesRegex(RuntimeError, '缺少客户区尺寸'):
+            gate.accept(self.frame((1920, 1080)), self.executor(2.))
+        unknown = self.Gate()
+        unknown.accept(self.frame((1920, 1080)), self.executor(1.))
+        with self.assertRaisesRegex(RuntimeError, '未给出客户区尺寸'):
+            unknown.accept(self.frame((1920, 1080)), self.executor(2.), viewport=Viewport.full((1920, 1080)))
+
+    def test_pure_legacy_gate_unchanged(self):
+        # 从未传过 viewport 的 gate：尺寸切换、省略尺寸都照原来接受，只有原有检查会拒绝。
+        gate = self.Gate()
+        steps = (((1920, 1080), (1920, 1080)), ((1280, 720), (1280, 720)), ((1366, 768), None),
+                 ((2560, 1440), (2560, 1440)), ((1920, 1080), None))
+        for i, (shape, size) in enumerate(steps, 1):
+            frame = self.frame(shape)
+            with self.subTest(step=i):
+                self.assertIs(gate.accept(frame, self.executor(float(i)), client_size=size), frame)
+        with self.assertRaisesRegex(RuntimeError, '不一致'):
+            gate.accept(self.frame((1280, 720)), self.executor(9.), client_size=(1920, 1080))
+        with self.assertRaisesRegex(RuntimeError, '重复或过期'):
+            gate.accept(self.frame((1920, 1080)), self.executor(5.), client_size=(1920, 1080))
+
     @unittest.skipIf(cv2 is None, '需要 OpenCV 和 NumPy')
     def test_16_9_viewport_matches_legacy_accept(self):
         rng = np.random.default_rng(7)
