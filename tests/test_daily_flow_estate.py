@@ -337,7 +337,11 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             gate.accept(object(), executor)
         executor._last_frame_time = 10.1
-        self.assertIs(gate.accept(frame, executor), frame)
+        # #69：同一缓存对象即使读取时间前进也不是独立新帧。
+        with self.assertRaisesRegex(RuntimeError, '重复画面对象'):
+            gate.accept(frame, executor)
+        fresh = object()
+        self.assertIs(gate.accept(fresh, executor), fresh)
         no_stamp = FrameGate()
         fake = object()
         no_stamp.accept(fake, SimpleNamespace())

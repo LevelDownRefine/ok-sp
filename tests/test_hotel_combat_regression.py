@@ -36,7 +36,7 @@ class HotelCombatTests(unittest.TestCase):
                 self.native.check.side_effect = RuntimeError('失焦')
             if self.scene == 'repeat':
                 return self.image
-            return self.image.view()
+            return self.image.copy()  # 真实后端每次采集都分配新缓冲区（#69）
 
         def hit(frame, features, feature, threshold):
             key = feature.name.removeprefix('sp_auto_combat_')
