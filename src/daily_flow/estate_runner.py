@@ -123,6 +123,10 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                 )
                 gateway.dispatch(plan, lease, driver=driver, observe_fresh=observe_fresh,
                                  target_ok=target_ok, driver_managed_pending=True)
+                # 驱动已发送：入页计时从这里开始，发送前复读和前台核对不占用等待时间（#90）。
+                dispatched = getattr(flow, 'dispatched', None)
+                if callable(dispatched):
+                    dispatched(action, monotonic())
                 action_count += 1
                 if mutating:
                     mutating_dispatched += 1

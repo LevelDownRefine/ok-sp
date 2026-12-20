@@ -1,4 +1,4 @@
-"""#79：点击「地产」后的入页确认、拒绝分类与安全返回。仅合成画面和合成时钟。"""
+"""#79/#90：点击「地产」后的入页确认、拒绝分类、计时与安全返回。仅合成画面和合成时钟。"""
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
@@ -10,18 +10,27 @@ from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import NoPendingJournal
 from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.orchestrator import DailyOrchestrator
-from src.daily_flow.window_retry import INTERRUPTIONS, blocked
+from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from src.estate import CITY, ESTATE, HOME, MENU, View
 import src.estate_run as estate_run
 from src.estate_run import (
     DIM, ESC, INCOME, INCOME_STATE, MILESTONE, PARTIAL, PARTIAL_FRAMES, PLAN, RATE,
-    REJECT, TAKEOVER, TITLE, EstateRun, rejection)
+    REJECT, TAKEOVER, EstateRun, rejection)
 
 READY = View(ESTATE, (33, 0), (1, 0), (90, 40), True, None, (10, 30), 1, False, False)
 PAID = replace(READY, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
 COOL = replace(READY, amount=(0, 0), available=False, cooldown=150)
 UNKNOWN_VIEW = View()
 CONFLICT = '可领取/冷却冲突'  # 字面量：旧代码没有此分类时测试按断言失败
+# #90 把「标题/冲突」拆成三类。
+TITLE = '标题证据缺失'
+ENTRY_MISSING = '仍在城中动向但入口缺失'
+MARKER = '其他页面标志冲突'
+ENTRY_SECONDS, ENTRY_TOTAL = 10, 25  # 点击派发后 10 秒，加 3 轮 5 秒只读复核
+
+
+def diag(reason, same, total, stage='入页确认'):
+    return f'{stage}最后拒绝：{reason}（同类连续 {same} 帧，未确认连续 {total} 帧'
 CADENCES = (.1, .15, .25, .55, 1.5)
 
 
@@ -48,6 +57,9 @@ class EntryRunTests(unittest.TestCase):
         for page in (HOME, HOME, MENU, MENU, CITY, CITY):
             self.frame(View(page), step=.2)
         self.assertEqual(self.keys, [ESC, CITY, '地产'])
+        # 执行循环在驱动成功发送后通知；入页计时从这里开始（#90）。
+        self.run.dispatched('地产', self.t)
+        self.clicked = self.t
 
     def frame(self, view, reason=None, step=.55):
         self.frames += 1
@@ -63,8 +75,8 @@ class EntryRunTests(unittest.TestCase):
         for page in (CITY, CITY, MENU, MENU, HOME, HOME):
             self.frame(View(page), step=.2)
 
-    def test_ten_seconds_of_unknown_stops_without_input(self):
-        # 现场第一轮：点击后约 10 秒连续未知。不再点入口，不盲按 Esc。
+    def test_continuous_unknown_stops_at_entry_limit_without_input(self):
+        # 一直未知：10 秒后追加 3 轮只读复核，点击后 25 秒停止。不再点入口，不盲按 Esc。
         clicked = self.t
         frames = 0
         while not self.run.finished:
@@ -72,23 +84,26 @@ class EntryRunTests(unittest.TestCase):
             frames += 1
         self.assertEqual(self.keys, [ESC, CITY, '地产'])
         self.assertFalse(self.run.home)
-        self.assertGreaterEqual(self.t - clicked, 10)
-        self.assertEqual(frames, 19)
+        self.assertGreaterEqual(self.t - clicked, ENTRY_TOTAL)
+        self.assertLess(self.t - clicked, ENTRY_TOTAL + .55 + 1e-9)
         report = self.run.report()
-        self.assertIn(f'入页确认最后拒绝：{TITLE}，连续 {frames} 帧', report)
+        self.assertIn(diag(TITLE, frames, frames), report)
+        self.assertIn(f'累计 {self.t - clicked:.1f} 秒', report)
+        self.assertIn('追加复核 3 轮', report)
         self.assertIn(TAKEOVER, report)
         self.assertTrue(self.run.incomplete_evidence)
 
     def test_unknown_stops_only_at_time_limit_for_any_cadence(self):
-        # 截图快慢不改变入页时限：未知帧只受原 10 秒约束，不按帧数提前收口。
+        # 截图快慢不改变入页时限：未知帧只受时间约束，不按帧数提前收口。
         for step in CADENCES:
             with self.subTest(step=step):
                 self.setUp()
+                self.frames = -1000
                 clicked = self.t
                 while not self.run.finished:
                     self.frame(UNKNOWN_VIEW, DIM, step=step)
-                self.assertGreaterEqual(self.t - clicked, 10)
-                self.assertLess(self.t - clicked, 10 + step + 1e-9)
+                self.assertGreaterEqual(self.t - clicked, ENTRY_TOTAL)
+                self.assertLess(self.t - clicked, ENTRY_TOTAL + step + 1e-9)
                 self.assertEqual(self.keys, [ESC, CITY, '地产'])
 
     def test_eight_second_load_then_ready_claims_at_any_cadence(self):
@@ -104,11 +119,21 @@ class EntryRunTests(unittest.TestCase):
                     self.frame(READY, step=step)
                 self.assertEqual(self.keys, [ESC, CITY, '地产', INCOME])
 
-    def test_full_page_on_deadline_tick_returns_without_claim(self):
-        # 完整读数恰在时限那一帧才稳定：不领取，按已确认地产页返回，说明不写“读数不全”。
+    def test_full_page_on_ten_second_tick_claims_in_recheck(self):
+        # 10 秒那一帧才稳定的完整读数属于充分证据：在追加复核内立即处理。
         for _ in range(10):
             self.frame(UNKNOWN_VIEW, TITLE)
-        self.frame(READY, step=(self.run.deadline - .1) - self.t)
+        self.frame(READY, step=(self.clicked + ENTRY_SECONDS - .1) - self.t)
+        self.assertEqual(len(self.keys), 3)
+        self.frame(READY, step=.2)
+        self.assertEqual(self.keys[3:], [INCOME])
+        self.assertEqual(self.keys.count('地产'), 1)
+
+    def test_full_page_on_final_limit_tick_returns_without_claim(self):
+        # 完整读数恰在最终时限那一帧才稳定：不领取，按已确认地产页返回，说明不写“读数不全”。
+        while self.t - self.clicked < ENTRY_TOTAL - 1:
+            self.frame(UNKNOWN_VIEW, TITLE)
+        self.frame(READY, step=(self.clicked + ENTRY_TOTAL - .1) - self.t)
         self.assertEqual(len(self.keys), 3)
         self.frame(READY, step=.2)
         self.assertEqual(self.keys[3:], [ESC])
@@ -147,7 +172,7 @@ class EntryRunTests(unittest.TestCase):
         self.frame(READY)
         self.frame(READY)
         self.assertEqual(self.keys[-1], INCOME)
-        self.assertEqual(self.run.diagnosis(), f'入页确认最后拒绝：{DIM}，连续 3 帧')
+        self.assertTrue(self.run.diagnosis().startswith(diag(DIM, 3, 3)), self.run.diagnosis())
         self.frame(PAID)
         self.frame(PAID)
         self.back()
@@ -160,7 +185,7 @@ class EntryRunTests(unittest.TestCase):
         self.frame(View(CITY))
         for _ in range(2):
             self.frame(UNKNOWN_VIEW, TITLE)
-        self.assertEqual(self.run.diagnosis(), f'入页确认最后拒绝：{TITLE}，连续 2 帧')
+        self.assertTrue(self.run.diagnosis().startswith(diag(TITLE, 2, 2)), self.run.diagnosis())
 
     def test_partial_estate_never_claims_and_returns_within_bounds(self):
         for reason in (INCOME_STATE, MILESTONE, PLAN, RATE):
@@ -235,6 +260,122 @@ class EntryRunTests(unittest.TestCase):
             self.frame(View(HOME))
         self.assertTrue(self.run.home)
         self.assertEqual(self.keys, [ESC, CITY, '地产'])
+
+    # ---- #90：计时起点、追加只读复核、拆分分类 ----
+
+    def test_split_title_categories(self):
+        self.assertEqual(getattr(estate_run, 'TITLE_MISSING', None), TITLE)
+        self.assertEqual(getattr(estate_run, 'ENTRY_MISSING', None), ENTRY_MISSING)
+        self.assertEqual(getattr(estate_run, 'MARKER', None), MARKER)
+        self.assertNotIn('标题/冲突', getattr(estate_run, 'REASONS', ()))
+        for reason in (TITLE, ENTRY_MISSING, MARKER):
+            self.assertEqual(rejection(logs_for(reason)), reason)
+            self.assertNotIn(reason, getattr(estate_run, 'PAGE_CONFIRMED', ()))
+
+    def test_timer_starts_after_successful_dispatch(self):
+        # 发送前复读和驱动操作耗时 3 秒：期限从实际派发起算。
+        self.setUp()
+        sent_at = self.t
+        self.t += 3
+        self.run.dispatched('地产', self.t)
+        clicked = self.t
+        self.assertAlmostEqual(self.run.deadline, clicked + ENTRY_SECONDS)
+        while not self.run.finished:
+            self.frame(UNKNOWN_VIEW, TITLE)
+        self.assertGreaterEqual(self.t - clicked, ENTRY_TOTAL)
+        self.assertGreater(self.t - sent_at, ENTRY_TOTAL + 3 - 1e-9)
+
+    def test_other_actions_do_not_restart_entry_timer(self):
+        self.run.dispatched(ESC, self.t + 5)
+        self.run.dispatched(CITY, self.t + 5)
+        self.assertAlmostEqual(self.run.deadline, self.clicked + ENTRY_SECONDS)
+
+    def test_field_failures_at_about_ten_seconds_are_not_final(self):
+        # 现场三次：发送前耗时约 0.2–0.55 秒，派发后约 9.45 / 9.81 / 9.57 秒、连续 13 / 15 / 16 帧时判失败。
+        for fail_at, frames in ((9.45, 13), (9.81, 15), (9.57, 16)):
+            for loads_at in (12, None):
+                with self.subTest(fail_at=fail_at, loads_at=loads_at):
+                    self.run = EstateRun(0.0, stop_uncertain=True, income_status_only=True)
+                    self.t, self.frames, self.keys = 0.0, 0, []
+                    for page in (HOME, HOME, MENU, MENU, CITY, CITY):
+                        self.frame(View(page), step=.2)
+                    self.t += 10 - fail_at
+                    self.run.dispatched('地产', self.t)
+                    clicked = self.t
+                    step = fail_at / frames
+                    for _ in range(frames):
+                        self.frame(UNKNOWN_VIEW, TITLE, step=step)
+                    self.assertFalse(self.run.finished)
+                    self.assertTrue(self.run.diagnosis().startswith(diag(TITLE, frames, frames)))
+                    elapsed = getattr(self.run, 'last_reject', None) or ()
+                    self.assertAlmostEqual(elapsed[-1], fail_at, places=6)
+                    self.assertIn('累计 9.', self.run.diagnosis())
+                    self.frame(UNKNOWN_VIEW, TITLE, step=step)
+                    self.assertFalse(self.run.finished)
+                    if loads_at:
+                        while self.t - clicked < loads_at:
+                            self.frame(UNKNOWN_VIEW, TITLE, step=step)
+                        while INCOME not in self.keys and not self.run.finished:
+                            self.frame(READY, step=step)
+                        self.assertEqual(self.keys, [ESC, CITY, '地产', INCOME])
+                    else:
+                        while not self.run.finished:
+                            self.frame(UNKNOWN_VIEW, TITLE, step=step)
+                        self.assertEqual(self.keys, [ESC, CITY, '地产'])
+                        self.assertGreaterEqual(self.t - clicked, ENTRY_TOTAL)
+
+    def test_slow_frames_still_get_the_full_recheck_window(self):
+        # 一次卡顿 15 秒跨过多轮：第 21 秒仍在 25 秒总期限内，稳定的页面照常处理。
+        self.frame(UNKNOWN_VIEW, TITLE, step=6)
+        self.frame(READY, step=15)
+        self.assertFalse(self.run.finished)
+        self.frame(READY, step=1)
+        self.assertEqual(self.keys[3:], [INCOME])
+
+    def test_loads_at_8_12_20_seconds_claim_once(self):
+        for loads_at in (8, 12, 20):
+            with self.subTest(loads_at=loads_at):
+                self.setUp()
+                while self.t - self.clicked < loads_at:
+                    self.frame(UNKNOWN_VIEW, TITLE)
+                while INCOME not in self.keys and not self.run.finished:
+                    self.frame(READY)
+                self.assertEqual(self.keys, [ESC, CITY, '地产', INCOME])
+
+    def test_same_category_count_differs_from_unconfirmed_count(self):
+        for _ in range(3):
+            self.frame(UNKNOWN_VIEW, TITLE)
+        for _ in range(2):
+            self.frame(UNKNOWN_VIEW, ENTRY_MISSING)
+        self.assertTrue(self.run.diagnosis().startswith(diag(ENTRY_MISSING, 2, 5)), self.run.diagnosis())
+        self.assertIn(f'累计 {self.t - self.clicked:.1f} 秒', self.run.diagnosis())
+
+    def test_city_page_still_shown_then_estate_at_12_seconds(self):
+        while self.t - self.clicked < 12:
+            self.frame(View(CITY))
+        while INCOME not in self.keys and not self.run.finished:
+            self.frame(READY)
+        self.assertEqual(self.keys, [ESC, CITY, '地产', INCOME])
+
+    def test_conflicting_markers_stop_at_ten_seconds_without_input(self):
+        for reason in (MARKER, CONFLICT):
+            with self.subTest(reason=reason):
+                self.setUp()
+                while not self.run.finished:
+                    self.frame(UNKNOWN_VIEW, reason)
+                self.assertEqual(self.keys, [ESC, CITY, '地产'])
+                self.assertGreaterEqual(self.t - self.clicked, ENTRY_SECONDS)
+                self.assertLess(self.t - self.clicked, ENTRY_SECONDS + .55 + 1e-9)
+                self.assertIn(TAKEOVER, self.run.report())
+
+    def test_menu_or_home_at_ten_seconds_acts_without_waiting(self):
+        for page, keys in ((MENU, [ESC]), (HOME, [])):
+            with self.subTest(page=page):
+                self.setUp()
+                while not self.run.finished and len(self.keys) == 3:
+                    self.frame(View(page))
+                self.assertEqual(self.keys[3:], keys)
+                self.assertLess(self.t - self.clicked, ENTRY_SECONDS + .55 + 1e-9)
 
     def test_rejection_parser_only_accepts_known_categories(self):
         self.assertEqual(rejection(['模板命中 · 城市地产', REJECT + PLAN]), PLAN)
@@ -364,8 +505,10 @@ class EntryModuleTests(unittest.TestCase):
         self.enterContext(patch('src.daily_flow.modules.estate._read_estate', side_effect=screen.read))
         return task, driver, clock
 
-    def run_module(self, task):
+    def run_module(self, task, total=None, clock=None):
         gateway = ActionGateway(task, NoPendingJournal())
+        if total is not None:
+            gateway.clock, gateway.deadline = clock, clock() + total
         lease = WindowLeaseManager().acquire()
         try:
             return EstateModule().run(task, lease, gateway)
@@ -405,7 +548,7 @@ class EntryModuleTests(unittest.TestCase):
         self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
         self.assertEqual(driver.confirmations, [INCOME])
         self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
-        self.assertEqual(self.diagnosis_logged(task), f'入页确认最后拒绝：{DIM}，连续 4 帧')
+        self.assertTrue(self.diagnosis_logged(task).startswith(diag(DIM, 4, 4)))
         self.assertEqual(after.runs, 1)
 
     def test_partial_estate_returns_safely_and_continues(self):
@@ -428,6 +571,62 @@ class EntryModuleTests(unittest.TestCase):
         shown = [c.args for c in task.info_set.call_args_list if c.args[0] in ('普通收益', '余额')]
         self.assertTrue(shown)
         self.assertTrue(all(value == '读数不全' for _, value in shown), shown)
+
+    def test_loads_at_8_12_20_seconds_complete_once(self):
+        for loads_at in (8, 12, 20):
+            with self.subTest(loads_at=loads_at):
+                script = [(UNKNOWN_VIEW, TITLE)] * int(loads_at / .55) + [(READY, None)]
+                task, driver, clock = self.make(script)
+                result = self.run_module(task)
+                self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+                self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def slow_click(self, driver, clock, latency):
+        original = driver.send
+        times = {}
+
+        def send(action, found):
+            if action == '地产':
+                clock.t += latency  # 驱动发送前后的前台核对和按键耗时
+            original(action, found)
+            times.setdefault(action, clock.t)
+        driver.send = send
+        return times
+
+    def test_never_loads_stops_25_seconds_after_dispatch(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, TITLE)])
+        times = self.slow_click(driver, clock, 3)
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.NOT_RETURNED)
+        self.assertGreaterEqual(clock.t - times['地产'], ENTRY_TOTAL)
+        self.assertLess(clock.t - times['地产'], ENTRY_TOTAL + 2 * .55 + 1e-9)
+        self.assertIn('追加复核 3 轮', result.note)
+        self.assertIn(TAKEOVER, result.note)
+
+    def test_total_timeout_bounds_recheck(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, TITLE)])
+        start = clock()
+        result = self.run_module(task, total=16, clock=clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        self.assertIn('超过总超时', result.note)
+        self.assertLess(clock.t - start, 16 + 1.2)
+
+    def test_user_takeover_during_recheck_stops_input(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, TITLE)])
+        calls = {'n': 0}
+
+        def check():
+            if driver.sent[-1:] == ['地产']:
+                calls['n'] += 1
+            if calls['n'] > 25:  # 10 秒后的追加复核中
+                raise hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。')
+        driver.check.side_effect = check
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        self.assertIsNotNone(INTERRUPTIONS.hard_stop)
 
     def test_cooldown_after_short_partial_skips(self):
         task, driver, clock = self.make([(UNKNOWN_VIEW, INCOME_STATE), (COOL, None)])
@@ -637,8 +836,13 @@ class InspectRejectionTests(unittest.TestCase):
                                     height=h * zoom, confidence=.99) for t, ax, ay, w, h in found]
         return read
 
-    def check(self, image, words):
-        view, found, logs = self.inspect(image, None, self.read(words))
+    def check(self, image, words, hits=()):
+        features = None
+        if hits:
+            features = SimpleNamespace(
+                check_size=lambda _: True, feature_exists=lambda key: key in hits,
+                find_feature=lambda _image, key, **_: [object()] if key in hits else [])
+        view, found, logs = self.inspect(image, features, self.read(words))
         for line in logs:
             self.assertNotIn('玩家甲', line)
             self.assertNotIn('UID', line)
@@ -661,7 +865,8 @@ class InspectRejectionTests(unittest.TestCase):
         cool_no_rate = [w for w in no_ready if '分钟' not in w[0]] + [('04:59后可领取收益', 330, 100, 150, 20)]
         cases = {
             '相邻非地产页面': (self.image(), self.words(panel=[('其他页面', 40, 50, 120, 30)]), TITLE),
-            '标题冲突': (self.image(), self.words(panel=panel + [(CITY, 170, 50, 100, 30)]), TITLE),
+            '标题冲突': (self.image(), self.words(panel=panel + [(CITY, 170, 50, 100, 30)]), MARKER),
+            '城中动向无地产入口': (self.image(), self.words(panel=[(CITY, 40, 50, 120, 30)]), ENTRY_MISSING),
             '暗场或弹窗': (self.image(dark=True), self.words(), DIM),
             '收益动画': (self.image(flying=True), self.words(), DIM),
             '无可领取或冷却': (self.image(), self.words(panel=no_ready), INCOME_STATE),
@@ -680,6 +885,12 @@ class InspectRejectionTests(unittest.TestCase):
                 self.assertEqual(view, UNKNOWN_VIEW)
                 self.assertEqual(reason, expected)
                 self.assertEqual(logs, [REJECT + expected])
+
+    def test_navigation_markers_conflict(self):
+        city_title = self.words(panel=[(CITY, 40, 50, 120, 30)], buttons=[('地产', 470, 570, 60, 20)])
+        self.assertEqual(self.check(self.image(), city_title, hits=('estate_menu',))[1], MARKER)
+        self.assertEqual(self.check(self.image(), self.words(), hits=('estate_hud',))[1], MARKER)
+        self.assertEqual(self.check(self.image(), self.words(), hits=('sp_estate',))[1], None)
 
     def test_non_16_9_frame(self):
         view, reason, _ = self.check(self.np.zeros((1000, 1000, 3), self.np.uint8), {})
