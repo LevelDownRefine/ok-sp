@@ -30,6 +30,21 @@ class EstateRunTests(unittest.TestCase):
         self.assertTrue(self.runflow.home)
         self.assertEqual(self.keys[-3:], [ESC]*3)
 
+    def test_slow_estate_entry_still_requires_two_frames(self):
+        flow = self.runflow
+        self.assertIsNone(flow.tick(View(), self.time + 12))
+        self.assertFalse(flow.finished)
+        self.assertIsNone(flow.tick(self.start, self.time + 29))
+        self.assertEqual(flow.tick(self.start, self.time + 29.5), BONUS)
+        self.assertAlmostEqual(flow.deadline, self.time + 39.5)
+
+    def test_estate_entry_timeout_never_claims_on_late_frame(self):
+        flow = self.runflow
+        self.assertIsNone(flow.tick(self.start, self.time + 29.9))
+        self.assertIsNone(flow.tick(self.start, self.time + 30))
+        self.assertTrue(flow.finished)
+        self.assertIsNone(flow.pending)
+
     def test_both_rewards_and_return(self):
         self.show(self.start, self.start, View(), self.mid, self.mid, View(), self.paid)
         self.back()
