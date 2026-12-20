@@ -15,6 +15,8 @@ from src.daily_flow.modules.signin import SignInModule
 from src.daily_flow.modules import combat, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
+from src.daily_flow.contracts import ModuleResult, ModuleStatus
+from src.daily_flow.report import RESULT_COUNTS, RESULT_PREFIX, insert_skipped, result_rows
 
 
 # 弹窗或失焦后等待窗口恢复的上限（秒）。超时则停止后续自动输入。
@@ -55,9 +57,15 @@ class DailyUnifiedTask(BaseTask):
             profiles = {}
         config = getattr(self, 'config', None) or self.default_config
         target = training_run.training_options.selected(config, daily=True)
+        self._build_skips = []
         if target != training_run.OFF and (target not in training_run.TARGETS or not training_run.authorized(self)):
-            self.info_set('历练', '跳过重案回顾，尚未适配编队' if target == '永恒与瞬息'
-                          else '已跳过，请选择分类和副本，并允许消耗精力领奖')
+            reason = ('跳过重案回顾，尚未适配编队' if target == '永恒与瞬息'
+                      else '已跳过，请选择分类和副本，并允许消耗精力领奖')
+            self.info_set('历练', reason)
+            title = f'历练 · {target}' if target in training_run.TARGETS else '历练'
+            self._build_skips.append(ModuleResult(DailyTraining.module_id, ModuleStatus.NOT_AUTHORIZED,
+                                                  title, DailyTraining.evidence_level,
+                                                  note=reason.removeprefix('已跳过，')))
             target = training_run.OFF
         return [
             EstateModule(),
@@ -158,16 +166,36 @@ class DailyUnifiedTask(BaseTask):
         self._daily_simple_confirmed = False
         journal = ActionJournal()
         gateway = ActionGateway(self, journal)
+        self.clear_results()
+        modules = self.build_modules()
         orchestrator = DailyOrchestrator(
-            self, self.build_modules(), gateway, config=config,
+            self, modules, gateway, config=config,
             propagate_exceptions=(FinishedException, TaskDisabledException))
         report = orchestrator.run()
-        if config.get('保存执行报告', True):
-            try:
-                path = report.save()
-                self.info_set('执行报告', str(path))
-            except OSError as error:
-                report.notes.append(f'报告保存失败：{type(error).__name__}')
-                self.log_warning(f'执行报告写入失败：{type(error).__name__}', screenshot=False)
-        self.info_set('任务结果', report.summary())
-        og.my_app.ready.emit(None, report.to_observation())
+        orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
+        for skipped in getattr(self, '_build_skips', ()):
+            insert_skipped(report, skipped, DailyTraining.order, orders)
+        self.show_results(report)
+        try:
+            if config.get('保存执行报告', True):
+                try:
+                    path = report.save()
+                    self.info_set('执行报告', str(path))
+                except OSError as error:
+                    report.notes.append(f'报告保存失败：{type(error).__name__}')
+                    self.log_warning(f'执行报告写入失败：{type(error).__name__}', screenshot=False)
+        finally:
+            self.info_set('任务结果', report.summary())
+            og.my_app.ready.emit(None, report.to_observation())
+
+    def clear_results(self):
+        """去掉上一轮的逐项结果，避免本轮未出现的项目残留。"""
+        info = getattr(self, 'info', None)
+        if isinstance(info, dict):
+            for key in [key for key in info if key == RESULT_COUNTS or str(key).startswith(RESULT_PREFIX)]:
+                del info[key]
+
+    def show_results(self, report):
+        # 逐项写入任务信息，保存报告关闭或失败时也能在任务页查看。
+        for key, value in result_rows(report):
+            self.info_set(key, value)

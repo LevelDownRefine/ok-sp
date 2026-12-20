@@ -185,6 +185,20 @@ class OrchestratorResumeTests(OrchestratorCase):
         self.assertEqual((report.action_count, report.verified_count), (3, 3))
 
 
+class ResultViewTests(OrchestratorCase):
+    """#42 任务页逐项结果：恢复后同一项目只显示最终结果。"""
+
+    def test_resumed_step_is_listed_once_with_final_status(self):
+        from src.daily_flow.report import RESULT_COUNTS, RESULT_PREFIX, result_rows
+        report = self.run_daily([Step('签到', ['ok']), Step('邮件', ['popup_result', 'ok'])])
+        self.assertEqual(result_rows(report), [
+            (RESULT_COUNTS, '已完成 2 · 已跳过 0 · 未开始 0 · 待核验 0 · 未完成 0'),
+            (RESULT_PREFIX + '签到', '已完成'),
+            (RESULT_PREFIX + '邮件', '已完成'),
+        ])
+        self.assertEqual(len(report.to_observation().items), 2)
+
+
 class ReviewFindingTests(OrchestratorCase):
     """PR #19 自动审查指出的情况。"""
 

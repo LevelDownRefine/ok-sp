@@ -1,0 +1,21 @@
+# 交接
+
+- 记录时间：2026-12-20
+- 分支与核对过的提交：feat/daily-result-view，基于 origin/main 0bd9822
+- 一行状态：代码与合成测试完成，待维护者审查；未在 Windows 和 OK 界面实机查看
+- 下一步具体动作：维护者在 Windows 跑全量测试，并在 OK 任务页运行一次一键日常，核对「结果统计」和「结果 · 项目」各行
+- 阻塞或待维护者决定：
+  - 日常总览弹窗（src/overview.py，不在本卡边界）把 not_authorized 显示为「未启用」、pending 显示为「未执行」，与任务页「已跳过（未授权）」「未开始」说法不同；是否统一另行决定
+  - 构建期跳过的历练只进展示和保存的报告，不改整轮状态（原来就不计入）
+- 已做改动：
+  - report.py：新增状态分组与中文标签、display_reason（去异常原文、本地路径、6 位以上数字）、final_modules（同一模块只留最终结果）、result_rows / format_results、insert_skipped；to_observation 改用清理后的说明并加分组统计；保存的 JSON 不变
+  - DailyUnifiedTask.py：build_modules 记下未授权历练的跳过原因；run 在调度后按模块顺序插入该项，先写任务信息再保存报告，保存失败或异常时仍写「任务结果」并弹出总览；每轮开始清除上一轮的「结果 · 」行
+- 已核实结论：
+  - ok-script 的任务信息表每个键一行、行高固定，故逐项各占一行，不用多行文本
+  - ok-script 在 enable() 时清空 info；本改动另行清理，直接调用 run 也不残留
+  - 恢复时编排器只追加一次最终结果，展示层再按 module_id 去重作兜底
+- 跑过的检查与结果：
+  - WSL Python 3.12 全量通过（跳过项均为依赖 Windows、OK 运行库或 PySide6 的用例）；新增用例在原代码上失败（导入错误或断言失败）
+  - 离屏界面：另装 PySide6 6.12.1，以 QT_QPA_PLATFORM=offscreen 跑 OverviewOffscreenTests 通过，总览窗口逐项列出名称和清理后的原因
+- 待验证的假设：真实 OK 任务页里键名「结果 · 历练 · 某副本」的宽度和可读性
+- 等待的实机反馈：无（本卡证据等级为合成测试和离屏界面测试）
