@@ -97,15 +97,27 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(self.now, 0.)
 
     def test_stable_foreground_still_rejects_cursor_drift_or_occlusion(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
         self.simulate_focus(lambda: 20)
         driver = live.LiveInput(self.capture, refresh=True)
         driver.point = (100, 100)
         with patch.object(live.win32gui, 'ClientToScreen', return_value=(300, 300)), \
              patch.object(live.win32gui, 'GetCursorPos', side_effect=[(299, 300), (300, 300)]), \
              patch.object(live.win32gui, 'WindowFromPoint', return_value=7):
-            for _ in range(2):
-                with self.assertRaisesRegex(RuntimeError, '光标偏移或目标被遮挡'):
-                    driver.clickable()
+            # 光标被移动：主动停止，不可恢复。
+            INTERRUPTIONS.clear()
+            with self.assertRaisesRegex(RuntimeError, '光标偏移') as caught:
+                driver.clickable()
+            self.assertNotIsInstance(caught.exception, WindowTemporarilyBlocked)
+            self.assertIsNotNone(INTERRUPTIONS.hard_stop)
+            self.assertFalse(INTERRUPTIONS.resumable())
+            # 光标在位但目标被其他窗口挡住：可恢复，并记下被挡位置。
+            INTERRUPTIONS.clear()
+            with self.assertRaisesRegex(WindowTemporarilyBlocked, '目标被遮挡'):
+                driver.clickable()
+            self.assertTrue(INTERRUPTIONS.resumable())
+            self.assertEqual(INTERRUPTIONS.blocked_point, (100, 100))
+        INTERRUPTIONS.clear()
         self.activate.assert_not_called()
 
     def test_reconnect_only_before_first_module(self):
