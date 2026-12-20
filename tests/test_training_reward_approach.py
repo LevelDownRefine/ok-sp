@@ -27,6 +27,7 @@ class RewardApproachTrajectoryTest(unittest.TestCase):
 
     def assertSafe(self, r):
         self.assertEqual(r['wrong'], 0, r['inputs'])
+        self.assertEqual(r['violations'], 0, r['inputs'])  # 输入驱动不会拒绝的参数
         self.assertFalse(r['pending'])
         self.assertLessEqual(r['f'], 1)
 
@@ -51,13 +52,51 @@ class RewardApproachTrajectoryTest(unittest.TestCase):
                     self.assertGreaterEqual(r['turns'], 1)
                     self.assertLess(r['seconds'], 15)
 
-    def test_strafe_crossing_uses_half_step_instead_of_repeating_full_strafes(self):
+    def test_strafe_crossing_switches_to_small_aim_turn_with_legal_inputs(self):
         # 原实现：同幅度 A/D 交替 9 次后达到 28 秒阶段时限。
-        for label, r in self.mirrored('横移跨过目标'):
+        # c68ff1b：跨过后请求 0.06 秒 A/D，两种输入驱动都会以「不支持的操作」拒绝。
+        for stem in ('横移跨过目标', '近处偏前方，提示变成小转', '距离读数缺失'):
+            for label, r in self.mirrored(stem):
+                with self.subTest(stem=stem, side=label):
+                    self.assertReached(r)
+                    self.assertLessEqual(r['reversals'], 3)
+                    side = 'right' if label == '右' else 'left'
+                    self.assertIn(f'{side}_small:2', r['inputs'])
+
+    def test_missing_distance_is_not_evidence_of_forward_stall(self):
+        # c68ff1b：距离缺失时 None == None 被当作距离不变，正前方直行 3 次 W 后误判无进展。
+        r = self.run_named('正前方直行，距离缺失')
+        self.assertReached(r)
+        self.assertEqual(r['inputs'], ['w']*10 + ['f'])
+
+    def test_replacement_turn_hint_after_loss_does_not_turn(self):
+        # c68ff1b：丢标后别处出现两帧远端提示即交回转向，向替代目标连续转动。
+        for label, r in self.mirrored('丢标后别处出现远端提示'):
             with self.subTest(side=label):
-                self.assertReached(r)
-                self.assertLessEqual(r['reversals'], 2)
-                self.assertTrue(any(k.endswith('/2') for k in r['inputs']))
+                self.assertSafe(r)
+                self.assertEqual(r['turns'], 0, r['inputs'])
+                self.assertEqual(r['f'], 0)
+                self.assertIn('未重获同一领奖标记', r['error'])
+
+    def test_driver_contract_matches_both_input_drivers(self):
+        from src.child_session_runtime import ChildInputBase
+        for keys, seconds in ((('a',), .12), (('d',), .12), (('w',), .12), (('f',), .06)):
+            self.assertTrue(sim.driver_accepts(keys, seconds), (keys, seconds))
+        for keys, seconds in ((('a',), .06), (('d',), .06), (('f',), .12), (('d',), .24)):
+            self.assertFalse(sim.driver_accepts(keys, seconds), (keys, seconds))
+        try:
+            from src.estate_live import LiveInput
+        except ModuleNotFoundError:
+            return  # 前台驱动依赖 Win32，仅在 Windows 上核对两份规则一致
+        fake = type('Fake', (), {'_guarded_activity_keys': lambda *a: None})()
+        for keys in (('a',), ('d',), ('w',), ('f',), ('space',), ('w', 'a')):
+            for seconds in (.06, .07, .12, .24, .95):
+                try:
+                    LiveInput.activity_keys(fake, keys, seconds, lambda: None)
+                    live = True
+                except RuntimeError:
+                    live = False
+                self.assertEqual(live, sim.driver_accepts(keys, seconds), (keys, seconds))
 
     def test_growing_offset_or_no_progress_stops_the_same_direction(self):
         for stem, cause in (('横移后偏差增长', '偏差由'), ('横移无进展', '无进展')):
@@ -147,6 +186,22 @@ class RewardApproachTrajectoryTest(unittest.TestCase):
             self.assertEqual(budget.steps['a']+budget.steps['d'], lateral)
             self.assertEqual(aimed.aimed, r['turns'])
         self.assertEqual(first['inputs'], second['inputs'])  # 下一场不继承上一场的锚点或计数
+
+    def test_single_missing_frame_after_turn_handoff_rereads_in_place(self):
+        # c68ff1b：交回转向后下一帧短暂丢标，approach 判为页面变化并中止。
+        for side in ('right', 'left'):
+            with self.subTest(side=side):
+                x = 1080 if side == 'right' else 840
+                S = tr.Scene
+                walk = S('reward_walk', reward_marker=(x, 330), reward_distance=3)
+                hint = S(f'reward_{side}_small', reward_marker=(1250 if side == 'right' else 670, 330))
+                script = ([walk]*3 + [hint]*2 + [S('reward_world')] + [walk]*6 + [S('reward_prompt')]*4)
+                traj = sim.Trajectory(f'交回后单帧丢标（{side}）', (0., 7.), script=script)
+                r = sim.run(tr, traj)
+                self.assertSafe(r)
+                self.assertIsNone(r['error'], r['inputs'])
+                self.assertEqual(r['inputs'][-1], 'f')
+                self.assertEqual(r['turns'], 0)  # 只原地补读，没有补找转动
 
     def test_handoff_cap_bounds_repeated_reentry(self):
         self.assertGreaterEqual(tr.NEAR_HANDOFF_CAP, 1)

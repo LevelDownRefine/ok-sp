@@ -249,12 +249,13 @@ class TrainingRunTest(unittest.TestCase):
         self.task.sleep = lambda dt: now.__setitem__(0, now[0]+dt)
         state = [self.first]
         result = []
-        # 每次横移都向中心靠近 6 像素（有进展、不增长）；从 A 换到 D 即跨过目标，D 改用半程。
+        # 每次横移都向中心靠近 6 像素（有进展、不增长）；A、D 之间隔一次前进，不构成横移跨过目标。
         def marker(key, dist, i=0):
             return tr.Scene('reward_walk', reward_marker=({'a':790+6*i,'d':1130-6*i,'w':947}[key],332),
                             reward_distance=dist)
-        route = [(key,13,i%5) for i,key in enumerate('aaaaadddddw')] + [(key,4,i%5) for i,key in enumerate('aaaaadddddw')]
-        durations = ([.12]*5+[.06]*5+[.12])*2
+        keys_ = 'aaaaawdddddw'
+        route = [(key,13,i%6) for i,key in enumerate(keys_)] + [(key,4,i%6) for i,key in enumerate(keys_)]
+        durations = [.12]*len(route)
         def click(name, point, guard):
             guard()
             state[0] = {'training_enter': tr.Scene('battle'),

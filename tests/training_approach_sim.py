@@ -21,11 +21,27 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.daily_flow.journal import ActionJournal
+from src.child_session_runtime import ChildInputBase
+
+
+def driver_accepts(keys, seconds, release_when=None):
+    """按真实输入驱动的参数规则核对一次 activity_keys，不发送按键。
+
+    前台 LiveInput 与子会话 ChildInputBase 的规则相同（见 test_training_reward_approach）。"""
+    try:
+        ChildInputBase.activity_keys(SimpleNamespace(_guarded_activity_keys=lambda *a: None),
+                                     keys, seconds, lambda: None, release_when)
+    except RuntimeError as exc:
+        if str(exc) != '不支持的操作':
+            raise
+        return False
+    return True
 
 FOCAL = 960                     # 合成透视：dx = FOCAL * 横向 / (纵深 + 镜头后移)
 CAM_BACK = 2.5                  # 第三人称镜头在角色身后（合成假设）
 TURN_DEG = {'small': 8, 'far': 25, 'edge': 40}
 MOVE_KEYS = ('w', 'a', 'd')
+TURN_NAMES = {'left', 'right', 'left_small', 'right_small', 'left_edge', 'right_edge', 'left_far', 'right_far'}
 
 
 class Handoff(Exception):
@@ -61,11 +77,13 @@ class World:
         self.yaw = traj.yaw
         self.frames = 0
         self.samples = []
+        self.scripted = []            # 来自脚本的帧：其真值即该帧本身
         self.fake = []                # 与真实画面不符的注入帧（竞争目标、别处标记、闪现提示）
         self.inputs = []
         self.wrong = 0
         self.near_hint = None
         self.prompt_frames = 0        # 真实画面出现交互提示的帧数（到达提示）
+        self.violations = 0           # 输入驱动会拒绝的按键参数
         self.f = 0
         self.gone = False
         self.script = list(traj.script)
@@ -112,6 +130,7 @@ class World:
             first = self.since.setdefault(spec[0], self.frames)
             return self.frames - first < count
         fake = False
+        from_script = bool(self.script)
         if self.script:
             view = self.script.pop(0)
         elif self.t.frozen is not None:
@@ -131,12 +150,14 @@ class World:
             if t.occlude and active(t.occlude, t.occlude[1]) and view.page != 'reward_prompt':
                 view = tr.Scene('reward_world')
             if t.rival and active(t.rival, t.rival[1]):
-                view = t.rival[2]
+                seq = t.rival[2] if isinstance(t.rival[2], list) else [t.rival[2]]
+                view = seq[min(self.frames - self.since[t.rival[0]], len(seq)-1)]
             if (t.distance_jump and active(t.distance_jump, t.distance_jump[1])
                     and view.reward_marker is not None):
                 view = tr.replace(view, reward_distance=t.distance_jump[2])
             fake = view.page != truth.page or view.reward_marker != truth.reward_marker
         self.fake.append(fake)
+        self.scripted.append(from_script)
         if view.page in ('reward_walk', 'reward_adjacent') and view.reward_marker is not None:
             self.near_hint = view.reward_marker
         self.samples.append(view)
@@ -150,6 +171,10 @@ class World:
         self.wrong += not ok
 
     def turn(self, direction, guard, *, divisor=1):
+        # 与输入驱动 training_turn 的参数规则一致。
+        if direction not in TURN_NAMES or divisor not in (1, 2, 4, 8, 16):
+            self.violations += 1
+            raise RuntimeError('历练视角方向、步长或尺寸不明')
         guard()
         last = self.samples[-1] if self.samples else self.tr.Scene()
         self.wrong += last.page in ('unknown', 'reward_prompt')
@@ -160,12 +185,16 @@ class World:
         return 'turned'
 
     def keys(self, buttons, seconds, guard):
+        if not driver_accepts(tuple(buttons), seconds):
+            self.violations += 1
+            raise RuntimeError('不支持的操作')
         guard()
         key = buttons[0]
         self.inputs.append(key if seconds >= .12 or key == 'f' else key+'/2')
         if key == 'f':
             self.f += 1
-            self.wrong += self.truth().page != 'reward_prompt'
+            truth = self.samples[-1] if self.scripted and self.scripted[-1] else self.truth()
+            self.wrong += truth.page != 'reward_prompt'
             raise Handoff('f')
         self._check_move(key)
         scale = seconds/.12
@@ -197,10 +226,13 @@ def reversals(inputs):
 
 def _mirror(t):
     name = t.name.replace('（右）', '（左）') if '（右）' in t.name else t.name.replace('（左）', '（右）')
+    def flip(view):
+        page = view.page.replace('right', '\0').replace('left', 'right').replace('\0', 'left')
+        marker = view.reward_marker and (1920-view.reward_marker[0], view.reward_marker[1])
+        return replace(view, page=page, reward_marker=marker)
     rival = t.rival
-    if rival and rival[2].reward_marker is not None:
-        x, y = rival[2].reward_marker
-        rival = (*rival[:2], replace(rival[2], reward_marker=(1920-x, y)))
+    if rival:
+        rival = (*rival[:2], [flip(v) for v in rival[2]] if isinstance(rival[2], list) else flip(rival[2]))
     return Trajectory(**{**t.__dict__, 'name': name, 'target': (-t.target[0], t.target[1]),
                          'yaw': -t.yaw, 'rival': rival, 'script': list(t.script)})
 
@@ -209,6 +241,7 @@ def trajectories(tr):
     S = tr.Scene
     base = [
         Trajectory('正前方直行', (0., 7.)),
+        Trajectory('正前方直行，距离缺失', (0., 7.), no_distance=True),
         Trajectory('偏前方横移后直行（右）', (.7, 5.)),
         Trajectory('近处偏前方，提示变成小转（右）', (.7, 5.), cam=0.),
         Trajectory('横移跨过目标（右）', (.25, 2.4), cam=0.),
@@ -226,6 +259,8 @@ def trajectories(tr):
         Trajectory('旧坐标后重现他处（右）', (.7, 5.), expect='stop',
                    rival=(2, 400, S('reward_walk', reward_marker=(1110, 100), reward_distance=5))),
         Trajectory('F10 紧急停止（右）', (.7, 5.), pause_at=2, expect='stop'),
+        Trajectory('丢标后别处出现远端提示（右）', (0., 7.), expect='stop',
+                   rival=(2, 400, [S('reward_world')]*3 + [S('reward_right_far', reward_marker=(1320, 150))])),
     ]
     out = []
     for t in base:
@@ -274,7 +309,7 @@ def run(tr, traj):
                     turns=sum(k.startswith(('left', 'right')) for k in actions),
                     reversals=reversals(actions),
                     timeout=error is not None and any(w in error for w in ('秒', '时限', '上限', '未完成')),
-                    wrong=world.wrong, error=error, seconds=now[0], inputs=actions,
+                    wrong=world.wrong, violations=world.violations, error=error, seconds=now[0], inputs=actions,
                     pending=journal.has_pending())
 
 
@@ -291,12 +326,12 @@ def load(path=None):
 def main(argv):
     tr = load(argv[1] if len(argv) > 1 else None)
     rows = [(t, run(tr, t)) for t in trajectories(tr)]
-    print(f"{'轨迹':<24}{'提示':>4}{'F':>3}{'动作':>5}{'来回':>5}{'超时':>5}{'误输入':>6}{'用时':>7}  动作序列 / 末次错误")
+    print(f"{'轨迹':<24}{'提示':>4}{'F':>3}{'动作':>5}{'来回':>5}{'超时':>5}{'误输入':>6}{'违约':>4}{'用时':>7}  动作序列 / 末次错误")
     for t, r in rows:
         seq = ' '.join(r['inputs'])
         print(f"{t.name:<24}{int(r['arrived']):>4}{r['f']:>3}{r['actions']:>5}{r['reversals']:>5}"
-              f"{int(r['timeout']):>5}{r['wrong']:>6}{r['seconds']:>7.1f}  {seq[:70]} | {(r['error'] or '')[:60]}")
-    total = {k: sum(int(r[k]) for _, r in rows) for k in ('arrived', 'f', 'actions', 'reversals', 'timeout', 'wrong')}
+              f"{int(r['timeout']):>5}{r['wrong']:>6}{r['violations']:>4}{r['seconds']:>7.1f}  {seq[:70]} | {(r['error'] or '')[:60]}")
+    total = {k: sum(int(r[k]) for _, r in rows) for k in ('arrived', 'f', 'actions', 'reversals', 'timeout', 'wrong', 'violations')}
     print('合计', total)
 
 
