@@ -105,6 +105,10 @@ def launcher_path():
         path = Path(override)
         if not _valid_path(path):
             raise RuntimeError("OK_SP_LAUNCHER_PATH 必须指向官方启动器的完整路径")
+        if not _official(path):
+            raise RuntimeError(
+                "OK_SP_LAUNCHER_PATH 指定的启动器未通过签名或产品身份验证"
+            )
         return path
 
     for path in dict.fromkeys(_registered_paths()):

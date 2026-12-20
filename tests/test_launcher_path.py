@@ -83,7 +83,17 @@ class LauncherPathTests(unittest.TestCase):
         path = self.exe("manual")
         os.environ["OK_SP_LAUNCHER_PATH"] = str(path)
         self.assertEqual(launcher.launcher_path(), path)
+        self.verify.assert_called_once_with(path)
         self.reg.OpenKey.assert_not_called()
+
+    def test_rejected_override_does_not_fall_back(self):
+        path = self.exe("manual")
+        os.environ["OK_SP_LAUNCHER_PATH"] = str(path)
+        self.verify.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "未通过签名"):
+            launcher.launcher_path()
+        self.reg.OpenKey.assert_not_called()
+        self.assertFalse(self.cache.exists())
 
     def test_cache_write_failure_is_nonfatal(self):
         self.cache.parent.touch()
