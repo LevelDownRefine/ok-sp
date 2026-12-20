@@ -10,7 +10,8 @@ class TrainingTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动历练（最高已解锁）'
-        self.description = '从大世界、主菜单或历练页开始。自动打最高已解锁难度一场，单倍 30 精力，双倍 60 精力。战斗中接手不领奖。'
+        self.description = ('从大世界、主菜单或历练页开始。自动打最高已解锁难度一场。授权后默认单倍 30 精力，可选双倍 60 精力。'
+                            '运行开始时显示本轮预计最多消耗。战斗中接手不领奖。')
         self.default_config.pop(combat.SINGLE, None)
         self.default_config[combat.ATTACK] = True
         training_run.configure(self)
@@ -22,6 +23,7 @@ class TrainingTask(CombatTask):
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
+                self.info_set(training_run.ESTIMATE, training_run.estimate(self.config).text())
                 target = training_run.training_options.selected(self.config)
                 if target not in training_run.TARGETS:
                     self.info_set('结果','重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '请先选择分类和副本')

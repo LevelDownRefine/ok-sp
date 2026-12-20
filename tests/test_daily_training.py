@@ -33,7 +33,7 @@ class DailyTrainingTests(TestCase):
     def test_dropdown_stays_off_in_new_and_legacy_configs(self):
         self.assertEqual(self.task.default_config[tr.TARGET], tr.OFF)
         self.assertEqual(self.task.config_type[tr.TARGET]['options'], [tr.OFF,*tr.training_options.GROUPS])
-        self.assertEqual(self.task.config[tr.RATE], tr.DOUBLE)
+        self.assertEqual(self.task.config[tr.RATE], tr.SINGLE)
         self.assertEqual(self.task.default_config[tr.RUNS],3)
         self.assertEqual(self.task.default_config[tr.BUDGET],180)
         self.assertIs(self.task.config[tr.ALLOW], False)
@@ -47,6 +47,34 @@ class DailyTrainingTests(TestCase):
             modules = [m.module_id for m in self.task.build_modules()]
             self.assertNotIn('training', modules)
             self.assertIn('roam', modules)
+        self.task.executor.interaction.foreground_input.assert_not_called()
+
+    def test_offscreen_description_and_estimate_follow_saved_config(self):
+        """不开界面：读取任务说明、选项说明和运行前写入的预计消耗，核对数字与实际策略同源。"""
+        self.assertIn('单倍 30', self.task.description)
+        self.assertNotIn('三场双倍', self.task.description)
+        self.assertIn('90', self.task.config_description[tr.BUDGET])
+        self.assertIn('180', self.task.config_description[tr.BUDGET])
+        self.assertIn('仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算', self.task.config_description[tr.BUDGET])
+        self.assertNotIn('填 0 只打一场', self.task.config_description[tr.BUDGET])
+        shown = lambda: dict(c.args for c in self.task.info_set.call_args_list)[tr.ESTIMATE]
+        self.task.build_modules()
+        self.assertIn('未启用', shown())
+        selected = {tr.TARGET:'日常筹备','日常筹备':tr.EXERCISE}
+        for change, expected in (({tr.ALLOW:True}, '单倍 30 精力/场 · 计划 3 场 · 预算 180 · 本轮预计最多 3 场、90 精力'),
+                                 ({tr.ALLOW:True, tr.RATE:tr.DOUBLE}, '最多 3 场、180 精力'),
+                                 ({tr.ALLOW:True, tr.RATE:tr.DOUBLE, tr.BUDGET:100}, '最多 1 场、60 精力'),
+                                 ({tr.ALLOW:True, tr.RUNS:1, tr.BUDGET:0}, '最多 1 场、30 精力')):
+            self.task.config = {**self.task.default_config, '自动执行授权': True, **selected, **change}
+            self.assertIn('training', [m.module_id for m in self.task.build_modules()])
+            self.assertIn(expected, shown())
+            self.assertIn('不是实际扣除', shown())
+        for change, reason in (({tr.ALLOW:False}, '未授权'), ({tr.ALLOW:True, tr.RUNS:3, tr.BUDGET:0}, '总精力预算'),
+                               ({tr.ALLOW:True, tr.RATE:tr.DOUBLE, tr.BUDGET:30}, '低于单场')):
+            self.task.config = {**self.task.default_config, **selected, **change}
+            self.task.build_modules()
+            self.assertIn(reason, shown())
+            self.assertNotIn('最多', shown())
         self.task.executor.interaction.foreground_input.assert_not_called()
 
     def test_one_receipt_then_home_before_roam(self):

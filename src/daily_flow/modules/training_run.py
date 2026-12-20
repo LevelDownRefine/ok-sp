@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field, replace
 from time import monotonic
 import re
+from types import SimpleNamespace
 from src.resolution import supported_size
 
 from src.daily_flow.key_runtime import check_key_runtime
@@ -20,7 +21,7 @@ from src.daily_flow.template_match import Feature, unique_hit
 ALLOW = '允许消耗精力领奖'
 RATE = '领取倍率'
 RUNS = '连续挑战上限（场）'
-BUDGET = '本轮精力预算（0仅单场）'
+BUDGET = '本轮精力预算（0仅单场）'  # 已保存配置的键名，不改
 SINGLE = '单倍（30精力）'
 DOUBLE = '双倍（60精力）'
 NEEDS = tuple('training_'+key for key in (
@@ -82,9 +83,13 @@ class TrainingReceipt:
         return (self, *self.later_rounds)
 
 
+ESTIMATE = '历练预计消耗'
+
+
 def configure(task, *, daily=False):
+    # 只改新配置的默认值。OK 读取已保存的 json 时保留类型和校验均通过的旧值，不做迁移。
     training_options.configure(task, daily=daily)
-    task.default_config.update({ALLOW: False, RATE: DOUBLE if daily else SINGLE})
+    task.default_config.update({ALLOW: False, RATE: SINGLE})
     task.config_type[RATE] = {'type': 'drop_down', 'options': [SINGLE, DOUBLE]}
     if daily:
         task.default_config.update({RUNS: 3, BUDGET: 180})
@@ -93,8 +98,10 @@ def configure(task, *, daily=False):
     if hasattr(task, 'config_description'):
         task.config_description[ALLOW] = ('选定副本后另行授权，按场数、倍率和预算上限执行。' if daily else
                                           '每次运行只领取一次，消耗上限由所选倍率决定。')
+        task.config_description[RATE] = '新配置默认单倍 30 精力，双倍 60 精力需手动选择。已保存的选择保持不变。'
         if daily:
-            task.config_description[BUDGET] = '包含首场消费。上场结算及下场入场前精力扣减相符才继续。'
+            task.config_description[BUDGET] = ('包含首场消费。预计最多消耗按场数和预算取小：3 场预算 180 时单倍最多 90，'
+                                               '双倍最多 180。仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算。上场结算及下场入场前精力扣减相符才继续。')
 
 
 @dataclass(frozen=True)
@@ -125,6 +132,51 @@ class RunPolicy:
 def cost(task):
     rate = task.config.get(RATE)
     return 30 if rate == SINGLE else 60 if rate == DOUBLE else None
+
+
+@dataclass(frozen=True)
+class CostEstimate:
+    """运行前展示的消耗上限，不代表实际扣除。reason 非空时不作任何消费承诺。"""
+    rate: str | None = None
+    cost: int | None = None
+    runs: int | None = None
+    budget: int | None = None
+    max_runs: int = 0
+    max_energy: int = 0
+    reason: str | None = None
+
+    def text(self):
+        if self.reason:
+            return f'不消耗精力：{self.reason}'
+        rate = '单倍' if self.rate == SINGLE else '双倍'
+        plan = '单场' if self.runs == 1 and self.budget == self.cost else f'计划 {self.runs} 场 · 预算 {self.budget}'
+        return (f'{rate} {self.cost} 精力/场 · {plan} · 本轮预计最多 {self.max_runs} 场、{self.max_energy} 精力'
+                '（上限，不是实际扣除；实际以每场结算核对为准）')
+
+
+def estimate(config, *, daily=False):
+    """按与实际执行相同的 RunPolicy 计算本轮最多付费场数和精力；只读配置，不触碰游戏。"""
+    target = training_options.selected(config, daily=daily)
+    if daily and target == OFF:
+        return CostEstimate(reason='历练未启用')
+    if target not in TARGETS:
+        return CostEstimate(reason='重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '未选择可执行的分类和副本')
+    if config.get(ALLOW) is not True:
+        return CostEstimate(reason='未授权消耗精力（「允许消耗精力领奖」未开启）')
+    holder = SimpleNamespace(config=config)
+    if cost(holder) is None:
+        return CostEstimate(reason='领取倍率无效，请重新选择')
+    try:
+        policy = RunPolicy.read(holder, daily=daily)
+    except TrainingSkip as error:
+        return CostEstimate(config.get(RATE), cost(holder), reason=str(error))
+    rounds = 0
+    while rounds < policy.runs and policy.allows(rounds):
+        rounds += 1
+    if not rounds:
+        return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget,
+                            reason='本轮精力预算低于单场费用，不入场')
+    return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost)
 
 
 def authorized(task):
