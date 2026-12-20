@@ -1,22 +1,20 @@
 # 交接
 
-- 记录时间：2026-12-20
-- 分支与核对过的提交：docs/manager-update-guide，基于 main 07c7723；首次提交 59912c2，审查修正在其后的新提交
-- 一行状态：README、英文 README 和 `docs/ok-manager.md` 已按管家 v0.1.59 源码核对，并按独立审查补了待核验记录安全提示；未在实机上操作管家
-- 下一步具体动作：维护者审阅后合入；有玩家用 v0.1.57 及以上管家实际添加时，核对「运行前自动更新」位置和本地已有安装的更新结果
+- 记录时间：2026-12-21
+- 分支与核对过的提交：docs/manager-update-guide（PR #74），基于 fork 上 rebase 后的 b41c01d；本轮修正为其后的新提交
+- 一行状态：README、英文 README 和 `docs/ok-manager.md` 已按管家 v0.1.59 核对，维护者已确认版本、作者和渠道；本轮按 PR 意见改了测试版附件说明和旧目录提醒位置；未在实机上操作管家
+- 下一步具体动作：维护者复审后合入；有玩家用 v0.1.57 及以上管家实际添加时，核对「运行前自动更新」位置和本地已有安装的更新结果
 - 阻塞或待维护者决定：无
-- 已做改动：
-  - `README.md`「下载与更新」新增「用 OK 脚本管家安装和自动更新」，链接 `docs/ok-manager.md`
-  - `docs/README.en.md` 新增「Installing and updating with OK-Manager」，内容与中文页对应
-  - 新增 `docs/ok-manager.md`：版本确认、添加步骤、自动更新、排查顺序、管家与项目更新区别、测试版说明
-  - 审查修正：换目录或试用测试版前先处理完待核验记录，避免重复领取；`configs` 实际位置和四个记录文件；自定义脚本卡片是「移除」；警告不要选「删除文件」；「检查全部更新」第二次点击才安装；补 ok-spa（yiboTvT）；「选择来源」不止三种；当前测试版才用 `-beta.N`
-- 已核实结论（ok-oldking/ok-manager v0.1.59，即最新正式版）：
-  - v0.1.57 起收录本项目（CHANGELOG.zh-CN.md:13-14；`scripts/ok-sp-xicheng-z.json` 在 v0.1.56 为 404）；v0.1.51–v0.1.56 的「OK-SP（白银之城助手）」指向 Els00Qan/ok-sp；v0.1.40 无 ok-sp
-  - 内置配置：GitHub `includePrereleases: false`，Mirror酱 `channel: stable`，安装目录 `installed/ok-sp-xicheng-z`
-  - 界面名称取自 `Translations.ZhHans.cs` / `Translations.En.cs`；「全部更新 (N)」见 :76 和 ScriptsViewModel.cs:789-826；「删除文件」永久删除见 :187 和 docs/faq.md:96-98
-  - 自定义脚本 `CanDownload` 为 false，没有「运行前自动更新」，移除按钮为「移除」（ScriptItemViewModel.cs:373-375）
-  - 本项目：`configs` 在便携包 `data/apps/ok-sp/working/configs/`（tools/verify_release.py:90,117）；待核验记录见 src/daily_flow/journal.py:10-11,42,49；测试版命名见 .github/workflows/release.yml，v0.0.19–v0.0.24 预发布无后缀
-- 跑过的检查与结果：新增外链 curl 均 200；WSL 全量单测 967 项通过，72 项跳过
+- 本轮改动（PR #74 意见）：
+  - 测试版：删去「只包含完整包、更新索引和校验文件」，改为手动安装只需下载 full ZIP，其他附件（更新索引、校验文件、任务录像）不需要安装；按 ZIP 内路径解压，列出 `ok-sp\ok-sp.exe`（启动入口）和 `ok-sp\data\`，启动 `<新文件夹>\ok-sp\ok-sp.exe`
+  - 「已有安装优先选使用本地已有安装，换目录前先处理旧记录」移到「选择来源」之前（中文第 2 节第 3 步、英文第 3 步、README 摘要第 2 步）；第 4 节自定义脚本排查改为指向该步
+  - `configs` 路径写明相对 `ok-sp.exe` 所在文件夹
+- 已核实结论：
+  - v0.0.33-beta.1 有 8 个附件：full ZIP、update.json、SHA256SUMS.txt 和 5 个 `.mp4` 任务录像（`gh release view`）
+  - ZIP 内 6005 个条目全部在顶层 `ok-sp/` 下，`ok-sp/` 只有 `ok-sp.exe` 和 `data/`；`data/apps/ok-sp/` 下有 app.json、pyappify-launcher.exe、pyappify-package.json、python/、working/。用 HTTP Range 只读了 ZIP 末尾 4 MB 的中央目录，没有下载整包；与 tools/verify_release.py:90-100 一致
+  - 管家侧结论同上一版（v0.1.57 起收录；Els00Qan、ok-spa 同游戏项目；GitHub `includePrereleases: false`，Mirror酱 `stable`；界面名称取自 Translations.*.cs）
+  - 待核验记录：src/daily_flow/journal.py:10-11,42,49 的四个文件，便携包在 `data/apps/ok-sp/working/configs/`
+- 跑过的检查与结果：WSL 全量单测通过（72 项 Windows 专用跳过）；外链上轮已核对，本轮未新增外链
 - 待验证的假设：管家更新「使用本地已有安装」的目录时会保留 `configs`（依据 PyAppify 升级保留设置，未实测）
-- 顺带发现（范围外，未改）：README 徽章仍写 stable v0.0.31（最新正式版为 v0.0.32）；`docs/README.en.md` 第 9 行仍写 `-setup-0.0.29.exe`
+- 顺带发现（范围外，未改）：README 徽章仍写 stable v0.0.31；`docs/README.en.md` 第 9 行仍写 `-setup-0.0.29.exe`
 - 等待的实机反馈：无必需项

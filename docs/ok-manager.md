@@ -16,11 +16,12 @@ OK 脚本管家（OK-Manager）是 ok-oldking 维护的上游程序，不属于�
 
 1. 打开「项目管理」，点击「添加项目」→「内置项目…」。
 2. 选择「白银之城 ok-sp（Xicheng-Z）」。管家里有两个同名的 ok-sp，请看括号里的作者：本项目是 **Xicheng-Z**，「白银之城 ok-sp（Els00Qan）」是另一个项目。同一游戏还有「白银之城 ok-spa（yiboTvT）」，也不是本项目。它们的配置和更新互不相通。
-3. 在「选择来源」里选一种。下面是常用的三种，管家还可能列出网盘或本地 Git 仓库等来源：
+3. **选来源前，先看电脑上有没有 ok-sp。** 已经装过 ok-sp（包括以前用「自定义脚本…」添加过的）时，优先选「使用本地已有安装」并选原目录，配置和待核验记录都留在原处。原目录里未处理的待核验记录不会随新安装自动迁移。要改用 GitHub 或 Mirror酱 装到新目录，先在原目录处理完所有待核验记录，确认游戏内实际到账；否则在新目录直接运行可能重复领取。
+4. 在「选择来源」里选一种。下面是常用的三种，管家还可能列出网盘或本地 Git 仓库等来源：
    - 「从 GitHub 下载」：免费，只取 GitHub 上的正式版。
    - 「从 Mirror酱 下载」：需要有效的 Mirror酱 CDK，使用 stable 渠道。
    - 「使用本地已有安装」：电脑上已经有 ok-sp 时选这个，见下文第 4 节。
-4. 安装后点击「打开界面」，完成首次设置并确认能连接游戏窗口。
+5. 安装后点击「打开界面」，完成首次设置并确认能连接游戏窗口。
 
 GitHub 来源下载本仓库正式版的 `ok-sp-win32-Windows-full-*.zip` 完整包，Mirror酱 来源同样按 ZIP 包安装（[管家内置项目配置](https://github.com/ok-oldking/ok-manager/blob/v0.1.59/scripts/ok-sp-xicheng-z.json)）。
 
@@ -41,9 +42,9 @@ GitHub 来源下载本仓库正式版的 `ok-sp-win32-Windows-full-*.zip` 完整
 ## 4. 找不到自动更新时，按顺序排查
 
 1. **管家版本**：按第 1 节确认是否为 v0.1.57 或以上，不是就先更新管家。
-2. **添加方式**：如果当初用「添加项目」→「自定义脚本…」添加了 `ok-sp.exe`，管家不会为它下载更新，卡片上也没有「运行前自动更新」。请按第 2 节从内置项目重新添加。
+2. **添加方式**：如果当初用「添加项目」→「自定义脚本…」添加了 `ok-sp.exe`，管家不会为它下载更新，卡片上也没有「运行前自动更新」。请按第 2 节从内置项目重新添加，并按第 2 节第 3 步优先选「使用本地已有安装」和原目录。
 3. **同名项目**：确认卡片名称是「白银之城 ok-sp（Xicheng-Z）」，而不是 Els00Qan 的项目或旧版里的「OK-SP（白银之城助手）」。
-4. **已有本地安装**：电脑上已经有 ok-sp 目录时，在「选择来源」里选「使用本地已有安装」，再选包含 `ok-sp.exe` 的文件夹。管家不会重新下载，之后可以在线更新。这样原目录里的配置和待核验记录都会留在原处。它们都在整个 `configs` 文件夹里（便携包解压后位于 `data\apps\ok-sp\working\configs\`；从源码运行时在仓库根目录），包括 `daily-pending.json`、`daily-pending-coffee.json`、`daily-pending-vine-shop.json` 和 `estate-pending.txt`。
+4. **已有本地安装**：电脑上已经有 ok-sp 目录时，在「选择来源」里选「使用本地已有安装」，再选包含 `ok-sp.exe` 的文件夹。管家不会重新下载，之后可以在线更新。这样原目录里的配置和待核验记录都会留在原处。它们都在整个 `configs` 文件夹里（便携包里相对 `ok-sp.exe` 所在文件夹为 `data\apps\ok-sp\working\configs\`；从源码运行时在仓库根目录），包括 `daily-pending.json`、`daily-pending-coffee.json`、`daily-pending-vine-shop.json` 和 `estate-pending.txt`。
 
 注意事项：
 
@@ -56,7 +57,7 @@ GitHub 来源下载本仓库正式版的 `ok-sp-win32-Windows-full-*.zip` 完整
 
 ## 5. 为什么看不到测试版
 
-本项目目前的测试版标签为 `vX.Y.Z-beta.N`，在 GitHub 上标为 Pre-release，标题为「测试版」，只包含完整包、更新索引和校验文件（更早的 v0.0.19 至 v0.0.24 预发布版没有 `-beta` 后缀）。管家的两个来源都只跟随正式版：
+本项目目前的测试版标签为 `vX.Y.Z-beta.N`，在 GitHub 上标为 Pre-release，标题为「测试版」（更早的 v0.0.19 至 v0.0.24 预发布版没有 `-beta` 后缀）。管家的两个来源都只跟随正式版：
 
 - GitHub 来源设置了 `includePrereleases: false`，不取预发布版本。
 - Mirror酱 来源固定使用 `stable` 渠道。
@@ -66,9 +67,15 @@ GitHub 来源下载本仓库正式版的 `ok-sp-win32-Windows-full-*.zip` 完整
 想手动试用测试版时：
 
 1. 先处理完正式版目录里所有的待核验记录，确认游戏内实际到账。还有未处理的记录时不要运行测试版：新目录里没有这些记录，可能重复领取。
-2. 在 [Releases](https://github.com/Xicheng-Z/ok-sp/releases) 找到标为 Pre-release 的版本，下载 `ok-sp-win32-Windows-full-vX.Y.Z-beta.N.zip`，可以用同页的 `SHA256SUMS.txt` 核对校验值。
-3. 解压到一个新的空文件夹。不要解压到管家的安装目录或已有的 ok-sp 目录里。
-4. 关闭正在运行的 ok-sp，再运行新文件夹顶层的 `ok-sp.exe`。
+2. 在 [Releases](https://github.com/Xicheng-Z/ok-sp/releases) 找到标为 Pre-release 的版本，下载 `ok-sp-win32-Windows-full-vX.Y.Z-beta.N.zip`。手动安装只需要这一个 ZIP，同页的其他附件（更新索引、校验文件，有时还有任务录像）不需要安装；想核对校验值时可以用同页的 `SHA256SUMS.txt`。
+3. 按 ZIP 内的路径解压到一个新的空文件夹。不要解压到管家的安装目录或已有的 ok-sp 目录里。ZIP 里自带一层 `ok-sp` 文件夹，解压后是：
+
+   ```text
+   <新文件夹>\ok-sp\ok-sp.exe   从这里启动
+   <新文件夹>\ok-sp\data\       程序、Python 和配置，不要从这里面启动
+   ```
+
+4. 关闭正在运行的 ok-sp，再运行 `<新文件夹>\ok-sp\ok-sp.exe`。
 
 测试版目录的配置和待核验记录与正式版目录分开，两边互不知道对方的记录。切回正式版前，同样先处理完测试版目录里的待核验记录。不要把测试版目录加入管家，也不要让管家更新它，测试版只手动运行。
 
