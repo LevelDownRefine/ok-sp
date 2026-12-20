@@ -13,7 +13,7 @@ from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGE
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
 from src.daily_flow.modules.training_reward_vision import observe_reward_marker
 from src.daily_flow.modules.training_reward_search import (
-    SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting)
+    REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
 from src.daily_flow.template_match import Feature, unique_hit
 
@@ -320,6 +320,9 @@ def _turn_witness(before, after):
 
 def _same_view(before, after):
     # 只有无消费的导航按钮可容许少量位移，第三帧使用最新坐标。
+    # 奖励标记坐标不参与 Scene 比较；同名指引的标记跳到别处时不算同一画面（#91）。
+    if before is not None and after is not None and before.page == after.page and not steady(before, after):
+        return False
     return before == after or bool(
         before and before.page in ('prep','list','travel') and before.point and after.point
         and replace(before, point=after.point) == after
@@ -464,8 +467,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             task.sleep(.08)
         if (allow_final_step or search_fallback) and stable_world:
             return last
-        if allow_unread_search and last is not None and last.page in search_pages | {'unknown', search_edge}:
-            return Scene()  # 仅交给补找原地重读，不授权输入。
+        if allow_unread_search and last is not None and (last.page in search_pages | {'unknown', search_edge}
+                                                         or last.page in accepted):
+            # 未读清，或指引只出现一帧（如转向后由屏边变为画内）：仅交给原地重读，不授权输入。
+            return Scene()
         if direct_only and not receipt.entered:
             raise TrainingSkip(reason)
         raise RuntimeError(reason)
@@ -548,6 +553,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 journal.assert_clear()
                 fresh = sample(reward)
                 last = fresh
+                search.saw(fresh.page)
                 if monotonic() >= until:
                     break
                 if fresh.page in candidates and _same_view(previous, fresh):
@@ -800,6 +806,47 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         turn_cap = None
         overshoots = 0
         last_edge, edge_streak = None, 0
+
+        def reread():
+            # 转向后的短窗口内没有连续两帧同一指引（短暂丢标、屏边转入画面、方向切换只得一帧）。
+            # 只原地取新帧，不发输入；连续两帧同一指引且标记位置相近才交回接近流程。
+            # 不开新轮、不沿旧方向转动，用时计入同一场补找累计用时；指引反复变化时重读到该时限为止。
+            # 丢标持续 REREAD_SECONDS 以上才交给同一场有界补找。
+            search.rereads += 1
+            search.reason = '转向后指引未连续确认，原地重读'
+            task.info_set('历练导航', '转向后指引未连续确认，原地重读，不转动')
+            start = monotonic()
+            until = start + max(0., SECONDS_CAP - search.spent)
+            previous = fresh = Scene()
+            lost = 0
+            try:
+                while not search.exhausted() and monotonic() < until:
+                    check_budget()
+                    journal.assert_clear()
+                    fresh = sample(reward)
+                    search.saw(fresh.page)
+                    if fresh.page in routes and _same_view(previous, fresh):
+                        search.reason = f'转向后原地重读，连续两帧确认 {fresh.page}'
+                        task.info_set('历练导航', f'转向后原地重读确认指引：{fresh.page}')
+                        return fresh
+                    if fresh.page not in routes | search_pages | {'unknown'}:
+                        search.reason = f'重读时离开战后画面：{fresh.page}'
+                        task.info_set('历练补找', search.summary(fresh.page))
+                        raise RuntimeError(f'转向后重读时离开战后画面：{fresh.page}，未继续移动')
+                    lost = lost + 1 if fresh.page in search_pages | {'unknown'} else 0
+                    if lost >= 2 and monotonic() - start >= REREAD_SECONDS:
+                        search.reason = '转向后持续丢标，交给原地补找'
+                        return Scene()
+                    if fresh.page in routes:
+                        search.reason = (f'{previous.page}→{fresh.page}，相邻两帧方向相反，原地重读'
+                                         if conflicting(previous, fresh) else
+                                         f'{fresh.page} 未连续确认，原地重读')
+                    previous = fresh
+                    task.sleep(.08)
+            finally:
+                search.spent += monotonic() - start
+            raise search_limit(fresh)
+
         for _ in range(42):
             turned_direction = None
             if reward and (view.page in ('reward_world','reward_adjacent')
@@ -922,6 +969,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             view = wait(routes, .64 if can_search else 3, allow_final_step=can_step,
                         search_fallback=can_search, allow_unread_search=can_search,
                         reason='未确认目标指引或交互提示，停止移动')
+            if can_search and view.page in search_pages | {'unknown'}:
+                view = reread()
             same_edge_stalled = edge_streak >= 4 and view.page == last_edge
             if can_search and (view.page in search_pages | {'unknown'} or same_edge_stalled):
                 last_walk = None
