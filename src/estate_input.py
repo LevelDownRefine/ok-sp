@@ -30,7 +30,11 @@ class EstateInput(LiveInput):
                 f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + action)
                 f.flush()
                 os.fsync(f.fileno())
-        self.click(name=action, down_time=.06)
+        self._click_tol = self._cursor_tol()
+        try:
+            self.click(name=action, down_time=.06)
+        finally:
+            self._click_tol = 0
 
     def confirmed(self, action):
         if self.pending != action:
