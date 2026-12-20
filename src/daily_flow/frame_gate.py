@@ -110,6 +110,11 @@ class ContentAreaTracker:
 
     def observe(self, frame: Any, executor: Any = None):
         """处理一帧新画面，返回已稳定的 Viewport 或 None。重复或过期画面不计数。"""
+        # 时间戳和帧对象分别核对：截图后端可能返回同一缓存帧而时间戳仍在前进，
+        # 同一帧对象不能被重复计为多个稳定帧。
+        if frame is None or frame is self._frame:
+            self.reason = '未取得新画面，不计入有效画面判断'
+            return None
         stamp = getattr(executor, '_last_frame_time', None)
         if stamp is not None:
             if not isinstance(stamp, (int, float)) or stamp <= 0 or (
@@ -117,9 +122,6 @@ class ContentAreaTracker:
                 self.reason = '重复或过期画面，不计入有效画面判断'
                 return None
             self._time = stamp
-        elif frame is None or frame is self._frame:
-            self.reason = '未取得新画面，不计入有效画面判断'
-            return None
         self._frame = frame
         from src.resolution import Viewport, detect_content_area
         area, reason = detect_content_area(frame)

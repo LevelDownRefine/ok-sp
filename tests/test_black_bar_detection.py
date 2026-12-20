@@ -316,6 +316,21 @@ class TrackerTests(unittest.TestCase):
         ex._last_frame_time = 12.0
         self.assertIsNotNone(tracker.observe(self.bars(5), ex))
 
+    def test_cached_frame_object_with_advancing_timestamp_is_not_counted(self):
+        # PR #59 自动审查：截图后端返回同一缓存帧对象而时间戳仍前进时，不能把一帧计成多帧。
+        class Executor:
+            _last_frame_time = 10.0
+        ex, tracker = Executor(), ContentAreaTracker()
+        cached = self.bars(0)
+        for step in range(5):
+            ex._last_frame_time = 10.0 + step
+            self.assertIsNone(tracker.observe(cached, ex))
+        self.assertIn('新画面', tracker.reason)
+        ex._last_frame_time = 20.0
+        self.assertIsNone(tracker.observe(self.bars(1), ex))
+        ex._last_frame_time = 21.0
+        self.assertIsNotNone(tracker.observe(self.bars(2), ex))  # 3 个不同的新帧才采用
+
     def test_detected_viewport_maps_targets_but_input_stays_disabled(self):
         for name, client, area, points in CASES[:4]:
             with self.subTest(case=name):
