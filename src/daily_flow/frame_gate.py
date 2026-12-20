@@ -12,11 +12,26 @@ class FrameGate:
     def __init__(self):
         self._frame = None
         self._time = None
+        self._viewport = None
 
-    def accept(self, frame: Any, executor: Any = None, *, client_size=None) -> Any:
+    def accept(self, frame: Any, executor: Any = None, *, client_size=None,
+               viewport=None, anchor='center') -> Any:
+        """viewport 为 src.resolution.Viewport 时，按其有效画面归一化；未验证布局、
+        尺寸突变或与 client_size 不一致都停止。未传 viewport 时行为与原来相同。"""
         if frame is None:
             raise RuntimeError('未取得画面，停止输入。')
-        if client_size is not None:
+        if viewport is not None:
+            reason = viewport.input_reason()
+            if reason:
+                raise RuntimeError(f'{reason}，停止输入。')
+            if client_size is not None and tuple(client_size) != viewport.client:
+                raise RuntimeError(f'绑定客户区 {client_size} 与有效画面 {viewport.client} 不一致，停止输入。')
+            if self._viewport is not None and viewport != self._viewport:
+                raise RuntimeError(f'画面布局由 {self._viewport.area}@{self._viewport.client} 变为 {viewport.area}@{viewport.client}，停止输入。')
+            raw_size = tuple(getattr(frame, 'shape', ())[:2][::-1])
+            if raw_size != viewport.client:
+                raise RuntimeError(f'截图尺寸 {raw_size} 与有效画面的客户区 {viewport.client} 不一致，停止输入。')
+        elif client_size is not None:
             from src.resolution import unsupported_reason
             raw_size = getattr(frame, 'shape', ())[:2][::-1]
             reason = unsupported_reason(client_size)
@@ -34,5 +49,8 @@ class FrameGate:
         elif frame is self._frame:
             raise RuntimeError('重复画面对象，停止读取。')
         self._frame = frame
+        if viewport is not None:
+            self._viewport = viewport
+            return viewport.normalize(frame, anchor)
         from src.resolution import normalize_frame
         return normalize_frame(frame)
