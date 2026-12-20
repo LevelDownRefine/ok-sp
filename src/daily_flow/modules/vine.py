@@ -4,6 +4,7 @@ import re
 from time import perf_counter_ns
 from uuid import uuid4
 
+from src.daily_flow.frame_gate import _same_capture
 from src.daily_flow.modules.vine_rules import MASKED, RANKS, VALUES, choose, score
 from src.daily_flow.modules.vine_plan import LOCAL_POLICY, POLICIES, POLICY_OPTION, Strategy, read_round, read_scores
 from src.daily_flow.vine_engine.target_guard import confirmed_target
@@ -17,6 +18,11 @@ KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'size', 'order', 'play', 'play_off', 'discard', 'rule', 'notice',
         'stage_title', 'stage_rose', 'stage_rules', 'stage_progress', 'stage_finish',
         'stage_resume', 'stage_begin', 'win_banner', 'win_clue')
+# 8/8 模板在部分归一化画面边缘漏读（离线约 .82，正常阈值 .83）。仅在 OCR 不给出其他数字、
+# 牌桌标志齐全、八张布局读全且 9/11 张布局读不出时，按已有数字重读下限交叉核对，不改全局阈值。
+SIZE_EDGE = .79
+# Player.step 的按钮数字未读全原因；外层据此在已提交后的等待中归为「剩余次数未确认」。
+COUNTER_REASON = '出牌或弃牌剩余次数未读全'
 NEEDS = tuple('vine_' + k for k in (
     *KEYS, *(p+r for p in 'rs' for r in RANKS),
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
@@ -173,6 +179,10 @@ class Player:
         self.chapter = None
         self._expect_resume = False
         self.ongoing_owner = None
+        # 已提交出牌或弃牌、尚未确认新手牌时的等待阶段，只供外层诊断和有限复核：
+        # count 数量未确认，second_frame 等待第二帧，transition 过场；剩余次数未确认由原因字段区分。
+        self.wait_phase = None
+        self._receipt_frame = None
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -253,7 +263,7 @@ class Player:
             if page in ('shop', 'round'):
                 self.new_round()
 
-    def _dealt(self, cards, raised, discards, plays, scores):
+    def _dealt(self, cards, raised, discards, plays, scores, frame=None):
         old = self._submitted
         if not old:
             return True
@@ -263,16 +273,19 @@ class Player:
                 or any(old['cards'][i] in cards for i in old['choice'])
                 or (old['scores'] and (not scores or scores[1] != old['scores'][1]
                     or (scores[0] <= old['scores'][0] if playing else scores[0] != old['scores'][0])))):
-            self._receipt = None
+            self._receipt = self._receipt_frame = None
             return False
         current = cards, discards, plays, scores
         if current != self._receipt:
-            self._receipt = current
+            self._receipt, self._receipt_frame = current, frame
+            return False
+        if frame is not None and _same_capture(frame, self._receipt_frame):
+            # 第二份读数须来自另一次捕获；同一缓存帧不能当作独立确认。
             return False
         self._emit_audit('receipt', old, after=scores,
                          reason='stable_same_target' if old['scores'] and scores else 'score_unavailable')
         self.confirm_hand(old)
-        self._submitted = self._receipt = None
+        self._submitted = self._receipt = self._receipt_frame = None
         return True
 
     def step(self, frame, task, hit):
@@ -282,6 +295,7 @@ class Player:
             self.strategy.policy = policy if policy in POLICIES else LOCAL_POLICY
             self.strategy.role = self.chapter[0] if self.chapter else None
         self._confirmed = None
+        self.wait_phase = 'transition' if self._submitted else None
         unknown = {'page': 'unknown'}
         if frame is None or frame.shape[:2] != (1080, 1920):
             return unknown
@@ -402,16 +416,28 @@ class Player:
             if point:
                 self._key = None
                 return {'page': 'shop', 'click': point, 'label': '下一回合'}
-        count = 8 if match('size', 897, 979, 1031, 1048, threshold=.83) else None
+        size_box = (897, 979, 1031, 1048)
+        count = 8 if match('size', *size_box, threshold=.83) else None
+        edge = False
         if count is None:
-            size = self._number_text(frame, task, (897, 979, 1031, 1048))
+            size = self._number_text(frame, task, size_box)
             count = {'9/9': 9, '11/11': 11}.get(size)
-        if (count is None
-                or not match('order', 282, 853, 431, 946, threshold=.82)
-                or not match('discard', 623, 653, 719, 725, threshold=.81)
-                or match('rule', 831, 187, 1095, 326)):
+            edge = (count is None and (size == '8/8' or not re.search(r'[0-9]', size))
+                    and bool(match('size', *size_box, threshold=SIZE_EDGE)))
+            count = 8 if edge else count
+        table = (match('order', 282, 853, 431, 946, threshold=.82)
+                 and match('discard', 623, 653, 719, 725, threshold=.81)
+                 and not match('rule', 831, 187, 1095, 326))
+        if count is None or not table:
+            if self._submitted and table:
+                self.wait_phase = 'count'
             return unknown
         data = read_hand(frame, match) if count == 8 else read_hand(frame, match, count)
+        if edge and (not data or any(read_hand(frame, match, n) for n in (9, 11))):
+            # 边缘读数只认完整且唯一的八张布局；残牌、模糊或其他张数都不授权。
+            if self._submitted:
+                self.wait_phase = 'count'
+            return unknown
         if not data:
             return {'page': 'unknown', 'reason': '手牌未读全'}
         cards, raised = data
@@ -441,8 +467,11 @@ class Player:
                 return {'page':'transition'}
         if scores and scores[0] >= scores[1]:
             return {'page': 'transition'}
-        if not self._dealt(cards, raised, discards, plays, scores):
+        if not self._dealt(cards, raised, discards, plays, scores, frame):
+            if self._receipt is not None:
+                self.wait_phase = 'second_frame'
             return {'page': 'transition'}
+        self.wait_phase = None
         key = cards, discards, plays, scores, tuple(sorted(self.levels.items()))
         if key != self._key:
             needed = scores[1] - scores[0] if scores else None
