@@ -1,6 +1,7 @@
 """跨模块提交记录。结果不明时保留记录，任何模块都不得自动清除。"""
 from dataclasses import dataclass
 from datetime import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -14,6 +15,25 @@ DEFAULT_PENDING_PATH = Path('configs/daily-pending.json')
 LEGACY_ESTATE_PENDING_PATH = Path('configs/estate-pending.txt')
 BLOCKER_INFIX = '-blocked-'  # daily-pending-blocked-*.json：归档复核失败后的保护记录（#68）
 GUARD_INFIX = '-archiving-'  # daily-pending-archiving-*.json：移出原记录前写下的归档进行中标记（#68）
+UNLISTABLE = 'unlistable.json'  # 目录列不出时虚拟的保护记录名，不对应真实文件
+
+
+def _list_names(folder: Path) -> list[str]:
+    """用 os.scandir 一次枚举目录，错误照常抛出。
+
+    不用 Path.glob：Python 3.12 的 pathlib._WildcardSelector._select_from 在 scandir 出错时
+    「except OSError: pass」，权限不足会被当成空目录。目录不存在（初装尚未创建 configs）返回空。
+    """
+    try:
+        with os.scandir(folder) as entries:
+            return [entry.name for entry in entries]
+    except FileNotFoundError:
+        return []
+
+
+def _matching(folder: Path, names: list[str], pattern: str) -> list[Path]:
+    # fnmatch 按平台规则比较大小写，与 Path.glob 在 Windows 上不区分大小写一致。
+    return sorted(folder / name for name in names if fnmatch.fnmatch(name, pattern))
 
 
 class PendingOperationError(RuntimeError):
@@ -48,18 +68,18 @@ class ActionJournal:
         或与原位置当前的记录逐字节相同时视为已解决，不再阻止；读不出或不一致时一直阻止。
         """
         try:
-            blockers = sorted(self._root.parent.glob(self._root.stem + BLOCKER_INFIX + '*.json'))
-            guards = sorted(self._root.parent.glob(self._root.stem + GUARD_INFIX + '*.json'))
+            names = _list_names(self._root.parent)
         except OSError:
             # 列不出目录就无法确认没有保护记录：按有处理（fail closed）。
-            return [self._root.with_name(self._root.stem + BLOCKER_INFIX + 'unlistable.json')]
+            return [self._root.with_name(self._root.stem + BLOCKER_INFIX + UNLISTABLE)]
+        blockers = _matching(self._root.parent, names, self._root.stem + BLOCKER_INFIX + '*.json')
+        guards = _matching(self._root.parent, names, self._root.stem + GUARD_INFIX + '*.json')
         return blockers + [guard for guard in guards if not _guard_resolved(guard)]
 
     def guard_paths(self) -> list[Path]:
-        try:
-            return sorted(self._root.parent.glob(self._root.stem + GUARD_INFIX + '*.json'))
-        except OSError:
-            return []
+        """归档进行中标记。目录列不出时抛 OSError，由调用方决定（清理时跳过）。"""
+        return _matching(self._root.parent, _list_names(self._root.parent),
+                         self._root.stem + GUARD_INFIX + '*.json')
 
     def vine_shop(self):
         if self._local_vine:
@@ -157,6 +177,9 @@ class ActionJournal:
     def pending_message(self) -> str:
         self._scope_legacy_records()
         blockers = self.blocker_paths()
+        if blockers and blockers[0].name.endswith(BLOCKER_INFIX + UNLISTABLE):
+            return (f'无法列出配置目录，不能确认是否有未核验的保护记录，禁止新的自动输入；'
+                    f'请恢复目录读取权限后重试：记录文件 {blockers[0].name} ')
         if blockers:
             return (f'存在未核验的归档异常保护记录，禁止新的自动输入；请人工核对：记录文件 {blockers[0].name} '
                     f'（未核对的记录在 {ARCHIVE_DIR_NAME} 中）')
@@ -479,6 +502,10 @@ def list_pending_records(journal: 'ActionJournal | None' = None) -> list[Pending
 
 def _blocker_snapshot(path: Path) -> PendingRecord:
     """保护记录只读列出，助手内不能解除。只展示其中登记的归档文件名。"""
+    if path.name.endswith(BLOCKER_INFIX + UNLISTABLE):
+        return PendingRecord(BLOCKER, path.name, None, '', '', '无法列出配置目录，不能确认是否有保护记录', False,
+                             '配置目录无法枚举（权限不足、被占用或网络盘异常），无法确认是否存在保护记录，'
+                             '已阻止所有新的自动输入。请恢复 configs 目录的读取权限后刷新。')
     created, released = '', ''
     try:
         data = json.loads(path.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
@@ -767,9 +794,9 @@ def _verified_archive_hashes(folder: Path) -> set[str]:
     """已完成归档（玩家确认人工核对）的内容摘要。"""
     hashes = set()
     try:
-        results = list(folder.glob('*.result.json'))
+        results = _matching(folder, _list_names(folder), '*.result.json')
     except OSError:
-        return hashes
+        return hashes  # 列不出归档目录：不据此判定已解决，标记继续阻止
     for result in results:
         try:
             data = json.loads(result.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
@@ -828,7 +855,12 @@ def _clear_resolved_guards(journal: 'ActionJournal') -> None:
     租约只在本进程内互斥。别的进程的归档可能正处于「写完标记、尚未移出」（此时看起来已解决），
     所以只清理本进程写的、且不在进行中的标记，或写入超过 10 分钟的标记。
     """
-    for guard in journal.guard_paths():
+    try:
+        guards = journal.guard_paths()
+        names = _list_names(journal._root.parent)
+    except OSError:
+        return  # 列不出目录就不清理，标记原样保留
+    for guard in guards:
         data = _guard_data(guard)
         if data is None or guard.name in _IN_FLIGHT or not _guard_resolved(guard):
             continue
@@ -838,11 +870,8 @@ def _clear_resolved_guards(journal: 'ActionJournal') -> None:
             continue
         if data.get('pid') == os.getpid() or stale:
             _release_guard(guard)
-    try:  # 改名前中断留下的临时标记从未生效，可直接清理
-        stale = list(journal._root.parent.glob(journal._root.stem + GUARD_INFIX + '*.json.tmp'))
-    except OSError:
-        stale = []
-    for tmp in stale:
+    # 改名前中断留下的临时标记从未生效，可直接清理
+    for tmp in _matching(journal._root.parent, names, journal._root.stem + GUARD_INFIX + '*.json.tmp'):
         _release_guard(tmp)
 
 

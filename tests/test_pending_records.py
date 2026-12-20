@@ -1111,20 +1111,130 @@ class ReviewFaultTests(Fixture):
             return real_exists(path, *args, **kwargs)
         return exists
 
-    def test_unlistable_directory_fails_closed(self):
-        self.write('daily-pending.json', daily_record())
-        real_glob = Path.glob
+    def deny_listing(self):
+        """只拒绝目录枚举（os.scandir），按文件名读写仍可用：Path.glob 会在内部吞掉这个错误。"""
+        return patch('os.scandir', side_effect=PermissionError('listing denied'))
 
-        def glob(path, pattern):
-            if '-blocked-' in pattern or '-archiving-' in pattern:
-                raise PermissionError('listing denied')
-            return real_glob(path, pattern)
-
-        with patch.object(Path, 'glob', glob):
-            journal = self.restarted()
+    def assert_listing_denied_blocks_everywhere(self):
+        journal = self.restarted()
+        with self.deny_listing():
+            self.assertTrue(journal.blocker_paths())
+            self.assertTrue(journal.has_pending())
             self.assertTrue(journal.coffee_reward().has_pending())
             self.assertTrue(journal.vine_shop().has_pending())
-            self.assertIn(BLOCKER, [r.kind for r in list_pending_records(journal)])
+            with self.assertRaises(PendingOperationError):
+                journal.begin(ActionPlan('mail', 'mail-1', 'mail', 'mail_all', 'simulated', mutating=True))
+            with self.assertRaises(PendingOperationError):
+                journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', 'x',
+                                                         mutating=True))
+            with self.assertRaises(PendingOperationError):
+                journal.vine_shop().begin(ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade', 'x',
+                                                     mutating=True))
+            entries = list_pending_records(journal)
+            unlistable = [r for r in entries if r.kind == BLOCKER and '无法列出' in r.status]
+            self.assertEqual(len(unlistable), 1)
+            self.assertFalse(unlistable[0].archivable)
+            self.assertIn('恢复', unlistable[0].refusal)
+            from src.daily_flow.report import pending_summary
+            self.assertIsNotNone(pending_summary(journal.pending_message()))
+        return journal
+
+    def test_maintainer_repro_listing_denied_after_kill_still_blocks(self):
+        # 维护者复现：保留 test_maintainer_repro_kill_right_after_swapped_move 中断后的文件，只拒绝目录枚举。
+        self.write('daily-pending.json', daily_record())
+        with self.swap_rename(self.training_bytes(), then=lambda: self.raise_(Kill('killed after move'))):
+            with self.assertRaises(Kill):
+                self.archive(self.record(DAILY))
+        self.assertTrue(self.restarted().has_pending())
+        journal = self.assert_listing_denied_blocks_everywhere()
+        # 恢复权限后正常读取：仍由归档进行中标记阻止，列表显示该标记而不是「无法列出」。
+        self.assert_blocked(journal)
+        [entry] = list_pending_records(journal)
+        self.assertEqual(entry.kind, BLOCKER)
+        self.assertNotIn('无法列出', entry.status)
+
+    def test_listing_denied_with_nothing_pending_fails_closed_then_recovers(self):
+        self.assert_listing_denied_blocks_everywhere()
+        journal = self.restarted()
+        self.assertFalse(journal.has_pending())
+        self.assertEqual(list_pending_records(journal), [])
+        journal.begin(plan())
+
+    def test_missing_config_directory_on_first_install_does_not_block(self):
+        fresh = Path(self.tmp.name) / 'new-install' / 'configs'
+        journal = ActionJournal(fresh / 'daily-pending.json', fresh / 'estate-pending.txt')
+        self.assertEqual(journal.blocker_paths(), [])
+        self.assertFalse(journal.has_pending())
+        self.assertFalse(journal.coffee_reward().has_pending())
+        self.assertEqual(list_pending_records(journal), [])
+        journal.begin(plan())
+        self.assertTrue(journal.has_pending())
+
+    def test_other_enumeration_errors_fail_closed(self):
+        for error in (OSError('io'), NotADirectoryError('not a dir'), TimeoutError('smb')):
+            with self.subTest(type(error).__name__):
+                with patch('os.scandir', side_effect=error):
+                    journal = self.restarted()
+                    self.assertTrue(journal.has_pending())
+                    self.assertTrue(journal.vine_shop().has_pending())
+
+    def test_error_while_iterating_directory_fails_closed(self):
+        real_scandir = os.scandir
+
+        class Broken:
+            def __init__(self, path):
+                self.inner = real_scandir(path)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.inner.close()
+
+            def __iter__(self):
+                raise PermissionError('denied mid-listing')
+
+        with patch('os.scandir', Broken):
+            self.assertTrue(self.restarted().has_pending())
+
+    def test_denied_archive_listing_keeps_guard_unresolved(self):
+        # 放回后被杀、记录被迁走并归档：要靠已归档结果判定已解决。归档目录列不出时不能当作已解决。
+        self.write('daily-pending.json', daily_record())
+        real_link = os.link
+
+        def link_then_kill(src, dst, *args, **kwargs):
+            real_link(src, dst)
+            raise Kill('after link')
+
+        with self.swap_rename(self.coffee_bytes()), patch('src.daily_flow.journal.os.link', link_then_kill):
+            with self.assertRaises(Kill):
+                self.archive(self.record(DAILY))
+        journal = self.restarted()
+        journal.has_pending()
+        with patch('src.daily_flow.journal.os.getpid', return_value=os.getpid() + 1):
+            self.archive(self.record(COFFEE))
+        self.assertFalse(self.restarted().has_pending())
+        archive_dir = self.dir / ARCHIVE_DIR_NAME
+        real_scandir = os.scandir
+
+        def scandir(path='.'):
+            if Path(path) == archive_dir:
+                raise PermissionError('archive listing denied')
+            return real_scandir(path)
+
+        with patch('os.scandir', scandir):
+            self.assertTrue(self.restarted().has_pending())
+        self.assertFalse(self.restarted().has_pending())
+
+    def test_guard_cleanup_skips_when_listing_denied(self):
+        self.write('daily-pending.json', daily_record())
+        with self.kill_at('guard_written'), self.assertRaises(Kill):
+            self.archive(self.record(DAILY))
+        [guard] = list(self.dir.glob('*-archiving-*.json'))
+        from src.daily_flow import journal as J
+        with self.deny_listing():
+            J._clear_resolved_guards(self.restarted())  # 列不出就不清理，也不抛错
+        self.assertTrue(guard.exists())
 
     def test_estate_record_outside_the_guard_directory_is_refused(self):
         elsewhere = self.dir / 'other'
@@ -1322,13 +1432,15 @@ class PendingRecordsOffscreenTests(Fixture):
                 sys.modules.pop('src.preview', None)
                 from src import preview
             sys.modules.pop('src.preview', None)
-        real = overview.list_pending_records
-        with patch.object(overview, 'list_pending_records', lambda journal=None: real(journal or self.journal)):
+        # 其他测试可能重新导入过 src.overview：始终使用 preview 实际引用的那份模块。
+        used = preview.attach_pending_entry.__globals__
+        real = used['list_pending_records']
+        with patch.dict(used, {'list_pending_records': lambda journal=None: real(journal or self.journal)}):
             window = QWidget()
             self.addCleanup(window.deleteLater)
             app = preview.Preview(None)
             app.on_show_main_window(window)
-            self.assertIsInstance(app.pending_watch, overview.PendingWatch)
+            self.assertIsInstance(app.pending_watch, preview.PendingWatch)
             app.show_result(None, '城市地产 · 游戏窗口 结果')
             self.assertFalse([b for b in app.dialog.findChildren(QPushButton)
                               if overview.PENDING_ENTRY in b.text()])
@@ -1495,6 +1607,32 @@ class PendingRecordsOffscreenTests(Fixture):
         self.assertIn('未归档', dialog.status.text())
         self.assertIn('PermissionError', dialog.status.text())
         self.assertEqual(dialog.list.count(), 1)
+
+    def test_listing_denied_shows_notice_and_overview_entry(self):
+        from PySide6.QtWidgets import QLabel
+        from src.daily_flow.contracts import ModuleResult, ModuleStatus
+        from src.daily_flow.report import DailyReport
+        from src.overview import PENDING_ENTRY, Overview, PendingWatch
+        watch = PendingWatch(None, self.journal, self.leases, interval_ms=3_600_000)
+        self.addCleanup(watch.deleteLater)
+        self.app.processEvents()
+        self.assertIsNone(watch.notice)
+        with patch('os.scandir', side_effect=PermissionError('listing denied')):
+            notice = watch.check()
+            self.assertIsNotNone(notice)
+            self.assertIn('归档异常保护记录', notice.findChildren(QLabel)[0].text())
+            done = DailyReport.create()
+            done.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件'))
+            view = Overview()
+            self.addCleanup(view.deleteLater)
+            view.pending_journal = self.journal
+            view.show_observation(done.finish('completed').to_observation())
+            self.assertIn(PENDING_ENTRY, view.toPlainText())
+            dialog = self.dialog()
+            self.assertIn('无法列出配置目录', dialog.detail.text())
+            self.assertFalse(dialog.archive_button.isEnabled())
+        self.assertIsNone(watch.check())  # 恢复权限后没有记录，不再提示
+        self.assertEqual(self.dialog().list.count(), 0)
 
     def test_empty_list_disables_archive(self):
         dialog = self.dialog()
