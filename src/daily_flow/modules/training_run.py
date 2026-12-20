@@ -70,9 +70,11 @@ class TrainingSkip(RuntimeError):
 
 
 class TargetUnavailable(TrainingSkip):
-    """入场前确认所选副本不能直达：只有前往、追踪或最近图钉，或列表出发后未确认快速移动。
+    """入场前确认所选副本不能直达：在本场列表核对并点击所选副本后，读到前往、追踪或最近图钉提示。
 
-    是 TrainingSkip 的子类，原调用方行为不变；独立队列只对这一类跳过并继续下一项。"""
+    recognize 读到这类提示即抛出；execute 只在本场列表点击之后、确认快速移动之前保留此类，
+    其余时刻（来源不明的地图）改抛 TrainingSkip，文字不变。是 TrainingSkip 的子类，原调用方行为不变；
+    独立队列只对这一类跳过并继续下一项。"""
 
 
 class NotFromList(TrainingSkip):
@@ -422,6 +424,16 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         receipt = TrainingReceipt()
     if receipt.submitted:
         raise RuntimeError('本轮已有历练领奖提交，不再重复')
+    picked = [False]
+    raw_sample = sample
+
+    def sample(reward=False):
+        try:
+            return raw_sample(reward)
+        except TargetUnavailable as error:
+            if picked[0]:
+                raise
+            raise TrainingSkip(str(error)) from error  # 未在本项列表点击后出现：来源不明，不算本项不可用
     limit = cost(task)
     allowed = authorized(task)
     reward = False
@@ -430,7 +442,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     near = NearBudget()  # 本场近点对齐共用；重入近点不重置，下一场重算
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
-             reason='未确认历练下一步，停止操作', skip_as=TrainingSkip):
+             reason='未确认历练下一步，停止操作'):
         until = monotonic()+timeout
         last = None
         stable_world = False
@@ -455,7 +467,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if allow_unread_search and last is not None and last.page in search_pages | {'unknown', search_edge}:
             return Scene()  # 仅交给补找原地重读，不授权输入。
         if direct_only and not receipt.entered:
-            raise skip_as(reason)
+            raise TrainingSkip(reason)
         raise RuntimeError(reason)
 
     def can_pay():
@@ -963,11 +975,12 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if not can_pay() or baseline is None or baseline < limit:
             return skip('精力或授权不足，未从历练列表出发')
         send(view, True)
+        picked[0] = True  # 已核对本项副本卡片并点击；此后到确认快速移动前的不可直达提示属于本项
         if direct_only:
-            view = wait({'travel'}, reason='未确认所选历练支持直接快速移动，未执行跑图或追踪',
-                        skip_as=TargetUnavailable)
+            view = wait({'travel'}, reason='未确认所选历练支持直接快速移动，未执行跑图或追踪')
         else:
             view = wait({'travel','open_prompt','difficulty','enter'})
+        picked[0] = False
     if view.page == 'travel':
         if not can_pay():
             return '未授权精力，未确认快速移动'

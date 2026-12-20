@@ -40,16 +40,16 @@ class TrainingTask(CombatTask):
         if reason:
             self.info_set(training_run.STOP, reason)
 
-    def _run_queue(self, native, lease, journal, items):
+    def _run_queue(self, native, lease, journal):
         plan = training_queue.estimate(self.config)
         if plan.reason:
             self._refuse(plan.reason)
             return
         self.info_set(training_run.ESTIMATE, plan.text())
         self.info_set(training_queue.PLAN, plan.plan_text())
-        report = training_queue.QueueReport.of(items)
+        report = training_queue.QueueReport.of(plan.items)  # 展示与执行共用同一份计划快照
         try:
-            result = training_queue.run_queue(self, native, lease, journal, items, report, prepare=prepare)
+            result = training_queue.run_queue(self, native, lease, journal, plan, report, prepare=prepare)
         except training_run.TrainingSkip as error:
             self._show_queue(report, report.stop or str(error))
             self.info_set('结果', f'未继续历练队列，{error}')
@@ -75,7 +75,7 @@ class TrainingTask(CombatTask):
                     self._refuse(str(error))
                     return
                 if queue:
-                    self._run_queue(native, lease, journal, queue)
+                    self._run_queue(native, lease, journal)
                     return
                 self.info_set(training_run.ESTIMATE, training_run.estimate(self.config).text())
                 target = training_run.training_options.selected(self.config)

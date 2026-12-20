@@ -58,8 +58,9 @@ def configure(task):
             f'开启「{ENABLE}」后生效。点「修改」从列表添加「分类 · 副本 · 场数」，可删除和上移下移，最多 {MAX_ITEMS} 项。'
             f'{SCROLLED}需下翻列表，每次运行只能出现在一处（相邻多项可以）。按顺序执行，忽略上方副本和「连续挑战上限」；'
             '倍率、授权、本轮精力预算和预留精力对整个队列共用，切换副本不重置预算，预算不足一场时不再开新场。'
-            '每项都从历练列表核对目标名称和「快速移动」直达按钮，只有前往、追踪或最近图钉提示时跳过该项；'
-            '入场前不可用且确认回到大世界或主菜单后才继续下一项。领取结果不明、失焦或手动停止时整个队列停止，不重复领取。'
+            '每项都从历练列表核对目标名称和「快速移动」直达按钮；只有点击本项后读到前往、追踪或最近图钉提示，'
+            '并确认回到大世界或主菜单，才跳过该项继续。点击无响应、来源不明的地图、超时、读数冲突、领取结果不明、'
+            '失焦、手动停止或显示计划后改设置时整个队列停止，不重复领取。'
             f'总超时按每项分别计算（每项最长 900 秒，{MAX_ITEMS} 项最坏约 2 小时）。')
 
 
@@ -119,6 +120,7 @@ class QueueEstimate:
     counts: tuple = ()
     base: CostEstimate | None = None
     reason: str | None = None
+    policy: RunPolicy | None = None  # 计划与执行共用的策略快照
 
     def text(self):
         if self.reason:
@@ -147,7 +149,8 @@ def estimate(config):
         return QueueEstimate(items, counts, reason='本轮精力预算低于单场费用，不入场')
     total = sum(counts)
     return QueueEstimate(items, counts, CostEstimate(
-        config.get(RATE), base.cost, base.runs, base.budget, total, total*base.cost, reserve=base.reserve))
+        config.get(RATE), base.cost, base.runs, base.budget, total, total*base.cost, reserve=base.reserve),
+        policy=base)
 
 
 @dataclass
@@ -208,6 +211,9 @@ _PRE_ENTRY = ('prep', 'scroll', 'list', 'difficulty', 'enter')
 def _carried(sample, balance, receipt):
     """换副本时核对余额：新项首次入场前，连续两帧确认的历练页读数须等于上次核验后推算的余额。
 
+    稳定判断与导航相同（training_run._same_view：列表等按钮坐标容许 4 像素内抖动，余额须逐帧相同），
+    所以在导航认可该画面、发出点击之前就拦下冲突读数。
+
     不借用入口续战参数（expected_energy 会要求起点是原副本入口）。不符（期间另有消耗或恢复）或读不到时
     抛 TrainingSkip，队列按「未入场、非目标不可用」停止整个队列。balance 为 None（本轮尚无核验场次）时不检查。"""
     if balance is None:
@@ -217,7 +223,7 @@ def _carried(sample, balance, receipt):
     def checked(reward=False, *, leaving=False):
         view = sample(reward, leaving=leaving)
         if (not reward and not any(r.entered for r in receipt.rounds) and view.page in _PRE_ENTRY
-                and view == last[0] and view.energy != balance):
+                and training_run._same_view(last[0], view) and view.energy != balance):
             raise TrainingSkip(f'精力读数 {view.energy if view.energy is not None else "未读到"} '
                                f'与上次核验后推算的 {balance} 不符（期间另有消耗或恢复），未继续')
         last[0] = view
@@ -225,11 +231,15 @@ def _carried(sample, balance, receipt):
     return checked
 
 
-def run_queue(task, native, lease, journal, items, report, *, prepare):
-    """逐项执行。只有上一项全部场次已核验并退出，或入场前确认目标不能直达（TargetUnavailable）
+def run_queue(task, native, lease, journal, plan, report, *, prepare):
+    """按运行前展示的计划 plan（estimate 的结果，含策略快照）逐项执行。
+
+    只有上一项全部场次已核验并退出，或本项列表点击后读到明确的不可直达提示（TargetUnavailable）
     且已确认回到安全页面，才开始下一项；其余情况停止整个队列。"""
-    rate = cost(task)
-    base = policy(task.config, items)
+    if plan is None or plan.reason or plan.policy is None:
+        raise TrainingSkip(plan.reason if plan is not None and plan.reason else '未取得队列计划，未执行')
+    items, base = plan.items, plan.policy
+    rate = base.cost
 
     def settings():
         try:
@@ -238,6 +248,11 @@ def run_queue(task, native, lease, journal, items, report, *, prepare):
             same = False
         if not same or cost(task) != rate:
             raise RuntimeError('历练队列、倍率、授权、预算或预留精力变化，本轮停止')
+
+    try:  # 首次输入前：当前设置须与展示的计划一致
+        settings()
+    except RuntimeError:
+        raise TrainingSkip('显示计划后队列、倍率、授权、预算或预留精力已变化，未执行；请重新运行') from None
 
     gateway = SimpleNamespace(journal=journal, expired=lambda: False)  # 返回自带 8 秒上限
     previous = None  # 上一项已完成时的 ItemResult；跳过或未执行时为 None
@@ -276,7 +291,11 @@ def run_queue(task, native, lease, journal, items, report, *, prepare):
         try:
             if not same:
                 # 换副本：一律回到历练列表，核对目标名称和直达按钮；上一副本入口提示按大世界识别，不再操作。
-                prepare(task, native, lease, journal, lambda: sample(leaving=True), session.guard)
+                try:
+                    prepare(task, native, lease, journal, lambda: sample(leaving=True), session.guard)
+                except TargetUnavailable as error:
+                    # 导航途中出现的地图不是本项列表点击的结果：来源不明，停止，不当作本项不可用。
+                    raise TrainingSkip(str(error)) from error
             message = training_run.run_rounds(
                 current, task, native, lease, journal, sample, session.guard, target=item.target,
                 receipt=entry.receipt, direct_only=True, turn_probe=session.turn_probe, expected_energy=expected)

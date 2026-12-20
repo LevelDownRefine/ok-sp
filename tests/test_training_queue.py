@@ -100,8 +100,11 @@ class FakeGame:
     """按 tests/test_training_run.py 的画面替身扩展到多个副本；会话按项创建。"""
 
     def __init__(self, case, energy=240, unavailable=(), unclear=None, stop_at_item=None, edit_at_item=None,
-                 walk_only=(), indirect_after_combat=False, hook=None, missing_templates=(), scroll_first=()):
+                 walk_only=(), indirect_after_combat=False, hook=None, missing_templates=(), scroll_first=(),
+                 list_jitter=False):
         self.case = case
+        self.list_jitter = list_jitter  # 列表按钮坐标在 (872,458) 与 (873,458) 间交替
+        self.frames = 0
         # 每次从菜单重开列表时，这些目标先显示需下翻的列表；用真实 ChildInputBase.training_scroll，滚轮用替身。
         self.scroll_first = set(scroll_first)
         self.list_scrolled = False
@@ -160,7 +163,9 @@ class FakeGame:
             if page == 'list':
                 if target in self.scroll_first and not self.list_scrolled:
                     return Scene('scroll', (1155, 667), self.energy)
-                return Scene('list', (872, 458), self.energy)
+                self.frames += 1
+                x = 872 + (self.frames % 2 if self.list_jitter else 0)
+                return Scene('list', (x, 458), self.energy)
             return self.state
 
         return SimpleNamespace(sample=sample, guard=guard, turn_probe=None)
@@ -216,6 +221,7 @@ class FakeGame:
         self.moves.append((self.target, action))
         self.case.assertEqual((action, self.state.page), ('roam_entry', 'menu'))
         self.list_scrolled = False  # 重开列表，回到未下翻
+        self.list_jitter = False    # 抖动只在准备完毕后由用例打开（training_nav.prepare 要求两帧完全相同）
         self.state = Scene('list')
 
     def combat(self, *args, training):
@@ -251,7 +257,7 @@ class QueueRunTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.journal = ActionJournal(Path(folder.name)/'pending.json', Path(folder.name)/'legacy.txt')
 
-    def run_queue(self, queue, game=None, budget=120, reserve=0, **kwargs):
+    def run_queue(self, queue, game=None, budget=120, reserve=0, before_run=None, after_prepare=None, **kwargs):
         self.game = game = game or FakeGame(self, **kwargs)
         self.task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 1, tr.BUDGET: budget,
                                             tr.RESERVE: reserve, tq.ENABLE: True, tq.QUEUE: list(queue)},
@@ -259,16 +265,23 @@ class QueueRunTests(unittest.TestCase):
         native = SimpleNamespace(click_client=game.click, activity_keys=game.keys,
                                  send_reward_esc=game.esc, send_reward_point=game.point,
                                  training_scroll=game.training_scroll)
-        items = tq.read(self.task.config)
-        self.report = tq.QueueReport.of(items)
+        plan = tq.estimate(self.task.config)  # 与 TrainingTask 相同：先展示计划，再按同一快照执行
+        self.plan = plan
+        self.report = tq.QueueReport.of(plan.items)
+        if before_run:
+            before_run(self.task)  # 展示计划之后、执行之前改设置
         with patch.object(tq.training_run, 'open_session', game.open_session), \
                 patch.object(tq.training_return, 'back', game.back), \
                 patch.object(tr.combat, 'run_combat', game.combat), \
                 patch.object(tr, 'monotonic', game.clock), patch.object(training_nav, 'monotonic', game.clock), \
                 patch('src.daily_flow.battle_mode.available', return_value=False), \
                 acquire_window_lease() as lease:
-            return tq.run_queue(self.task, native, lease, self.journal, items, self.report,
-                                prepare=training_nav.prepare)
+            def prepare(*args):
+                training_nav.prepare(*args)
+                if after_prepare:
+                    after_prepare(game)  # 准备完毕（已到列表）之后改画面
+            return tq.run_queue(self.task, native, lease, self.journal, plan, self.report,
+                                prepare=prepare)
 
     def count(self, name, target=None):
         return sum(1 for t, move in self.game.moves if move == name and target in (None, t))
@@ -313,12 +326,79 @@ class QueueRunTests(unittest.TestCase):
         self.assertIsNone(self.report.stop)
 
     def test_switch_requires_direct_travel_not_walking_route(self):
-        # 列表点击后未出现直达按钮（例如直接走向入口）：不接受，返回安全页面后跳过该项。
+        # 列表点击后未出现直达按钮也没有不可直达提示（例如直接走向入口）：不传送，等不到即停止整个队列（PR #77）。
         self.run_queue([item(A, 1), item(C, 1), item(B, 1)], walk_only={C})
-        self.assertEqual(self.game.claims, {A: 1, B: 1})
-        self.assertEqual([m for t, m in self.game.moves if t == C], ['esc', 'roam_entry', 'training_list', 'back'])
-        self.assertEqual(self.report.items[1].status, 'skipped')
-        self.assertIn('未确认所选历练支持直接快速移动', self.report.items[1].note)
+        self.assertEqual(self.game.claims, {A: 1})
+        self.assertEqual([m for t, m in self.game.moves if t == C], ['esc', 'roam_entry', 'training_list'])
+        self.assertEqual(self.game.back_calls, [])
+        self.assertEqual([e.status for e in self.report.items], ['done', 'stopped', 'pending'])
+        self.assertIn('未确认所选历练支持直接快速移动', self.report.stop)
+
+    def test_unavailable_needs_this_items_click_and_explicit_hint(self):
+        # PR #77 维护者复现：启动时已是来源不明的间接地图，或列表点击未生效、等不到传送页，都不算本项不可用。
+        def no_effect(game, action):
+            if action == 'training_list' and game.target == A:
+                game.state = Scene('list')
+        def after_travel(game, action):
+            if action == 'training_travel' and game.target == A:
+                game.state = Scene('indirect')  # 已确认快速移动之后才出现的提示，不属于列表点击的结果
+        for name, options, start in (('来源不明的地图', {}, Scene('indirect')),
+                                     ('点击未生效', {'hook': no_effect}, None),
+                                     ('传送后出现提示', {'hook': after_travel}, None)):
+            with self.subTest(name=name):
+                game = FakeGame(self, **options)
+                if start:
+                    game.state = start
+                self.run_queue([item(A, 1), item(B, 1)], game=game, budget=60)
+                self.assertEqual([e.status for e in self.report.items], ['stopped', 'pending'])
+                self.assertEqual(game.claims, {})
+                self.assertEqual(game.back_calls, [])
+                self.assertEqual(game.sessions, [A])
+                self.assertEqual(game.moves.count((A, 'training_travel')), int(name == '传送后出现提示'))
+                self.assertNotIn(B, {t for t, _ in game.moves})
+                self.assertIn('队列停止', self.report.stop)
+        # 相邻同目标不沿用（停止，不跳过）。
+        game = FakeGame(self)
+        game.state = Scene('indirect')
+        self.run_queue([item(A, 1), item(A, 1), item(B, 1)], game=game, budget=60)
+        self.assertEqual([e.status for e in self.report.items], ['stopped', 'pending', 'pending'])
+
+    def test_plan_and_run_share_one_policy_snapshot(self):
+        # PR #77 维护者复现：按预算 30 展示最多 1 场后，执行前把预算改为 60，不得两项都提交。
+        def raise_budget(task):
+            task.config[tr.BUDGET] = 60
+        with self.assertRaisesRegex(tr.TrainingSkip, '显示计划后'):
+            self.run_queue([item(A, 1), item(B, 1)], budget=30, before_run=raise_budget)
+        self.assertEqual(self.plan.counts, (1, 0))
+        self.assertEqual(self.game.moves, [])
+        self.assertEqual(self.game.claims, {})
+        # 运行中改预算同样停止（guard 每次取帧前核对）。
+        def later(game, action):
+            if action == 'training_result':
+                self.task.config[tr.BUDGET] = 60
+        game = FakeGame(self, hook=later)
+        with self.assertRaisesRegex(RuntimeError, '预算或预留精力变化'):
+            self.run_queue([item(A, 1), item(B, 1)], game=game, budget=30)
+        self.assertEqual(game.claims, {A: 1})
+
+    def test_carried_balance_conflict_is_caught_despite_button_jitter(self):
+        # PR #77 维护者复现：列表按钮坐标轻微抖动、余额 180 与推算的 210 不符：在列表点击前停止。
+        def drain(game):
+            game.list_jitter = True
+            if game.target == B:
+                game.energy -= 30
+        game = FakeGame(self)
+        self.run_queue([item(A, 1), item(B, 1)], game=game, budget=60, after_prepare=drain)
+        self.assertEqual(game.claims, {A: 1})
+        self.assertEqual([m for t, m in game.moves if t == B], ['esc', 'roam_entry'])
+        self.assertIn('与上次核验后推算的 210 不符', self.report.stop)
+        # 对照：坐标同样抖动、余额相符时正常完成。
+        game = FakeGame(self)
+        self.run_queue([item(A, 1), item(B, 1)], game=game, budget=60,
+                       after_prepare=lambda g: setattr(g, 'list_jitter', True))
+        self.assertEqual(game.claims, {A: 1, B: 1})
+        self.assertEqual(game.energy, 180)
+        self.assertIsNone(self.report.stop)
 
     def test_item_stopped_after_entry_never_returns_or_continues(self):
         # 已入场后出现无法处理的画面：不自动返回，不开始下一项。
@@ -616,19 +696,28 @@ class DailyWordingTests(unittest.TestCase):
             with self.subTest(shown=shown), self.assertRaises(tr.TargetUnavailable) as caught:
                 tr.recognize(None, SimpleNamespace(), lambda name, *a: name in shown and (1, 1))
             self.assertIsInstance(caught.exception, tr.TrainingSkip)
-        # 真实 execute：从列表出发后未确认直达按钮（超时）同样标为不可用；其他超时不是。
+        # 真实 execute：只有本项列表点击后读到的不可直达提示保留 TargetUnavailable；
+        # 点击前已有的间接地图、点击未生效、等不到传送页都是普通 TrainingSkip（文字不变，一键日常不受影响）。
         now = [0.]
         task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.SINGLE}, info_set=Mock(),
                                sleep=lambda n: now.__setitem__(0, now[0]+n))
         folder = self.enterContext(TemporaryDirectory())
         journal = ActionJournal(Path(folder)/'p.json', Path(folder)/'l.txt')
-        for after_click, kind in ((Scene(), tr.TargetUnavailable), (None, tr.TrainingSkip)):
-            state = [Scene('list', (872, 458), 240) if after_click is not None else Scene()]
-            native = SimpleNamespace(click_client=lambda name, point, guard: state.__setitem__(0, after_click))
-            with self.subTest(kind=kind), patch.object(tr, 'monotonic', lambda: now[0]), \
+        listed = Scene('list', (872, 458), 240)
+        for start, after_click, kind in ((listed, 'indirect', tr.TargetUnavailable),
+                                         (listed, Scene(), tr.TrainingSkip),
+                                         (listed, listed, tr.TrainingSkip),
+                                         ('indirect', None, tr.TrainingSkip)):
+            state = [start]
+
+            def sample(reward=False):
+                if state[0] == 'indirect':
+                    raise tr.TargetUnavailable('没有副本直达按钮，未前往或追踪')
+                return state[0]
+            native = SimpleNamespace(click_client=lambda name, point, guard, after=after_click: state.__setitem__(0, after))
+            with self.subTest(start=start, after=after_click), patch.object(tr, 'monotonic', lambda: now[0]), \
                     self.assertRaises(kind) as caught:
-                tr.execute(task, native, Mock(), journal, lambda reward=False: state[0], lambda: None,
-                           direct_only=True)
+                tr.execute(task, native, Mock(), journal, sample, lambda: None, direct_only=True)
             self.assertEqual(type(caught.exception), kind)
 
 
@@ -752,7 +841,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
     def test_plan_is_shown_before_start_and_report_after(self):
         seen = {}
 
-        def run(task, native, lease, journal, items, report, *, prepare):
+        def run(task, native, lease, journal, plan, report, *, prepare):
             seen.update(self.info())
             self.assertIs(prepare, self.module.prepare)
             report.items[0].status = 'done'
@@ -777,7 +866,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
         self.assertIn('停止：预算', info['结果'])
 
     def test_error_shows_per_item_progress_then_propagates(self):
-        def fail(task, native, lease, journal, items, report, *, prepare):
+        def fail(task, native, lease, journal, plan, report, *, prepare):
             report.items[0].status = 'stopped'
             report.items[0].receipt.submitted = True
             report.stop = '第 1 项：领取结果未明'
