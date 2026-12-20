@@ -209,5 +209,15 @@ class CallerNewFrameTests(unittest.TestCase):
                 task, native, SimpleNamespace(assert_valid=Mock()), gateway))
 
 
+
+class HugeIntTimestampTests(unittest.TestCase):
+    """独立复核发现：超出 float 范围的整数时间戳应按无效处理，不能抛出 OverflowError。"""
+
+    def test_huge_int_timestamp_is_invalid_not_overflow(self):
+        from src.daily_flow.frame_gate import _stamp_problem
+        self.assertEqual(_stamp_problem(10 ** 400, None), 'invalid')
+        self.assertEqual(_stamp_problem(-10 ** 400, None), 'invalid')
+        self.assertIsNone(_stamp_problem(5, None))
+
 if __name__ == '__main__':
     unittest.main()

@@ -9,7 +9,7 @@
   2. 内容相同的副本无法与独立采集区分：时间前进时按新帧接受。调用方须直接传 `next_frame()` 的返回值（现有调用方都如此）
   3. 时间相同即拒绝（原有行为）。Python 3.12 在 Windows 上 `time.time()` 精度约 15.6 ms，两次快速采集可能拿到同一时间，任务会停止而不会误判。是否放宽待实机日志
 - 已做改动：
-  - `frame_gate.py`：新增 `_same_capture`、`_stamp_problem`；先核对帧对象（含共用内存），再核对时间；时间须为有限正数、非 bool，NaN/inf 不再接受；被拒的帧不改变记录
+  - `frame_gate.py`：新增 `_same_capture`、`_stamp_problem`；先核对帧对象（含共用内存），再核对时间；时间须为有限正数、非 bool，NaN/inf 不再接受；被拒的帧不改变已记录的帧、时间和布局（`ContentAreaTracker.reason` 说明文字会更新）；超出 float 范围的整数时间戳按无效处理
   - 新增 `tests/test_frame_gate_new_frame.py`（14 项）
   - `test_daily_flow_estate.py`：原测试断言“同一对象在时间前进后可接受”，改为拒绝
   - `test_hotel_combat_regression.py`、`test_training_combat_nav.py`：替身由 `image.view()` 改为 `image.copy()`，与真实后端每次分配新缓冲区一致

@@ -22,8 +22,12 @@ def _same_capture(frame, previous) -> bool:
 
 def _stamp_problem(stamp, last):
     """捕获时间有问题时返回原因：'invalid' 或 'stale'；可用时返回 None。"""
-    if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
-            or not isfinite(stamp) or stamp <= 0):
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        return 'invalid'
+    try:
+        if not isfinite(stamp) or stamp <= 0:
+            return 'invalid'
+    except OverflowError:  # 超出 float 范围的整数
         return 'invalid'
     if last is not None and stamp <= last:
         return 'stale'
