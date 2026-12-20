@@ -5,8 +5,8 @@
 - 目标：传送落地后，如果能确认咖啡柜台但角色没有对正，先按目标偏移做小幅纠正，再分段靠近。交互提示出现就停步，交给现有入店流程。
 - 分支：fix/coffee-counter-align
 - 执行者（负责 HANDOFF.md）：yyan160
-- 文件边界：`src/daily_flow/modules/coffee_nav.py`；`activity_nav.py` 仅咖啡导航分支；`tests/test_coffee_nav.py`、`tests/test_activity_nav.py`；可在 `tests/` 新增。需要修改共用接口时先说明。
-- 约束与不做的事：复用现有输入能力，不改制作、领奖和扣费；不放宽驱动参数；不新增模板，不猜坐标。
+- 文件边界：`src/daily_flow/modules/coffee_nav.py`；`activity_nav.py` 仅咖啡导航分支；`tests/test_coffee_nav.py`、`tests/test_activity_nav.py`；可在 `tests/` 新增。需要修改共用接口时先说明。 对本任务识别有明显帮助时，可同步修改 `assets/templates/` 中的对应图片、`assets/templates.sha256`、`tools/verify_release.py` 的清单摘要与数量和 `tests/test_distribution.py` 的预期数量。
+- 约束与不做的事：复用现有输入能力，不改制作、领奖和扣费；不放宽驱动参数；不猜坐标。后续确需新增识别模板时按 CONTRIBUTING.md 的统一规则执行。
 - 已有资料与缺口：`coffee_nav.step` 核对杯子和店名的相对位置，基准画面中仅杯子横坐标 807–855 时返回前进；`activity_nav` 已有新帧复核和分段移动。缺不同落地方向的实机对照，先构造左右镜像和错列反例。实际步长与镜头偏移由维护者补测。
 - 验收标准：
   1. 正对柜台沿用原前进路径；左右偏移都依据同一柜台的位置选择纠偏方向，重新对正后再前进。不固定向一侧走，也不只放宽坐标限制。
