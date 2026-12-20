@@ -2,8 +2,9 @@
 from dataclasses import dataclass
 from src.daily_flow.actions import check_task_runtime, input_enabled
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.reward_ui import (
-    HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, ESC, CLOSE, Profile,
+    HOME, MENU, EVENTS, SIGN, MAIL, OVERLAY, UNKNOWN, ESC, CLOSE, Profile,
     NativeReader, NativeRewardDriver, LOCKED, OBSERVE_SIGNIN,
     SINGLE_CLAIM_MANUAL_DISMISS, FULL, PC, required_features,
 )
@@ -31,9 +32,25 @@ class FlowError(RuntimeError):
     pass
 
 
+@dataclass
+class Progress:
+    """分阶段模块（行令）停止时的摘要。只记阶段、页面标识、计数和原因，不记画面或识别文字。"""
+    stage: str = '入口'
+    step: str = '等待主界面或主菜单'
+    page: str | None = None     # 最后一次由两帧一致确认的页面
+    entered: bool = False       # 是否已确认进入过本模块页面
+    rechecks: int = 0           # 当前等待已读取的独立新帧数
+    budget: int = 0
+    rejected: int = 0           # 提交前复读与已确认页面不一致、未发送的次数
+    claims: int = 0             # 已发出的领取次数
+
+
 class RewardModule:
     supports_menu = False
     resume_pages = frozenset()
+    # 分阶段报告与提交前有限复核，只由声明 staged 的模块启用（#80，侦探行令）。
+    staged = False
+    jitter_retries = 0
 
     def __init__(self, profile=None):
         self.profile = profile or Profile()
@@ -97,6 +114,8 @@ class RewardModule:
         at_home = False
         token = None
         exited = set()
+        staged = pc and self.staged
+        progress = Progress()
         # Framework stop classes are imported only when available (offline tests).
         try:
             from ok.task.exceptions import FinishedException, TaskDisabledException
@@ -118,8 +137,11 @@ class RewardModule:
 
         def stable(predicate, budget=12):
             previous = None
+            progress.rechecks, progress.budget = 0, budget
+            matched = other = 0
             for attempt in range(budget):
                 view = sample()
+                progress.rechecks += 1
                 if pc:
                     task.info_set('当前页面', view.page)
                 # 进场动画中能先看到侧栏，卡片状态稍后才会稳定。
@@ -128,13 +150,20 @@ class RewardModule:
                          (self.mode == 'detective' and view.payload[:1] == ('unknown',)))):
                     previous = None
                 elif predicate(view):
+                    matched += 1
                     if previous == view:
+                        progress.page = view.page
+                        progress.entered |= view.page not in (HOME, MENU, OVERLAY)
                         return view
                     previous = view
                 else:
+                    other += view.page != UNKNOWN
                     previous = None
                 task.sleep(.15)
-            raise FlowError('未取得连续一致的页面证据')
+            if not staged:
+                raise FlowError('未取得连续一致的页面证据')
+            raise FlowError('预期页面闪现但未连续两帧一致' if matched else
+                            '页面已识别但不是预期页面' if other else '持续未识别页面')
 
         def send(before, key, *, claim=False, continuation=None):
             nonlocal at_home
@@ -142,18 +171,43 @@ class RewardModule:
             target = before.target(key)
             if target is None:
                 raise FlowError('缺少唯一目标')
-            counts.sequence += 1
-            plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
-                              before.page, key, '等待界面回执', timeout=5.0, mutating=claim)
-            def fresh():
-                current = sample()
-                return current, current.targets
+            if staged:
+                progress.stage, progress.step = self.stage_of(
+                    before.page, key, claim=claim, close=continuation is not None, entered=progress.entered)
+                task.info_set('行令阶段', f'{progress.stage}：{progress.step}')
             # Compare whole structural snapshot, including page, state and same-frame target.
             kwargs = {'continuation_token': continuation} if continuation else {}
-            at_home = False
-            receipt = gateway.dispatch(plan, lease, driver=driver, observe_fresh=fresh,
-                                       target_ok=lambda view, _: view == before and view.target(key) == target,
-                                       driver_managed_pending=False, **kwargs)
+            retries = self.jitter_retries if staged else 0
+            for attempt in range(retries + 1):
+                counts.sequence += 1
+                plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
+                                  before.page, key, '等待界面回执', timeout=5.0, mutating=claim)
+                seen = []
+                def fresh():
+                    current = sample()
+                    seen.append(current)
+                    return current, current.targets
+                at_home = False
+                try:
+                    receipt = gateway.dispatch(plan, lease, driver=driver, observe_fresh=fresh,
+                                               target_ok=lambda view, _: view == before and view.target(key) == target,
+                                               driver_managed_pending=False, **kwargs)
+                    break
+                except Exception as error:
+                    # 只有提交前复读的新帧与已确认页面不一致时，网关才在记账和发送前拒绝；
+                    # 其余异常（停止、失焦、超时、发送异常）原样抛出。
+                    unsent = (staged and len(seen) == 1 and not isinstance(error, stop_types)
+                              and not (seen[0] == before and seen[0].target(key) == target)
+                              and not gateway.journal.has_pending())
+                    if not unsent:
+                        raise
+                    progress.rejected += 1
+                    if attempt == retries:
+                        raise FlowError(f'提交前复读与已确认页面不一致 {progress.rejected} 次，未发送') from error
+                # 未发送：重新取得两帧与提交前完全一致的新画面后再提交，不换目标。
+                stable(lambda view: view == before and view.target(key) == target)
+            if claim and staged:
+                progress.claims += 1
             counts.actions += 1
             if key == ESC:
                 exited.add(before.page)
@@ -233,8 +287,14 @@ class RewardModule:
             pending = token is not None or gateway.journal.has_pending()
             status = (ModuleStatus.UNCERTAIN if pending else
                       ModuleStatus.PARTIAL if counts.verified else ModuleStatus.FAILED)
+            reason = str(error) if isinstance(error, FlowError) else type(error).__name__
+            interrupted = staged and (INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None)
+            if staged:
+                # 先固定停止时的阶段，返回过程不覆盖。
+                reason = self.stage_note(progress, reason, pending, counts.verified,
+                                         is_flow=isinstance(error, FlowError))
             recovered = False
-            if pc and not pending and not at_home and not gateway.expired():
+            if pc and not pending and not at_home and not gateway.expired() and not interrupted:
                 from src.daily_flow.modules.pc_cycle import recover_pc
                 try:
                     recovered = recover_pc(self, stable, send, exited)
@@ -245,9 +305,11 @@ class RewardModule:
             pending = pending or gateway.journal.has_pending()
             return self.result(ModuleStatus.UNCERTAIN if pending else status, counts,
                                (at_home or recovered) and not pending,
-                               (str(error) if isinstance(error, FlowError) else type(error).__name__)
+                               reason
                                + ('，领取结果不明，未重试' if pending else
-                                  '，已回主界面，可继续下一项' if recovered else '，本项已停止'))
+                                  '，已回主界面，可继续下一项' if recovered else
+                                  '，窗口失焦或用户接管，未按 Esc 返回，本项已停止' if interrupted else
+                                  '，本项已停止'))
 
     def observe(self, task, reader):
         previous = None

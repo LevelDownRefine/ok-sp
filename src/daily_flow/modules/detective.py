@@ -1,5 +1,5 @@
 """国服 PC 侦探行令。仅输出已识别页签与黑色一键收取按钮。"""
-from src.daily_flow.modules.reward_ui import Snapshot, Target
+from src.daily_flow.modules.reward_ui import Snapshot, Target, HOME, MENU, OVERLAY, ESC
 from src.daily_flow.modules.reward_cycle import RewardModule
 from src.daily_flow.modules.pass_xp import read_pass_xp
 
@@ -74,6 +74,41 @@ def verified(before, after):
     return tasks_dot and not new_tasks and gain > 0 and gain == new_weekly-weekly
 
 
+PAGE_LABELS = {HOME: '主界面', MENU: '主菜单', TRACK: '行录页', TASKS: '纪事页', OVERLAY: '奖励弹层'}
+TABS = {'pass_tasks_tab': TASKS, 'pass_track_tab': TRACK}
+
+
+def stage_of(before_page, key, *, claim=False, close=False, entered=False):
+    """按即将发送的动作划分阶段：入口、切页、领取后复核、返回。返回 (阶段, 等待的步骤)。"""
+    if claim:
+        return '领取后复核', '领取后等待奖励弹层或按钮变灰'
+    if close:
+        return '领取后复核', '关闭奖励弹层后等待按钮变灰'
+    if key in TABS:
+        return '切页', '等待切换到' + PAGE_LABELS[TABS[key]]
+    if key == 'pass_entry':
+        return '入口', '等待进入侦探行令'
+    if key == ESC and (entered or before_page in (TRACK, TASKS)):
+        return '返回', '等待回到主界面或主菜单'
+    if key == ESC:
+        return '入口', '等待打开主菜单'
+    return '入口', '等待动作后的页面'
+
+
+def stage_note(progress, reason, pending, verified, *, is_flow=True):
+    """停止摘要：阶段、原因、最后确认页、等待的步骤、新帧复核次数、领取是否已发出。"""
+    if not is_flow:
+        reason = f'取帧、窗口或输入检查中断（{reason}）'
+    label = PAGE_LABELS.get(progress.page, '尚未确认') if progress.page else '尚未确认'
+    claim = ('已发出领取，结果未核验，保留待核验记录' if pending else
+             f'已发出领取 {progress.claims} 次，已核验 {verified} 次' if progress.claims else '未发出领取')
+    return (f'{progress.stage}阶段停止：{reason}；最后确认页：{label}；预期：{progress.step}；'
+            f'独立新帧复核 {progress.rechecks}/{progress.budget} 次；{claim}')
+
+
 class DetectiveModule(RewardModule):
     module_id, title, config_key, order = 'detective', '侦探行令', '侦探行令', 50
     mode, page = 'detective', TRACK
+    staged, jitter_retries = True, 2
+    stage_of = staticmethod(stage_of)
+    stage_note = staticmethod(stage_note)
