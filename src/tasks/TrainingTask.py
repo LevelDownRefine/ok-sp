@@ -1,7 +1,7 @@
 """已验证布局的历练，复用战斗入口的窗口检查与配置。默认单场，可按场数和总预算连续挑战。"""
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules import training_run, combat
+from src.daily_flow.modules import training_queue, training_run, combat
 from src.daily_flow.modules.training_nav import prepare
 from src.tasks.CombatTask import CombatTask
 
@@ -11,10 +11,12 @@ class TrainingTask(CombatTask):
         super().__init__(*args, **kwargs)
         self.name = '自动历练（最高已解锁）'
         self.description = ('从大世界、主菜单或历练页开始。自动打最高已解锁难度，默认一场。授权后默认单倍 30 精力，可选双倍 60 精力。'
-                            '可设连续挑战场数、本轮总预算（含首场）和预留精力。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。')
+                            '可设连续挑战场数、本轮总预算（含首场）和预留精力。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。'
+                            '也可编排多个副本的队列，各项共用本轮预算。')
         self.default_config.pop(combat.SINGLE, None)
         self.default_config[combat.ATTACK] = True
         training_run.configure(self)
+        training_queue.configure(self)
 
     def _show_rounds(self, receipt, reason):
         if receipt.planned_runs is None:  # 场数或预算设置未通过，未读出计划场数
@@ -25,6 +27,41 @@ class TrainingTask(CombatTask):
         if reason:
             self.info_set(training_run.STOP, reason)
 
+    def _refuse(self, reason):
+        # 设置无法唯一解析或不允许消费：只写原因，不做任何输入。
+        self.info_set(training_run.ESTIMATE, f'不消耗精力：{reason}')
+        self.info_set(training_run.VERIFIED, '未开始')
+        self.info_set(training_run.STOP, reason)
+        self.info_set('结果', reason)
+
+    def _show_queue(self, report, reason):
+        self.info_set(training_run.VERIFIED, f'{report.verified}/{report.planned}')
+        self.info_set(training_queue.RESULT, report.text())
+        if reason:
+            self.info_set(training_run.STOP, reason)
+
+    def _run_queue(self, native, lease, journal, items):
+        plan = training_queue.estimate(self.config)
+        if plan.reason:
+            self._refuse(plan.reason)
+            return
+        self.info_set(training_run.ESTIMATE, plan.text())
+        self.info_set(training_queue.PLAN, plan.plan_text())
+        report = training_queue.QueueReport.of(items)
+        try:
+            result = training_queue.run_queue(self, native, lease, journal, items, report, prepare=prepare)
+        except training_run.TrainingSkip as error:
+            self._show_queue(report, report.stop or str(error))
+            self.info_set('结果', f'未继续历练队列，{error}')
+            return
+        except Exception as error:
+            # 结果不明、失焦或手动停止：显示逐项进度后照常上抛，不继续下一项，不重试。
+            self._show_queue(report, report.stop or str(error) or type(error).__name__)
+            raise
+        self._show_queue(report, report.stop)
+        self.check_exit_policy()
+        self.info_set('结果', result)
+
     def run(self):
         self.check_exit_policy()
         journal = ActionJournal()
@@ -32,6 +69,14 @@ class TrainingTask(CombatTask):
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()
             try:
+                try:
+                    queue = training_queue.read(self.config)
+                except training_queue.QueueError as error:
+                    self._refuse(str(error))
+                    return
+                if queue:
+                    self._run_queue(native, lease, journal, queue)
+                    return
                 self.info_set(training_run.ESTIMATE, training_run.estimate(self.config).text())
                 target = training_run.training_options.selected(self.config)
                 if target not in training_run.TARGETS:

@@ -917,7 +917,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         starts.add('world')
     view = wait({'battle'} if from_restart else starts, 6)
     if direct_only and expected_energy is None and view.page not in ('prep', 'scroll', 'list'):
-        raise TrainingSkip('一键日常需从历练列表核对直达传送，未接管现场')
+        raise TrainingSkip('需从历练列表核对直达传送，未接管现场')
     baseline = expected_energy if from_restart else view.energy
     start_page = view.page  # 直接从入场页起步时，入场读数与基线是同一帧
     if from_restart:
@@ -1070,30 +1070,21 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     return '历练成功，已显示双倍奖励并退出。未核对库存或剩余精力'
 
 
-def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE, receipt=None, direct_only=False):
-    if target not in TARGETS:
-        raise RuntimeError('当前历练目标未适配，未执行')
-    task.info_set(TARGET, target)
+def open_session(task, native, lease, *, target, settings, navigable=False):
+    """一次连续挑战的取帧与守卫。settings() 在设置变化时抛出；队列每项各开一次，识别与守卫不复制。
+
+    返回的 sample(reward=False, *, leaving=False)：leaving 只在离开上一副本、前往下一项时使用，
+    把上一副本入口的交互提示或靠近画面改按大世界导航识别，不授权对旧副本的任何操作。"""
     gate = FrameGate()
     deadline = monotonic()+min(900, max(10, int(task.config['总超时（秒）'])))
     features = task.executor.feature_set
-    original_rate = cost(task)
-    original_allow = authorized(task)
-    policy = RunPolicy.read(task, daily=direct_only)
-    if receipt is not None:
-        receipt.planned_runs = policy.runs  # 入场前停止时也显示计划场数
     checked = False
 
     def guard():
         lease.assert_valid()
         check_key_runtime(task)
         task.check_exit_policy()
-        if training_options.selected(task.config, daily=direct_only) != target:
-            raise RuntimeError('历练目标已变化，本轮停止')
-        if cost(task) != original_rate or authorized(task) != original_allow:
-            raise RuntimeError('历练倍率或授权变化，本轮停止')
-        if RunPolicy.read(task, daily=direct_only) != policy:
-            raise RuntimeError('历练场数、预算或预留精力变化，本轮停止')
+        settings()
         native.check()
         if monotonic() >= deadline:
             raise RuntimeError('历练任务达到总超时')
@@ -1108,7 +1099,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         if turn_last is not None:
             turn_pending = (label, turn_last, marker_last, [])
 
-    def sample(reward=False):
+    def sample(reward=False, *, leaving=False):
         nonlocal checked, turn_last, turn_pending, marker_last, near_hint
         guard()
         frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
@@ -1138,7 +1129,8 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
                 and not view.reward_recovered):
             near_hint = view.reward_marker
-        if prepare and not reward and view.page == 'unknown':
+        if navigable and not reward and (view.page == 'unknown'
+                                         or leaving and view.page in ('open_prompt', 'gate_walk')):
             from src.daily_flow.modules.training_nav import navigation_scene
             view = navigation_scene(frame, task, features, hit)
         guard()
@@ -1163,20 +1155,45 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
                 task.info_set('历练转向诊断', f'画面比对不可用（{type(exc).__name__}）')
         return view
 
+    return SimpleNamespace(sample=sample, guard=guard, turn_probe=arm_turn_probe)
+
+
+def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE, receipt=None, direct_only=False):
+    if target not in TARGETS:
+        raise RuntimeError('当前历练目标未适配，未执行')
+    task.info_set(TARGET, target)
+
+    def settings():
+        if training_options.selected(task.config, daily=direct_only) != target:
+            raise RuntimeError('历练目标已变化，本轮停止')
+        if cost(task) != original_rate or authorized(task) != original_allow:
+            raise RuntimeError('历练倍率或授权变化，本轮停止')
+        if RunPolicy.read(task, daily=direct_only) != policy:
+            raise RuntimeError('历练场数、预算或预留精力变化，本轮停止')
+
+    # 与拆分前相同的顺序：先取总超时和模板集，再读策略。
+    session = open_session(task, native, lease, target=target, settings=settings,
+                           navigable=prepare is not None)
+    original_rate = cost(task)
+    original_allow = authorized(task)
+    policy = RunPolicy.read(task, daily=direct_only)
+    if receipt is not None:
+        receipt.planned_runs = policy.runs  # 入场前停止时也显示计划场数
     if original_allow and not policy.allows(0):
         raise TrainingSkip('本轮精力预算低于单场费用，未入场' + ('' if direct_only else '；'+TAKEOVER_HINT))
     if prepare:
-        prepare(task, native, lease, journal, sample, guard)
-    return run_rounds(policy, task, native, lease, journal, sample, guard, target=target,
-                      receipt=receipt, direct_only=direct_only, turn_probe=arm_turn_probe)
+        prepare(task, native, lease, journal, session.sample, session.guard)
+    return run_rounds(policy, task, native, lease, journal, session.sample, session.guard, target=target,
+                      receipt=receipt, direct_only=direct_only, turn_probe=session.turn_probe)
 
 
 def run_rounds(policy, task, native, lease, journal, sample, guard, *,
-               target, receipt=None, direct_only=False, turn_probe=None):
+               target, receipt=None, direct_only=False, turn_probe=None, expected_energy=None):
+    """expected_energy：队列中相邻同一副本接续时，上一项末场入场前余额减本场费用；首场即按退回入口再进核对。"""
     if receipt is not None:
         receipt.planned_runs = policy.runs
     results = []
-    expected = None
+    expected = expected_energy
     from_restart = False
     shown = [None]  # 最近一次「历练有效场数」给出的场数
     played = []  # 本轮各场回执；已核验按 receipt.verified 计，与独立入口「本轮核对场数」一致
