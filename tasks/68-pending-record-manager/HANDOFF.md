@@ -1,0 +1,23 @@
+# 交接
+
+- 记录时间：2026-12-20
+- 分支与核对过的提交：feat/pending-record-manager，基于 origin/main aed4a42
+- 一行状态：只读列表、逐笔确认归档和总览入口已实现，临时目录文件操作测试与离屏界面测试通过；未在 Windows 和 OK 界面实机查看
+- 下一步具体动作：维护者在 Windows 跑全量测试；留一条待核验记录运行一键日常，点结果弹窗底部「查看与归档待核验记录」核对列表、取消和归档
+- 阻塞或待维护者决定：
+  - 格式异常、无法读取或超过 64 KB 的记录只列出、不允许在助手内归档（卡面「格式异常时不错误解锁」）；是否需要另给手动处理说明
+  - 旧版 estate-pending.txt 无固定格式：内容可读即按整份内容摘要核对后允许归档，不展示原文；只认出「日期 时间 可获得奖励/当前可领取」时显示操作与时间
+  - 入口只在一键日常结果弹窗出现（有待核验项时）。常驻入口要改 src/config.py 的 custom_tabs 或 src/preview.py，超出本卡边界，未做
+  - docs/unified-daily.md 的「如果出现待核账」一段尚未提到新入口（不在边界）
+- 已做改动：
+  - journal.py：list_pending_records 只读列出 daily-pending.json、-coffee、-vine-shop 和 estate-pending.txt，不触发旧记录迁移；archive_pending_record 须 confirmed=True，持默认窗口租约（任务运行中拒绝），重读比对 sha256，先写「归档中」结果文件，再把原文件原样改名移入 configs/pending-archive/，移入后复核内容，最后结果改为「已归档」；被替换时放回原位并记「已撤回」
+  - report.py：抽出 _safe_parts，新增 record_summary，与 pending_summary 用同一套过滤（操作名、时间、记录文件名）
+  - overview.py：一键日常结果有待核验项时显示链接；PendingRecordsDialog 列表、详情（状态、影响范围、核对方法）、二次确认（默认「否」）后归档所选一笔；无一键清空
+- 已核实结论：
+  - 现有窗口租约是进程内锁；一键日常、活动、历练、自动地产等写记录的任务入口都先取租约。另一个 ok-sp 进程或不经租约的写入无法检测，靠归档前后两次摘要比对兜底
+  - 原有归档先例：红藤新局后移入 vine-shop-history，沿用「改名移入目录、保留内容」做法
+- 跑过的检查与结果：
+  - tests/test_pending_records.py 27 项；WSL 主环境全量 956 项通过（跳过 76），另装 PySide6 + ok-script 的环境离屏全量 956 项通过（跳过 68）
+  - 14 个故意改坏（去摘要比对、去确认、去租约、删除代替移动、先移动后写结果、列表触发迁移、去移入复核、异常记录可归档、摘要带路径、去链接点击、入口常显、取消也归档、租约不释放、类型校验关闭）均被新测试拦下
+- 待验证的假设：Windows 上同盘改名原子、目标已存在时失败；OK 打包后工作目录下 configs/pending-archive 在升级时随 configs 保留
+- 等待的实机反馈：无（本卡证据等级为临时目录文件操作测试和离屏界面测试）
