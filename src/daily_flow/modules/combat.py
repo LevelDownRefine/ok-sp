@@ -40,12 +40,16 @@ DODGE_PARTS = ('combat_dodge_key', 'combat_dodge_text')
 PROMPT_SCALES = (1.0, .95, .9, .85, .8)
 
 
+def _scaled(hit):
+    return getattr(hit, 'scaled', False) is True
+
+
 def _center_prompt(hit, parts, key_box, text_box, key_threshold, text_threshold):
     """中央按键在上、动作字样在下，水平居中对齐。任一部件单独出现都不算提示。
 
     只有声明 scaled 的 hit（frame_hit）才做多比例匹配；旅馆选门等其他调用方仍只匹配原尺寸。
     """
-    for scale in PROMPT_SCALES if getattr(hit, 'scaled', False) is True else (1.0,):
+    for scale in PROMPT_SCALES if _scaled(hit) else (1.0,):
         extra = {} if scale == 1.0 else {'scale': scale}
         key = hit(parts[0], *key_box, threshold=key_threshold, **extra)
         if not key:
@@ -58,8 +62,10 @@ def _center_prompt(hit, parts, key_box, text_box, key_threshold, text_threshold)
 
 def center_parry(hit):
     # 仅匹配固定的鼠标右键图标和下方文字，避开两者之间的角色衣服或火光。
-    # 字样在火光和淡入中常只有 0.55～0.75；非提示画面录像最高约 0.34，故字样门槛取 0.60，图标仍须 0.90。
-    if _center_prompt(hit, PARRY_PARTS, (947, 689, 973, 721), (940, 720, 981, 751), .90, .60):
+    # 战斗循环（frame_hit）：字样在火光和淡入中常只有 0.55～0.75，非提示画面录像最高约 0.34，
+    # 故字样门槛取 0.60，图标仍须 0.90。旅馆选门等原尺寸调用方保持修改前的区域和 0.75 门槛。
+    text = ((940, 720, 981, 751), .60) if _scaled(hit) else ((940, 723, 981, 751), .75)
+    if _center_prompt(hit, PARRY_PARTS, (947, 689, 973, 721), text[0], .90, text[1]):
         return True
     # 保留旧包中已确认的、同时包含图标和文字的亮底和暗底模板。
     return any(hit(name, 920, 668, 1001, 770, threshold=threshold)
@@ -67,9 +73,10 @@ def center_parry(hit):
 
 
 def center_dodge(hit):
-    # 中央「Shift」键帽与下方「闪避」。右侧常驻的 Shift 说明不在搜索区内。
-    # 非提示画面录像中键帽最高约 0.47、字样约 0.49。
-    return _center_prompt(hit, DODGE_PARTS, (922, 686, 998, 724), (936, 721, 985, 750), .80, .60)
+    # 中央「Shift」键帽与下方「闪避」。常驻说明「闪避 [Shift]」在右侧 HUD、字样在键帽左侧，
+    # 靠中央搜索区和「字样在下方」排除。居中出现「键帽在上、闪避在下」的其他界面（如教程）会被误认，未验证。
+    # 非提示画面录像中键帽最高约 0.47、字样约 0.49。只在战斗循环（frame_hit）中启用，旅馆选门不参与。
+    return _scaled(hit) and _center_prompt(hit, DODGE_PARTS, (922, 686, 998, 724), (936, 721, 985, 750), .80, .60)
 
 
 def frame_hit(frame, features):
@@ -216,6 +223,9 @@ class Player:
 ATTACK = '左键长按普攻'
 LOCK_ONCE = '开场按一次中键锁敌（请从未锁定开始）'
 OPTIONAL = {'parry': '右键格挡（时缓中央化解提示）', 'dodge': 'Shift 闪避（需本地预警模板）'}
+# 选项名是已保存配置的键，沿用旧名；是否改名由维护者决定。界面说明写清现状。
+DODGE_DESCRIPTION = ('识别画面中央「Shift」键帽与下方「闪避」字样后短按一次 Shift。识别模板已随包提供，'
+                     '无需本地预警模板；如另有本地预警模板，两者任一命中即响应。闪避是否成功未核验。')
 KEYS = {'lock': ('middle', .05), 'parry': ('right', .045), 'dodge': ('shift', .045), 'ultimate_ready': ('q', .05),
         'skill_ready': ('e', .05), 'attack': ('left', .10)}
 
@@ -229,7 +239,9 @@ def prompt_regions(features, config):
         if name == 'parry' and any(all(features.feature_exists('sp_auto_'+k) for k in group)
                                    for group in (PARRY_PARTS, PARRY_MARKS)):
             continue
-        if name == 'dodge' and all(features.feature_exists('sp_auto_'+k) for k in DODGE_PARTS):
+        # 随包闪避模板齐全时不再要求本地模板；用户自备的本地模板仍会加入，两者任一命中即可。
+        if (name == 'dodge' and not features.feature_exists(key)
+                and all(features.feature_exists('sp_auto_'+k) for k in DODGE_PARTS)):
             continue
         if not features.feature_exists(key):
             raise RuntimeError('缺少已核验的预警模板：'+key)

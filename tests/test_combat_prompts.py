@@ -32,13 +32,13 @@ def fake_hit(found, scaled=True, calls=None):
     if scaled:
         def hit(name, x, y, r, b, threshold=.90, scale=1.0):
             if calls is not None:
-                calls.append((name, scale))
+                calls.append((name, (x, y, r, b), threshold, scale))
             return found.get((name, scale))
         hit.scaled = True
     else:
         def hit(name, x, y, r, b, threshold=.90):
             if calls is not None:
-                calls.append((name, 1.0))
+                calls.append((name, (x, y, r, b), threshold, 1.0))
             return found.get((name, 1.0))
     return hit
 
@@ -68,9 +68,37 @@ class CenterPromptLogicTests(unittest.TestCase):
         self.assertFalse(self.read('dodge', {(key, .85): (960, 706), (word, 1.0): (960, 735)}))
         # 只接受原尺寸的调用方不会收到 scale 参数，也就只认原尺寸提示。
         calls = []
-        self.assertFalse(self.read('dodge', {(key, .85): (960, 706), (word, .85): (960, 732)},
-                                   scaled=False, calls=calls))
-        self.assertEqual({scale for _, scale in calls}, {1.0})
+        self.assertFalse(self.read('parry', {(combat.PARRY_PARTS[0], .85): (960, 706)}, scaled=False, calls=calls))
+        self.assertEqual({call[-1] for call in calls}, {1.0})
+
+    def test_dodge_search_stays_in_the_centre_away_from_the_hud_hint(self):
+        # 常驻说明「闪避 [Shift]」在 x≈1750–1850、y≈625–645。中央搜索区须远离它，且字样区只在键帽下方。
+        calls = []
+        self.read('dodge', {}, calls=calls)
+        self.assertEqual(len(calls), len(combat.PROMPT_SCALES))
+        key, word = combat.DODGE_PARTS
+        calls = []
+        self.read('dodge', {(key, s): KEY for s in combat.PROMPT_SCALES}, calls=calls)
+        for name, (x, y, r, b), _, _ in calls:
+            self.assertTrue(900 <= x and r <= 1020 and 680 <= y and b <= 760, (name, x, y, r, b))
+            if name == word:
+                self.assertGreater(y, KEY[1]+10)
+
+    def test_unscaled_callers_keep_the_previous_parry_check_and_skip_dodge(self):
+        # 旅馆选门的 detector 只用原尺寸 hit：化解的调用参数须与修改前一致，闪避识别不参与。
+        icon, word = combat.PARRY_PARTS
+        calls = []
+        self.assertTrue(self.read('parry', {(icon, 1.0): KEY, (word, 1.0): (960, 737)}, scaled=False, calls=calls))
+        self.assertEqual(calls, [(icon, (947, 689, 973, 721), .90, 1.0), (word, (940, 723, 981, 751), .75, 1.0)])
+        calls = []
+        self.assertFalse(self.read('parry', {(icon, 1.0): KEY}, scaled=False, calls=calls))
+        self.assertEqual(calls, [(icon, (947, 689, 973, 721), .90, 1.0), (word, (940, 723, 981, 751), .75, 1.0),
+                                 (combat.PARRY_MARKS[0], (920, 668, 1001, 770), .94, 1.0),
+                                 (combat.PARRY_MARKS[1], (920, 668, 1001, 770), .88, 1.0)])
+        calls = []
+        key, word = combat.DODGE_PARTS
+        self.assertFalse(self.read('dodge', {(key, 1.0): KEY, (word, 1.0): TEXT['dodge']}, scaled=False, calls=calls))
+        self.assertEqual(calls, [])
 
     def test_parry_keeps_combined_marker_fallback(self):
         self.assertTrue(self.read('parry', {(combat.PARRY_MARKS[1], 1.0): (960, 720)}))
@@ -101,6 +129,17 @@ class PlayerPromptTests(unittest.TestCase):
         self.assertEqual(result['page'], 'combat')
         self.assertFalse(result['dodge'] or result['parry'])
 
+    def test_local_prompt_template_and_center_dodge_are_alternatives(self):
+        local = {'dodge': (882, 632, 958, 698)}
+        found = {(k, 1.0): v for k, v in self.HUD.items()}
+        config = SimpleNamespace(config={combat.OPTIONAL['dodge']: True})
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        only_local = {**found, ('combat_dodge_prompt', 1.0): (920, 665), ('combat_shift_key', 1.0): (1823, 634)}
+        self.assertTrue(combat.Player(local).step(frame, config, fake_hit(only_local))['dodge'])
+        key, word = combat.DODGE_PARTS
+        only_center = {**found, (key, 1.0): KEY, (word, 1.0): TEXT['dodge']}
+        self.assertTrue(combat.Player(local).step(frame, config, fake_hit(only_center))['dodge'])
+
     def test_both_center_prompts_in_one_frame_are_a_conflict(self):
         seen = dict(zip(combat.DODGE_PARTS, (KEY, TEXT['dodge'])))
         seen.update(zip(combat.PARRY_PARTS, (KEY, TEXT['parry'])))
@@ -119,10 +158,26 @@ class PromptRegionCompatTests(unittest.TestCase):
         self.assertEqual(combat.prompt_regions(self.features(packaged), option), {})
         with self.assertRaises(RuntimeError):
             combat.prompt_regions(self.features(set()), option)
-        # 旧的本地预警模板仍然可用。
-        local = combat.prompt_regions(self.features({'sp_auto_combat_dodge_prompt'}), option)
-        self.assertEqual(local, {'dodge': (882, 632, 958, 698)})
+        # 用户自备的本地预警模板仍会使用：单独存在时是唯一来源，与随包模板并存时两者任一命中即可。
+        for names in ({'sp_auto_combat_dodge_prompt'}, packaged | {'sp_auto_combat_dodge_prompt'}):
+            local = combat.prompt_regions(self.features(names), option)
+            self.assertEqual(local, {'dodge': (882, 632, 958, 698)})
         self.assertEqual(combat.prompt_regions(self.features(set()), {}), {})
+
+
+@unittest.skipIf(combat is None, '需要 NumPy 和 OpenCV')
+class DodgeOptionTextTests(unittest.TestCase):
+    def test_option_key_kept_and_description_is_accurate(self):
+        from unittest.mock import patch
+        from tests.test_combat_task_entry import FakeBaseTask, load_entry
+        # 选项名是已保存配置的键，保持不变；界面说明另行写清随包模板与本地模板的关系。
+        self.assertEqual(combat.OPTIONAL['dodge'], 'Shift 闪避（需本地预警模板）')
+        with patch.object(FakeBaseTask, 'config_description', {}, create=True):
+            task = load_entry().CombatTask()
+            text = task.config_description[combat.OPTIONAL['dodge']]
+        self.assertIs(task.default_config[combat.OPTIONAL['dodge']], False)
+        self.assertIn('已随包', text)
+        self.assertIn('本地', text)
 
 
 @unittest.skipIf(combat is None, '需要 NumPy 和 OpenCV')
@@ -205,10 +260,6 @@ class PackagedTemplateTests(unittest.TestCase):
         frame = self.background('blue')
         _paste(frame, self.mats['combat_dodge_text'], TEXT['dodge'])
         cases['word_only'] = frame
-        frame = self.background('blue')
-        _paste(frame, self.mats['combat_shift_key'], KEY)
-        _paste(frame, self.mats['combat_dodge_text'], TEXT['dodge'])
-        cases['resident_shift_moved_to_center'] = frame
         frame = self.background('red')
         cv2.ellipse(frame, (900, 720), (90, 140), 0, -60, 60, (255, 255, 255), 9)  # 白色弧光
         cv2.circle(frame, (962, 704), 11, (250, 250, 250), 2)  # 锁定点
@@ -222,11 +273,29 @@ class PackagedTemplateTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.read(frame), (False, False))
 
-    def test_hud_side_shift_hint_is_outside_the_center_search(self):
+    def test_resident_hud_hint_layout_does_not_trigger(self):
+        # 常驻说明「闪避 [Shift]」：录像第 740 帧键帽约在 (1799,625) 起、50×21，与 dodge_key 的 0.8 倍匹配 0.973，
+        # 字样在键帽左侧。这里用两张随包模板的 0.8 倍合成同尺寸的常驻说明。真正起作用的是两层位置约束：
+        # 键帽只在中央搜索区内找；字样只在键帽正下方的区域找，且须水平对齐、位于下方 22–37 像素。
+        hud_key, hud_word = (1824, 635), (1773, 634)
         frame = self.background('blue')
-        _paste(frame, self.mats['combat_shift_key'], (1827, 634))
-        _paste(frame, self.mats['combat_dodge_text'], (1827, 664))
-        self.assertEqual(self.read(frame), (False, False))
+        _paste(frame, self.mats['combat_dodge_key'], hud_key, .8)
+        _paste(frame, self.mats['combat_dodge_text'], hud_word, .8)
+        self.assertEqual(self.read(frame), (False, False), '常驻位置在中央搜索区外')
+        frame = self.background('blue')
+        _paste(frame, self.mats['combat_dodge_key'], KEY, .8)
+        _paste(frame, self.mats['combat_dodge_text'], (KEY[0]-51, KEY[1]-1), .8)
+        self.assertEqual(self.read(frame), (False, False), '字样在键帽左侧而非下方')
+        frame = self.background('blue')
+        _paste(frame, self.mats['combat_dodge_key'], KEY, .8)
+        self.assertEqual(self.read(frame), (False, False), '只有键帽')
+
+    def test_known_limit_centre_keycap_above_word_triggers(self):
+        # 已知局限（未在实机验证）：任何居中显示「键帽在上、闪避在下」的界面（如教程）都会被当成闪避提示。
+        frame = self.background('blue')
+        _paste(frame, self.mats['combat_dodge_key'], (KEY[0], KEY[1]+1), .8)
+        _paste(frame, self.mats['combat_dodge_text'], (KEY[0], KEY[1]+25), .8)
+        self.assertEqual(self.read(frame), (False, True))
 
 
 @unittest.skipIf(combat is None, '需要 NumPy 和 OpenCV')
