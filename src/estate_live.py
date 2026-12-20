@@ -283,6 +283,73 @@ class LiveInput(PynputInteraction):
     def hotel_turn(self, direction, guard):
         return self._turn_relative(hotel_turn_delta(direction), guard)
 
+    def hotel_turn_step(self, step, guard):
+        """按相对步长分片平滑转动旅馆视角；每片<=60且间隔20ms落入引擎线性区，撞边先安全回位再续发。"""
+        if type(step) is not int or step == 0 or abs(step) > 1600 or not supported_size(self.size):
+            raise RuntimeError('旅馆视角步长或尺寸不明')
+        import win32con
+        w, h = self.size
+        scaled = round(step * w / 1920)
+        if scaled == 0:
+            scaled = 1 if step > 0 else -1
+        max_chunk = max(1, round(60 * w / 1920))
+        sign = 1 if scaled > 0 else -1
+        remaining = abs(scaled)
+        chunks = []
+        while remaining > 0:
+            part = min(remaining, max_chunk)
+            chunks.append(sign * part)
+            remaining -= part
+        self.point = None
+
+        def near(first, second):
+            return all(abs(x-y) <= 5 for x, y in zip(first, second))
+
+        def inspect_cursor():
+            guard()
+            self.clickable()
+            pos = win32gui.GetCursorPos()
+            x, y = win32gui.ScreenToClient(self.target, pos)
+            if not (0 <= x < w and 0 <= y < h):
+                raise RuntimeError('鼠标已离开游戏客户区，未调整视角')
+            if win32gui.WindowFromPoint(pos) != self.target:
+                raise RuntimeError('鼠标所在位置被其他窗口遮挡，未调整视角')
+            return pos, x
+
+        for i, chunk in enumerate(chunks):
+            pos, x = inspect_cursor()
+            if not 0 <= x + chunk < w:
+                launch = (w // 4 if chunk > 0 else (w * 3) // 4, h // 2)
+                dest = win32gui.ClientToScreen(self.target, launch)
+                if (self.capture.hwnd_window is not self.hwnd_window
+                        or tuple(self.capture.get_abs_cords(*launch)) != dest):
+                    raise RuntimeError('鼠标回中坐标核对失败，未调整视角')
+                if not near(inspect_cursor()[0], pos) or win32gui.WindowFromPoint(dest) != self.target:
+                    raise RuntimeError('鼠标位置变化或回中点被遮挡，未调整视角')
+                self.move(*launch)
+                pos, x = inspect_cursor()
+                if not near(pos, dest):
+                    raise RuntimeError('鼠标回中未确认，未继续调整视角')
+
+            actual, actual_x = inspect_cursor()
+            if not near(actual, pos):
+                raise RuntimeError('校验期间鼠标位置变化超过 5 像素，未调整视角')
+            if not 0 <= actual_x + chunk < w:
+                return 'edge_retry'
+            if win32gui.WindowFromPoint((actual[0] + chunk, actual[1])) != self.target:
+                raise RuntimeError('转向落点被其他窗口遮挡，未调整视角')
+            win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, chunk, 0, 0, 0)
+            guard()
+            if i + 1 < len(chunks):
+                time.sleep(.016)
+        return 'turned'
+
+    def hotel_steer(self, step, guard):
+        """按住 W 走门期间的轻量单次水平纠偏（<=60），无 sleep 阻塞。"""
+        if type(step) is not int or step == 0 or abs(step) > 60 or not supported_size(self.size):
+            raise RuntimeError('旅馆行进微调步长或尺寸不明')
+        return self.hotel_turn_step(step, guard)
+
     def _turn_relative(self, step, guard):
         if not supported_size(self.size):
             raise RuntimeError('视角调整尺寸不明')
@@ -386,11 +453,11 @@ class LiveInput(PynputInteraction):
     def activity_keys(self, keys, seconds, guard, release_when=None):
         if keys == ('space',):
             allowed = seconds in (.07, .95) or (seconds == 1.1 and release_when is not None)
-        elif keys == ('f',):
+        elif keys in (('f',), ('1',), ('2',), ('3',)):
             allowed = seconds == .06 and release_when is None
         elif keys in (('a',), ('d',)):
             allowed = seconds == .12 and release_when is None
-        elif keys == ('w',) and release_when is not None:
+        elif keys in (('w',), ('w', 'a'), ('w', 'd')) and release_when is not None:
             allowed = callable(release_when) and 0 < seconds <= 6.
         else:
             allowed = keys in (('w',), ('w', 'a'), ('w', 'd'), ('w', 'shift')) and 0 < seconds <= .12
@@ -402,8 +469,33 @@ class LiveInput(PynputInteraction):
         self.point = None
         guard()
         self.clickable()
-        watched = (32, 65, 68, 70, 87, 83) if keys == ('s',) else (32, 65, 68, 70, 87)
-        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in watched):
+        manual = (32, 65, 68, 70, 87, 83) if keys == ('s',) else (32, 65, 68, 70, 87)
+        if keys in (('1',), ('2',), ('3',), ('f',)):
+            manual += (49, 50, 51, 16, 17, 18)
+        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in manual):
             raise RuntimeError('检测到手动按键，停止活动输入')
         from src.daily_flow.key_runtime import hold_keys
+        if keys in (('w','a'), ('w','d')) and release_when is not None:
+            # W 先按后松。侧向只参与起步，异常路径两键独立释放。
+            from contextlib import ExitStack
+            with ExitStack() as held:
+                keyboard,code = self._key_controller('w')
+                guard()
+                held.callback(keyboard.release,code)
+                keyboard.press(code)
+                end = time.monotonic()+seconds
+                side = held.enter_context(ExitStack())
+                keyboard,code = self._key_controller(keys[1])
+                guard()
+                side.callback(keyboard.release,code)
+                keyboard.press(code)
+                until = time.monotonic()+.065
+                while time.monotonic()<end:
+                    guard()
+                    if time.monotonic()>=until:
+                        side.close()
+                    if release_when():
+                        break
+                    time.sleep(.005)
+            return
         hold_keys(self._key_controller, keys, seconds, guard, release_when)

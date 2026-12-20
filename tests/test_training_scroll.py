@@ -73,6 +73,24 @@ class TrainingScrollTests(unittest.TestCase):
             self.assertEqual(seen, [None,(691,965)])
             click.assert_called_once()
 
+    def test_hotel_side_pulse_releases_while_forward_continues_and_on_failure(self):
+        keyboard = Mock()
+        self.native._key_controller = lambda key: (keyboard, key)
+        ticks = iter(range(100))
+        live.time.monotonic = lambda: next(ticks) * .02
+        def check():
+            if keyboard.release.called:
+                keyboard.release.assert_called_once_with('d')
+                return True
+            return False
+        self.native.activity_keys(('w','d'), .5, self.guard, release_when=check)
+        expected = [('press', 'w'), ('press', 'd'), ('release', 'd'), ('release', 'w')]
+        self.assertEqual([(k,args[0]) for k,args,_ in keyboard.method_calls],expected)
+        keyboard.reset_mock()
+        with self.assertRaises(RuntimeError):
+            self.native.activity_keys(('w','d'), .5, self.guard, release_when=Mock(side_effect=RuntimeError))
+        self.assertEqual([(k,args[0]) for k,args,_ in keyboard.method_calls],expected)
+
     def test_tracked_walk_releases_on_interruption_and_rejects_unguarded_long_press(self):
         from src.daily_flow.modules.hotel import _walk
         import numpy as np
@@ -129,6 +147,76 @@ class TrainingScrollTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.native.hotel_turn('right_small', self.guard)
             self.assertEqual(send.call_count, 5)
+
+    def test_hotel_turn_step_chunks_large_turn_and_recenters_near_edge(self):
+        self.mouse.position = (1210, 665)  # client (960, 540)
+        with patch.object(live.win32gui, 'ScreenToClient',
+                          side_effect=lambda _, p: (p[0]-250, p[1]-125)), \
+             patch.object(live.win32api, 'mouse_event') as send:
+            self.assertEqual(self.native.hotel_turn_step(160, self.guard), 'turned')
+            self.assertEqual([call.args[1] for call in send.call_args_list], [60, 60, 40])
+
+            send.reset_mock()
+            self.mouse.position = (2130, 665)  # client (1880, 540), 1880+60 >= 1920
+            self.assertEqual(self.native.hotel_turn_step(60, self.guard), 'turned')
+            self.assertEqual(self.mouse.position, (730, 665))  # recentered to client (480, 540)
+            self.assertEqual([call.args[1] for call in send.call_args_list], [60])
+
+            send.reset_mock()
+            self.assertEqual(self.native.hotel_steer(-40, self.guard), 'turned')
+            self.assertEqual([call.args[1] for call in send.call_args_list], [-40])
+            for bad in (0, 61, -61, True, 20.5):
+                with self.assertRaises(RuntimeError):
+                    self.native.hotel_steer(bad, self.guard)
+
+            for bad in (0, 1601, -1601, True, 50.5):
+                with self.assertRaises(RuntimeError):
+                    self.native.hotel_turn_step(bad, self.guard)
+
+            self.focus.return_value = 93
+            with self.assertRaises(RuntimeError):
+                self.native.hotel_turn_step(60, self.guard)
+            self.assertEqual(send.call_count, 1)
+
+    def test_walk_steers_gently_while_holding_w_without_releasing(self):
+        import numpy as np
+        from src.daily_flow.modules.hotel import _walk
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        action = ('靠近战斗门', 'w')
+        steered = []
+        now = [0.0]
+
+        class FakeTrack:
+            portal = None
+            reason = ''
+            y = 280
+            def __init__(self):
+                self.xs = [965, 910, 1085]
+                self.x = 965
+            def follow(self, _f, walking=False):
+                self.x = self.xs.pop(0)
+                return action if self.xs else None
+
+        track = FakeTrack()
+        self.native.capture.get_frame_for_probe = Mock(
+            side_effect=lambda _: np.zeros((1080, 1920, 3), dtype=np.uint8)
+        )
+        self.native.hotel_steer = lambda delta, guard: steered.append(delta) or 'turned'
+
+        def fake_keys(keys, seconds, guard, release_when=None):
+            for _ in range(3):
+                now[0] += 0.1
+                if release_when():
+                    break
+
+        with patch.object(self.native, 'activity_keys', side_effect=fake_keys), \
+             patch('src.daily_flow.modules.hotel.monotonic', side_effect=lambda: now[0]):
+            _walk(self.native, self.guard, track, action, 6.0)
+        # 仅在偏移 +55px (>=35) 时微调，偏移 +15px (<35) 时不微调
+        self.assertEqual(len(steered), 1)
+        self.assertGreater(steered[0], 0)
+        self.assertLessEqual(steered[0], 55)
 
     def test_rejects_card_action_area_other_sizes_and_wgc_mismatch(self):
         for point in ((1240, 672), (800, 812), (1160., 672), None):
