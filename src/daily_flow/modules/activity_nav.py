@@ -97,7 +97,8 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
         if key == 'ready':
             return
         # 动画时位置可能微移。只在连续两帧一致后派发一次，移动每段都需新证据。
-        if current != previous:
+        # 咖啡纠偏容许同一柜台 1–几像素的识别抖动；判断进展用最新一帧的位置。
+        if not (current == previous or align and coffee_nav.steady(previous, current)):
             previous = current
             continue
         problem = align and align.check(key, target, monotonic())

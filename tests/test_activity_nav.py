@@ -103,6 +103,11 @@ class CoffeeAlignScenarioTests(unittest.TestCase):
                 r = self.run_case(name)
                 self.assertTrue(r['ready'], r)
                 self.assertEqual(r['inputs'], [side]*3+['w']*6)
+        for name, side in (('左偏识别抖动 1 像素', 'a'), ('右偏识别抖动 1 像素', 'd')):
+            with self.subTest(name=name):
+                r = self.run_case(name)
+                self.assertTrue(r['ready'], r)
+                self.assertEqual(r['inputs'], [side]*3+['w']*6)
         r = self.run_case('前进中偏出后再对正')
         self.assertTrue(r['ready'], r)
         self.assertEqual(r['inputs'], ['w', 'w', 'w', 'd', 'w', 'w', 'w'])
@@ -120,8 +125,22 @@ class CoffeeAlignScenarioTests(unittest.TestCase):
                 self.assertEqual(r['inputs'], inputs)
                 self.assertIn(cause, r['status'])
 
+    def test_jitter_keeps_crossing_growth_and_stall_protection(self):
+        from tests import coffee_align_sim as sim
+        for lateral, side in ((-1., 'a'), (1., 'd')):
+            for kwargs, inputs, cause in (({'strafe_gain': 0.}, [side]*2, '无进展'),
+                                          ({'strafe_gain': -1.}, [side], '偏差增大'),
+                                          ({'strafe': 2.}, [side], '越过正前方'),
+                                          ({'strafe': .06}, [side]*6, '已达 6 次'),
+                                          ({'hide_after': {1: 400}}, [side], '未确认下一步')):
+                with self.subTest(side=side, **{k: str(v) for k, v in kwargs.items()}):
+                    r = sim.run(sim.World(lateral, jitter=True, **kwargs))
+                    self.assertEqual((r['wrong'], r['violations']), (0, 0), r)
+                    self.assertEqual(r['inputs'], inputs, r)
+                    self.assertIn(cause, r['status'])
+
     def test_wrong_target_or_partial_prompt_never_walks_blind(self):
-        for name in ('错列（店名不在杯下）', '远近标记指向两处'):
+        for name in ('错列（店名不在杯下）', '远近标记指向两处', '正对但另一套标记指向别处'):
             with self.subTest(name=name):
                 r = self.run_case(name)
                 self.assertEqual(r['inputs'], [])

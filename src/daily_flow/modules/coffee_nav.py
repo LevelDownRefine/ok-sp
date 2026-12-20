@@ -10,6 +10,8 @@ CENTER = (807, 855)
 # 横移后至少靠近的像素数、连续无进展次数、纠偏总次数与总秒数。
 WIDE = (431, 200, 1231, 488)
 STALL_PX, STALL_CAP, ALIGN_CAP, ALIGN_SECONDS = 6, 2, 6, 30
+# 静止画面中同一柜台的识别抖动（像素）：连续两帧在此范围内且方向相同即视为稳定。AI 默认值。
+STEADY_PX = 4
 
 
 def step(frame, task, hit):
@@ -39,27 +41,20 @@ def step(frame, task, hit):
             return 'ready', None
         return None
 
-    # 角色和镜头高度会让整块标记上下移动。保留正对柜台的横向范围，店名跟随杯子找。
-    for suffix in ('', '_near'):
-        cup = hit('coffee_nav_cup'+suffix, 731, 200, 915, 488, threshold=.85)
-        if not cup or not CENTER[0] <= cup[0] <= CENTER[1]:
-            continue
-        if _counter(hit, suffix, cup):
-            return 'approach', 'w'
-
-    # 未正对时在更宽的范围找同一柜台。远近两套标记都要杯子与店名同列，且彼此指向同一列；
-    # 错列、遮挡或两套标记不一致时不纠偏。
-    found = []
+    # 角色和镜头高度会让整块标记上下移动，店名跟随杯子找。远近两套标记都在同一宽范围里找，
+    # 先核对全部可见候选，再决定前进或纠偏：只有一个可靠柜台时才移动。
+    reliable, loose = [], []
     for suffix in ('', '_near'):
         cup = hit('coffee_nav_cup'+suffix, *WIDE, threshold=.85)
-        if not cup:
-            continue
-        if not _counter(hit, suffix, cup):
-            return None
-        found.append(cup[0])
-    if not found or max(found)-min(found) > 8 or CENTER[0] <= found[0] <= CENTER[1]:
+        if cup:
+            (reliable if _counter(hit, suffix, cup) else loose).append(cup[0])
+    # 另一套模板指向别处（无论店名是否对得上）都视为第二个目标，停止。
+    # 同列但店名对不上的杯子是同一柜台换了比例，沿用原来的容忍。
+    if not reliable or any(abs(x-reliable[0]) > 8 for x in reliable+loose):
         return None
-    x = found[0]
+    x = reliable[0]
+    if CENTER[0] <= x <= CENTER[1]:
+        return 'approach', 'w'
     # 柜台在正前方左侧时向左横移，右侧时向右横移，画面中的柜台随之移回正前方。
     return 'align', ('a' if x < CENTER[0] else 'd', x)
 
@@ -68,6 +63,16 @@ def _counter(hit, suffix, cup):
     x, y = cup
     text = hit('coffee_nav_counter'+suffix, x-58, y+30, x+58, y+92, threshold=.82)
     return bool(text and abs(x-text[0]) <= 8 and 53 <= text[1]-y <= 69)
+
+
+def steady(previous, current):
+    """纠偏时连续两帧是否指向同一柜台：方向相同、横坐标相差不超过 STEADY_PX。其余情况仍要求完全一致。"""
+    if current == previous:
+        return True
+    if not (previous and current and previous[0] == current[0] == 'align'):
+        return False
+    (side0, x0), (side1, x1) = previous[1], current[1]
+    return side0 == side1 and abs(x0-x1) <= STEADY_PX
 
 
 def offset(x):

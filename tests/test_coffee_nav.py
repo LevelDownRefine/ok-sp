@@ -90,11 +90,40 @@ class CoffeeNavTests(unittest.TestCase):
                                            'coffee_nav_counter_near': (759, 418)}, False))
         self.assertIsNone(self.step(far | {'coffee_nav_cup_near': (900, 358),
                                            'coffee_nav_counter_near': (899, 418)}, False))
-        # 另一套只有杯子、店名错列，同样视为冲突。
-        self.assertIsNone(self.step(far | {'coffee_nav_cup_near': (700, 358),
-                                           'coffee_nav_counter_near': (740, 418)}, False))
+        # 另一套的杯子在别的列（店名对不上也算），视为第二个目标。
+        self.assertIsNone(self.step(far | {'coffee_nav_cup_near': (900, 358),
+                                           'coffee_nav_counter_near': (940, 418)}, False))
+        # 同列但另一套店名对不上：同一柜台换了比例，沿用原来的容忍。
+        self.assertEqual(self.step(far | {'coffee_nav_cup_near': (700, 358),
+                                          'coffee_nav_counter_near': (740, 418)}, False), ('align', ('a', 700)))
         self.assertEqual(self.step(far | {'coffee_nav_cup_near': (704, 358),
                                           'coffee_nav_counter_near': (703, 418)}, False), ('align', ('a', 700)))
+
+    def test_centered_counter_with_a_second_candidate_never_walks(self):
+        centred = {'hud_h': (335, 55), 'coffee_nav_cup': (831, 375), 'coffee_nav_counter': (830, 433)}
+        self.assertEqual(self.step(centred), ('approach', 'w'))
+        for other in ((891, 358), (700, 358), (1150, 358)):
+            with self.subTest(other=other):
+                x, y = other
+                self.assertIsNone(self.step(centred | {'coffee_nav_cup_near': other,
+                                                       'coffee_nav_counter_near': (x-1, y+60)}, False))
+                self.assertIsNone(self.step(centred | {'coffee_nav_cup_near': other}, False))
+        # 同列的另一套标记仍沿原路径前进。
+        self.assertEqual(self.step(centred | {'coffee_nav_cup_near': (834, 358),
+                                              'coffee_nav_counter_near': (833, 418)}), ('approach', 'w'))
+        self.assertEqual(self.step(centred | {'coffee_nav_cup_near': (834, 358)}), ('approach', 'w'))
+
+
+class SteadyTests(unittest.TestCase):
+    def test_only_same_side_small_jitter_counts_as_the_same_frame(self):
+        self.assertTrue(nav.steady(('align', ('a', 700)), ('align', ('a', 701))))
+        self.assertTrue(nav.steady(('align', ('d', 960)), ('align', ('d', 960-nav.STEADY_PX))))
+        self.assertFalse(nav.steady(('align', ('d', 960)), ('align', ('d', 959-nav.STEADY_PX))))
+        self.assertFalse(nav.steady(('align', ('a', 806)), ('align', ('d', 856))))
+        self.assertFalse(nav.steady(None, ('align', ('a', 700))))
+        self.assertFalse(nav.steady(('approach', 'w'), ('align', ('a', 806))))
+        self.assertFalse(nav.steady(('travel', (1618, 988)), ('travel', (1619, 988))))
+        self.assertTrue(nav.steady(('approach', 'w'), ('approach', 'w')))
 
 
 class AlignerTests(unittest.TestCase):

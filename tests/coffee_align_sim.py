@@ -56,6 +56,8 @@ class World:
     mismatch: bool = False            # 店名与杯子错列
     conflict: bool = False            # 远近两套标记指向不同柜台
     partial_prompt: bool = False      # 只看到 F 键，看不到完整提示
+    jitter: bool = False              # 每隔一帧杯子与店名横坐标同时 +1（识别抖动）
+    frames: int = 0
     on_map: bool = True
     clock: float = 0.
     inputs: list = field(default_factory=list)
@@ -83,7 +85,8 @@ class World:
             else:
                 near = self.depth < 3
                 suffix, y = ('_near', NEAR_Y) if near else ('', CUP_Y)
-                x = self.x()
+                self.frames += 1
+                x = self.x() + (self.jitter and self.frames % 2)
                 hits['coffee_nav_cup'+suffix] = (x, y)
                 hits['coffee_nav_counter'+suffix] = (x+(30 if self.mismatch else -1), y+58)
                 if self.conflict:
@@ -194,6 +197,8 @@ SCENARIOS = {
     '纠偏中长时间丢标': lambda: World(-1., hide_after={1: 400}),
     '前进中偏出后再对正': lambda: World(.15, strafe=.1),
     '纠偏步长过小（次数上限）': lambda: World(-1., strafe=.06),
+    '左偏识别抖动 1 像素': lambda: World(-1., jitter=True),
+    '右偏识别抖动 1 像素': lambda: World(1., jitter=True),
     '左偏无进展': lambda: World(-1., strafe_gain=0.),
     '右偏无进展': lambda: World(1., strafe_gain=0.),
     '左偏偏差增大': lambda: World(-1., strafe_gain=-1.),
@@ -202,6 +207,7 @@ SCENARIOS = {
     '右偏越过目标': lambda: World(.5, strafe=1.4),
     '错列（店名不在杯下）': lambda: World(-1., mismatch=True),
     '远近标记指向两处': lambda: World(-1., conflict=True),
+    '正对但另一套标记指向别处': lambda: World(0., conflict=True),
     '只见部分交互提示': lambda: World(0., partial_prompt=True),
 }
 
