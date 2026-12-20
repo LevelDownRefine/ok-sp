@@ -17,7 +17,9 @@ import re
 from src.config import GAME_EXE, VERSION, game_window
 from src.resolution import unsupported_reason
 
-PASS, FAIL, UNCHECKED, UNKNOWN, INFO = '通过', '异常', '未检查', '未知', '参考'
+PASS, FAIL, SUSPECT, UNCHECKED, UNKNOWN, INFO = '通过', '异常', '可能异常', '未检查', '未知', '参考'
+HIGH_INTEGRITY = 0x3000  # 管理员（高完整性）级别
+TEMPLATE_NAME = r'sp_auto_[a-zA-Z0-9_]+_1920x1080_\d+_\d+\.png'  # 与 tools/verify_release.py 一致
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_DIR = ROOT / 'assets' / 'templates'
@@ -37,6 +39,7 @@ class Templates:
     mismatched: int = 0
     manifest: str = 'ok'        # ok / missing / unreadable
     audited: object = None      # True / False / None（无法对照审核摘要）
+    extra: int = 0              # 目录里清单外的文件（可能是本机自建模板，不随包分发）
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,10 @@ class Snapshot:
     process_count: object = None
     candidates: object = None
     minimized: object = None
-    covered: object = None
+    covered: object = None      # 被他人置顶窗口挡住的抽查点
+    behind: object = None       # 在他人非置顶窗口之下的抽查点（游戏不在前台）
+    own_hits: object = None     # 命中助手自身窗口的抽查点，忽略
+    unclear: object = None      # 没有命中任何窗口的抽查点（可能在屏幕外）
     samples: int = len(SAMPLE_POINTS)
     game_level: object = None
     helper_level: object = None
@@ -78,9 +84,15 @@ class Report:
         return tuple(item for item in self.items if item.status == FAIL)
 
     @property
+    def suspects(self):
+        return tuple(item for item in self.items if item.status == SUSPECT)
+
+    @property
     def overall(self):
-        if self.failures:
-            return f'发现 {len(self.failures)} 项异常'
+        parts = [f'{len(group)} 项{name}' for group, name in ((self.failures, '异常'), (self.suspects, '可能异常'))
+                 if group]
+        if parts:
+            return '发现 ' + '、'.join(parts)
         if any(item.status in (UNCHECKED, UNKNOWN) for item in self.items):
             return '未发现异常，部分项目未检查或未知'
         return '全部通过'
@@ -134,20 +146,34 @@ def _state_item(s, ready):
     if s.minimized is True:
         return Item('state', '窗口状态', FAIL, '已最小化',
                     '手动还原游戏窗口（自检不会替你切换或还原窗口），然后重新检测。')
-    covered = _count(s.covered)
+    covered, behind, own, unclear = (_count(s.covered), _count(s.behind) or 0, _count(s.own_hits) or 0,
+                                     _count(s.unclear) or 0)
     if s.minimized is not False or covered is None:
         return Item('state', '窗口状态', UNKNOWN, '未能完成遮挡抽查')
+    note = f'；{own} 个为助手自身窗口，已忽略' if own else ''
     if covered:
-        return Item('state', '窗口状态', FAIL, f'客户区 {s.samples} 个抽查点中有 {covered} 个被其他窗口遮挡或在屏幕外',
-                    '把游戏窗口完整放在屏幕内，移开置顶的悬浮窗、录屏或聊天窗口，然后重新检测。'
-                    '遮挡时自动任务会在输入前停止。')
-    return Item('state', '窗口状态', PASS, f'未最小化，{s.samples} 个抽查点均为游戏窗口')
+        return Item('state', '窗口状态', FAIL,
+                    f'客户区 {s.samples} 个抽查点中有 {covered} 个被其他程序的置顶窗口遮挡{note}',
+                    '关闭或移开置顶的悬浮窗、录屏控制条、聊天浮窗等，然后重新检测。'
+                    '游戏切到前台也挡不住置顶窗口，自动任务会在输入前停止。')
+    if behind or unclear:
+        parts = ([f'{behind} 个在其他窗口之下（非置顶）'] if behind else []) + (
+            [f'{unclear} 个未命中任何窗口（可能在屏幕外）'] if unclear else [])
+        return Item('state', '窗口状态', INFO, f'未最小化；{s.samples} 个抽查点中' + '，'.join(parts) + note,
+                    ('游戏不在前台时这属正常，任务开始时会请求游戏切到前台一次。' if behind else '')
+                    + ('如果游戏窗口有部分在屏幕外，请把它移回屏幕内。' if unclear else ''))
+    return Item('state', '窗口状态', PASS, f'未最小化，{s.samples - own} 个抽查点为游戏窗口{note}' if own
+                else f'未最小化，{s.samples} 个抽查点均为游戏窗口')
 
 
 def _level_item(s, ready):
     if not ready:
         return Item('level', '权限级别', UNCHECKED, '未找到唯一的游戏窗口')
     game, helper = _count(s.game_level), _count(s.helper_level)
+    if game is None and helper is not None and helper < HIGH_INTEGRITY:
+        # 未在 Windows 实测：非管理员进程通常读不到管理员进程的令牌。只判「可能」，不判异常。
+        return Item('level', '权限级别', SUSPECT, '无法读取游戏的权限级别，且助手未以管理员身份运行；游戏可能以更高权限运行',
+                    '退出助手，右键 ok-sp.exe 选择「以管理员身份运行」，然后重新检测。助手不会自动提权。')
     if game is None or helper is None:
         which = '游戏' if game is None and helper is not None else '助手' if helper is None and game is not None else '游戏和助手'
         return Item('level', '权限级别', UNKNOWN, f'无法读取{which}的权限级别')
@@ -193,8 +219,9 @@ def _wgc_item(s):
     if s.wgc == 'available':
         return Item('wgc', 'WGC 截图支持', PASS, '系统可用')
     if s.wgc == 'unavailable':
-        return Item('wgc', 'WGC 截图支持', FAIL, '系统 WGC 接口探测失败',
-                    '自动任务需要 WGC 截图。请安装 Windows 更新后重启电脑，再重新检测；'
+        # 与 OK 连接时同一判断：返回假值（含旧系统的 None）时 OK 不启用 WGC，而实时任务只接受 WGC。
+        return Item('wgc', 'WGC 截图支持', FAIL, 'OK 在本机不启用 WGC，实时自动任务不可用',
+                    '请安装 Windows 更新（实时任务需要 WGC 截图）后重启电脑，再重新检测；'
                     '仍失败时把本摘要发到交流群。')
     return Item('wgc', 'WGC 截图支持', UNKNOWN, '系统未给出探测结果')
 
@@ -253,6 +280,9 @@ def _template_item(s):
     if problems:
         return Item('templates', '识别模板', FAIL, f'清单 {t.expected} 张；' + '，'.join(problems), fix)
     note = '' if t.audited else '；未能对照审核摘要'
+    extra = _count(t.extra)
+    if extra:
+        note += f'；另有 {extra} 个清单外文件（本机自建模板不随包分发）'
     return Item('templates', '识别模板', PASS, f'清单内 {t.expected} 张齐全且校验一致{note}')
 
 
@@ -308,7 +338,7 @@ def check_templates(folder=TEMPLATE_DIR, manifest=TEMPLATE_MANIFEST, audited_dig
     try:
         rows = [row.split('  ') for row in raw.decode('ascii').splitlines() if row.strip()]
         if not rows or any(len(row) != 2 or not re.fullmatch(r'[0-9a-f]{64}', row[0])
-                           or not re.fullmatch(r'[\w.-]+\.png', row[1]) for row in rows):
+                           or not re.fullmatch(TEMPLATE_NAME, row[1]) for row in rows):
             raise ValueError
     except ValueError:
         return Templates(manifest='unreadable', audited=audited)
@@ -324,13 +354,19 @@ def check_templates(folder=TEMPLATE_DIR, manifest=TEMPLATE_MANIFEST, audited_dig
             continue
         if hashlib.sha256(data).hexdigest() != digest:
             mismatched += 1
-    return Templates(len(rows), missing, mismatched, 'ok', audited)
+    listed = {name for _, name in rows}
+    try:
+        extra = sum(1 for path in Path(folder).iterdir() if path.is_file() and path.name not in listed)
+    except OSError:
+        extra = 0
+    return Templates(len(rows), missing, mismatched, 'ok', audited, extra)
 
 
 def windows_api():
     """只读查询的最小集合。所有平台依赖在此导入；没有任何输入、前台或窗口修改接口。"""
     from types import SimpleNamespace
     import psutil
+    import win32con
     import win32gui
     import win32process
     from ok.util import win32_window
@@ -351,6 +387,9 @@ def windows_api():
         client_size=lambda hwnd: tuple(win32gui.GetClientRect(hwnd)[2:]),
         client_to_screen=win32gui.ClientToScreen, window_from_point=win32gui.WindowFromPoint,
         pid=lambda hwnd: win32process.GetWindowThreadProcessId(hwnd)[1],
+        # 与 ok-script 子会话输入相同的根窗口查询；只读扩展样式判断是否置顶。
+        root=lambda hwnd: win32gui.GetAncestor(hwnd, win32con.GA_ROOT),
+        topmost=lambda hwnd: bool(win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOPMOST),
         integrity=integrity, own_pid=os.getpid, scale=scale,
         wgc=win32_window.windows_graphics_available, build=lambda: win32_window.WINDOWS_BUILD_NUMBER)
 
@@ -361,7 +400,7 @@ def _unique(api):
     for row in rows:
         try:
             matches.append(game_window([row], api.class_name))
-        except RuntimeError:
+        except Exception:  # 不符合，或枚举期间窗口已关闭：只跳过这一行
             continue
     return matches
 
@@ -389,17 +428,25 @@ def collect(api=None, *, frame_probe=None, templates=check_templates):
             size = attempt('client', lambda: api.client_size(hwnd))
             values['client'] = _size(size)
 
-            def covered():
+            def cover():
                 w, h = values['client']
-                points = [api.client_to_screen(hwnd, (int(w * x), int(h * y))) for x, y in SAMPLE_POINTS]
-                return sum(1 for point in points if api.window_from_point(point) != hwnd)
+                own, counts = api.own_pid(), dict(covered=0, behind=0, own_hits=0, unclear=0)
+                for x, y in SAMPLE_POINTS:
+                    hit = api.window_from_point(api.client_to_screen(hwnd, (int(w * x), int(h * y))))
+                    top = api.root(hit) if hit and hit != hwnd else hit
+                    if top == hwnd:
+                        continue
+                    key = ('unclear' if not top else 'own_hits' if api.pid(top) == own
+                           else 'covered' if api.topmost(top) else 'behind')
+                    counts[key] += 1
+                return counts
             if values['client'] and all(values['client']):
-                values['covered'] = attempt('state', covered)
+                values.update(attempt('state', cover) or {})
             values['scale'] = attempt('scale', lambda: api.scale(hwnd))
         values['game_level'] = attempt('level', lambda: api.integrity(api.pid(hwnd)))
     values['helper_level'] = attempt('level', lambda: api.integrity(api.own_pid()))
     wgc = attempt('wgc', api.wgc)
-    values['wgc'] = 'available' if wgc is True else 'unavailable' if wgc is False and 'wgc' not in failed else 'unknown'
+    values['wgc'] = 'unknown' if 'wgc' in failed else 'available' if wgc is True else 'unavailable'
     if frame_probe is not None:
         result = attempt('capture', lambda: tuple(frame_probe()))
         if result is None or len(result) != 3:

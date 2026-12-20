@@ -1,6 +1,6 @@
 """连接自检（只读，#67）：在 OK 已连接时补测取帧和尺寸一致性，不发送任何输入。"""
 from ok import BaseTask, og
-from ok.task.exceptions import TaskDisabledException
+from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.connection_check import run_check
@@ -16,10 +16,10 @@ class ConnectionCheckTask(BaseTask):
     def run(self):
         method = getattr(self.executor, 'method', None)
         method = type(method).__name__ if method is not None else None
-        # 先在任务线程取帧：停止任务的异常照常抛出，其余截图错误只记为「截图出错」。
+        # 先在任务线程取帧：停止任务或退出程序的异常照常抛出，其余截图错误只记为「截图出错」。
         try:
             frame = self.next_frame()
-        except TaskDisabledException:
+        except (TaskDisabledException, FinishedException):
             raise
         except Exception:  # noqa: BLE001
             result = ('error', method, None)

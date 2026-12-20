@@ -42,7 +42,7 @@ class EvaluateTest(unittest.TestCase):
         'integrity': (dict(game_level=0x3000, helper_level=0x2000), 'level', '高于助手'),
         'client_size': (dict(client=(1600, 1000), frame=(1600, 1000)), 'client', '不是 16:9'),
         'client_small': (dict(client=(1024, 576), frame=(1024, 576)), 'client', '过小'),
-        'wgc': (dict(wgc='unavailable'), 'wgc', '探测失败'),
+        'wgc': (dict(wgc='unavailable'), 'wgc', '不启用 WGC'),
         'capture_empty': (dict(capture='empty', frame=None), 'capture', '没有收到画面'),
         'capture_error': (dict(capture='error', frame=None), 'capture', '截图出错'),
         'capture_error_sized': (dict(capture='error'), 'capture', '截图出错'),
@@ -115,14 +115,20 @@ class EvaluateTest(unittest.TestCase):
 class FakeApi:
     """模拟只读查询；窗口标题和路径故意带 UID 和用户名。"""
 
+    # 抽查点命中的窗口：游戏子窗口、他人置顶窗、他人普通窗、助手自身窗口（含子控件）。
+    CHILD, TOPMOST, PLAIN, MINE, MINE_CHILD = 4444, 4242, 4343, 0x7777, 0x7778
+    ROOTS = {CHILD: HWND, MINE_CHILD: MINE}
+    PIDS = {HWND: PID, TOPMOST: 5555, PLAIN: 5556}
+
     def __init__(self, rows=None, *, iconic=False, cover=0, game=0x2000, own=0x3000, wgc=True,
-                 size=(1920, 1080), raise_on=()):
+                 size=(1920, 1080), raise_on=(), hits=None):
         self.rows = rows if rows is not None else [(HWND, TITLE, GAME_EXE, SECRET_PATH),
                                                    (11, 'QQ 20240613UID', 'QQ.exe', 'C:\\Users\\张三\\QQ.exe')]
         self.iconic, self.cover, self.game, self.own, self.wgc_value, self.size = iconic, cover, game, own, wgc, size
         self.raise_on = set(raise_on)
         self.calls = []
         self.points = 0
+        self.hits = list(hits) if hits is not None else [self.TOPMOST] * cover
 
     def _call(self, name):
         self.calls.append(name)
@@ -134,6 +140,8 @@ class FakeApi:
         return list(self.rows)
 
     def class_name(self, hwnd):
+        if hwnd == 12:
+            raise OSError('窗口已关闭')
         return GAME_CLASS if hwnd != 11 else 'Qt'
 
     def processes(self):
@@ -154,10 +162,19 @@ class FakeApi:
     def window_from_point(self, point):
         self._call('window_from_point')
         self.points += 1
-        return 4242 if self.points <= self.cover else HWND
+        return self.hits[self.points - 1] if self.points <= len(self.hits) else HWND
+
+    def root(self, hwnd):
+        self._call('root')
+        return self.ROOTS.get(hwnd, hwnd)
+
+    def topmost(self, hwnd):
+        self._call('topmost')
+        return hwnd == self.TOPMOST
 
     def pid(self, hwnd):
-        return PID
+        # 其他句柄视为助手自身的窗口（等待窗口、自检对话框）。
+        return self.PIDS.get(hwnd, OWN)
 
     def own_pid(self):
         return OWN
@@ -197,7 +214,6 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(run(FakeApi(cover=1))[1]['state'], cc.FAIL)
         self.assertEqual(run(FakeApi(game=0x4000, own=0x3000))[1]['level'], cc.FAIL)
         self.assertEqual(run(FakeApi(wgc=False))[1]['wgc'], cc.FAIL)
-        self.assertEqual(run(FakeApi(wgc=None))[1]['wgc'], cc.UNKNOWN)
         self.assertEqual(run(FakeApi(size=(1600, 1000)))[1]['client'], cc.FAIL)
         self.assertEqual(run(FakeApi(), frame_probe=lambda: ('ok', 'BitBltCaptureMethod', (1280, 720)))[1]['match'],
                          cc.FAIL)
@@ -205,6 +221,63 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(run(FakeApi(), frame_probe=lambda: 1 / 0)[1]['capture'], cc.FAIL)
         self.assertEqual(run(FakeApi(), frame_probe=lambda: ('ok',))[1]['capture'], cc.FAIL)
         self.assertEqual(run(FakeApi())[1]['capture'], cc.UNCHECKED)
+
+    def test_occlusion_ignores_own_windows_and_only_fails_on_topmost(self):
+        api = FakeApi
+        # 助手自身的等待窗口或自检对话框盖在游戏上：不算遮挡（审查复现 1）。
+        report, result = run(FakeApi(hits=[api.MINE, api.MINE_CHILD]))
+        self.assertEqual(result['state'], cc.PASS)
+        self.assertIn('2 个为助手自身窗口', report.items[1].detail)
+        self.assertEqual(run(FakeApi(hits=[api.CHILD]))[1]['state'], cc.PASS)
+        # 他人非置顶窗口在前：只作参考，任务开始时会请求游戏切到前台。
+        report, result = run(FakeApi(hits=[api.PLAIN, api.MINE]))
+        self.assertEqual(result['state'], cc.INFO)
+        self.assertEqual(report.failures, ())
+        self.assertIn('1 个在其他窗口之下', report.items[1].detail)
+        # 他人置顶窗口：异常并给出建议。
+        report, result = run(FakeApi(hits=[api.TOPMOST, api.PLAIN, api.MINE]))
+        item = report.items[1]
+        self.assertEqual(item.status, cc.FAIL)
+        self.assertIn('1 个被其他程序的置顶窗口遮挡', item.detail)
+        self.assertIn('置顶', item.suggestion)
+        # 命中为空（可能在屏幕外）：参考并提示移回屏幕内，不判异常。
+        report, result = run(FakeApi(hits=[0]))
+        self.assertEqual(result['state'], cc.INFO)
+        self.assertIn('屏幕', report.items[1].suggestion)
+
+    def test_unreadable_game_level_with_unelevated_helper_is_suspect(self):
+        api = FakeApi(own=0x2000)
+        api.raise_on.add('game_integrity')
+        original = api.integrity
+
+        def integrity(pid):
+            if pid == PID:
+                raise OSError('拒绝访问')
+            return original(pid)
+        api.integrity = integrity
+        report, result = run(api)
+        item = report.items[2]
+        self.assertEqual(item.status, cc.SUSPECT)
+        self.assertIn('以管理员身份运行', item.suggestion)
+        self.assertNotIn('未发现异常', report.overall)
+        self.assertIn('1 项可能异常', report.overall)
+        self.assertIn('建议：', cc.details(report))
+        # 助手已是高完整性：读不到游戏级别只是未知。
+        api.own = 0x3000
+        self.assertEqual(run(api)[1]['level'], cc.UNKNOWN)
+
+    def test_wgc_disabled_by_ok_is_a_fault(self):
+        # OK 对假值（含 19041 以下返回的 None）一律不启用 WGC，实时任务要求 WGC。
+        for value in (None, False):
+            report, result = run(FakeApi(wgc=value))
+            self.assertEqual(result['wgc'], cc.FAIL)
+            self.assertIn('实时自动任务不可用', report.items[5].detail)
+        self.assertEqual(run(FakeApi(raise_on={'wgc'}))[1]['wgc'], cc.UNKNOWN)
+
+    def test_one_unreadable_window_does_not_hide_the_game(self):
+        api = FakeApi()
+        api.rows.insert(0, (12, 'SilverPalace', GAME_EXE, SECRET_PATH))
+        self.assertEqual(run(api)[1]['window'], cc.PASS)
 
     def test_probe_errors_become_unknown_without_text(self):
         api = FakeApi(raise_on={'windows', 'wgc', 'integrity'})
@@ -254,6 +327,14 @@ class CollectTest(unittest.TestCase):
             result = cc.check_templates(folder, manifest, digest)
             self.assertEqual((result.missing, result.mismatched), (1, 1))
             self.assertIs(cc.check_templates(folder, manifest, '0' * 64).audited, False)
+            (folder / 'my_crop.png').write_bytes(b'x')
+            result = cc.check_templates(folder, manifest, digest)
+            self.assertEqual(result.extra, 1)
+            self.assertIn('另有 1 个清单外文件', cc.summary(cc.evaluate(good(templates=cc.Templates(3, extra=1)))))
+            self.assertEqual(status(good(templates=cc.Templates(3, extra=1)))['templates'], cc.PASS)
+            bad = Path(tmp) / 'bad.sha256'
+            bad.write_text(f'{"0" * 64}  ../outside.png\n', encoding='ascii')
+            self.assertEqual(cc.check_templates(folder, bad, None).manifest, 'unreadable')
             manifest.write_text('not a manifest', encoding='ascii')
             self.assertEqual(cc.check_templates(folder, manifest, digest).manifest, 'unreadable')
             self.assertEqual(cc.check_templates(folder, Path(tmp) / 'none', digest).manifest, 'missing')
@@ -268,7 +349,7 @@ FORBIDDEN = ('SetForegroundWindow', 'BringWindowToTop', 'SetActiveWindow', 'SetF
              'LiveInput', 'ShellExecute', 'Popen', 'request_start', 'kill')
 READ_ONLY = {'find_all_visible_windows', 'GetClassName', 'process_iter', 'IsIconic', 'GetClientRect',
              'ClientToScreen', 'WindowFromPoint', 'GetWindowThreadProcessId', 'integrity',
-             'get_window_bounds', 'windows_graphics_available', 'getpid'}
+             'get_window_bounds', 'windows_graphics_available', 'getpid', 'GetAncestor', 'GetWindowLong'}
 
 
 class ReadOnlyTest(unittest.TestCase):
@@ -283,14 +364,20 @@ class ReadOnlyTest(unittest.TestCase):
         spy.win32gui.IsIconic.return_value = 0
         spy.win32gui.GetClientRect.return_value = (0, 0, 1920, 1080)
         spy.win32gui.ClientToScreen.side_effect = lambda hwnd, p: (p[0] + 8, p[1] + 31)
-        spy.win32gui.WindowFromPoint.return_value = HWND
-        spy.win32process.GetWindowThreadProcessId.return_value = (1, PID)
+        # 第 1 个抽查点命中助手自身对话框的子控件，第 2 个命中他人非置顶窗口。
+        spy.win32gui.WindowFromPoint.side_effect = [0x7778, 0x4343] + [HWND] * 3
+        spy.win32gui.GetAncestor.side_effect = lambda hwnd, flag: {0x7778: 0x7777}.get(hwnd, hwnd)
+        spy.win32gui.GetWindowLong.return_value = 0
+        spy.win32process.GetWindowThreadProcessId.side_effect = lambda hwnd: (
+            1, os.getpid() if hwnd == 0x7777 else PID if hwnd == HWND else 5556)
         spy.psutil.process_iter.return_value = [SimpleNamespace(info={'name': GAME_EXE})]
         spy.estate_live.integrity.return_value = 0x3000
         selected = object()
         spy.estate_live._selected = selected
         ok_util = SimpleNamespace(win32_window=spy.win32_window)
+        win32con = SimpleNamespace(GA_ROOT=2, GWL_EXSTYLE=-20, WS_EX_TOPMOST=8)
         modules = {'psutil': spy.psutil, 'win32gui': spy.win32gui, 'win32process': spy.win32process,
+                   'win32con': win32con,
                    'ok': SimpleNamespace(util=ok_util), 'ok.util': ok_util, 'ok.util.win32_window': spy.win32_window,
                    'src.estate_live': spy.estate_live}
         with patch.dict(sys.modules, modules):
@@ -304,6 +391,10 @@ class ReadOnlyTest(unittest.TestCase):
         self.assertIs(spy.estate_live._selected, selected)
         self.assertEqual(spy.win32gui.WindowFromPoint.call_count, len(cc.SAMPLE_POINTS))
         self.assertIn('显示缩放 125%', brief)
+        self.assertIn('1 个在其他窗口之下', brief)
+        self.assertIn('1 个为助手自身窗口', brief)
+        spy.win32gui.GetAncestor.assert_any_call(0x7778, 2)
+        spy.win32gui.GetWindowLong.assert_called_once_with(0x4343, -20)
 
     def test_module_source_has_no_input_or_window_changes(self):
         text = Path(cc.__file__).read_text(encoding='utf-8')
@@ -413,10 +504,11 @@ class TaskTest(unittest.TestCase):
         self.assertNotIn('张三', text)
         self.assertIn('没有收到画面', self.run_task(lambda: None))
 
-    def test_task_stop_propagates(self):
-        from ok.task.exceptions import TaskDisabledException
-        with self.assertRaises(TaskDisabledException):
-            self.run_task(Mock(side_effect=TaskDisabledException()))
+    def test_task_stop_and_finish_propagate(self):
+        from ok.task.exceptions import FinishedException, TaskDisabledException
+        for error in (TaskDisabledException, FinishedException):
+            with self.subTest(error.__name__), self.assertRaises(error):
+                self.run_task(Mock(side_effect=error()))
 
     def test_registered_only_in_read_only_diagnostics(self):
         from src.config import build_config

@@ -124,12 +124,16 @@ def choose(tools=False):
         viewer.exec()
         viewer.deleteLater()
 
+    after_check = []
+
     def show_check():
-        # 只读自检；模态期间等待窗口暂停轮询连接（见 poll）。
+        # 只读自检；模态期间等待窗口暂停轮询连接（见 poll），关闭后重新计算等待时限。
         from src.connection_check import show_dialog
         check = show_dialog(dialog)
         check.exec()
         check.deleteLater()
+        for hook in after_check:
+            hook()
 
     from src.estate_local import launch
     check = QPushButton('连接自检（只读）')
@@ -192,6 +196,7 @@ def choose(tools=False):
             timer.start(1500)
 
         timer.timeout.connect(poll)
+        after_check.append(lambda: elapsed.restart() if timer.isActive() else None)
         start.clicked.connect(start_game)
 
         def finish_wait():
