@@ -167,6 +167,10 @@ def uncertain_cases():
         ('2560×1080 灰色左右留边', recolour_bars(marked((2560, 1080), (320, 0, 1920, 1080), seed=46),
                                               (320, 0, 1920, 1080), 30)),
     ]
+    out.append(('维护者验收 1：16:9 客户区灰色 25 留边', recolour_bars(marked(*A), A[1], 25)))
+    f = marked((1920, 1080), (160, 0, 1600, 900))
+    f[900:960, 300:1620] = 245
+    out.append(('维护者验收 2：偏心画面下方留边亮条', f))
     f = marked((1920, 1080), (160, 0, 1600, 900), seed=47)
     f[1000:1060, 160:1760] = 200  # 画面偏上，唯一的下方黑边里有一条亮提示
     out.append(('偏心画面+单侧黑边亮提示', f))
@@ -214,17 +218,15 @@ class BarPrivacyTests(unittest.TestCase):
             self.assertTrue(np.all(out[..., 3] == 255))
         return out
 
-    def test_bars_mask_identity_regions_of_content_area(self):
+    def test_letterboxed_frames_give_placeholder(self):
+        """黑边布局尚未开放（维护者 PR #60）：即使黑边纯黑、对称，保存和预览也只得到占位图。"""
         for name, client, area in BAR_CASES:
             for channels, bar in ((3, (0, 8)), (4, (0, 8)), (3, (9, 24)), (4, (24, 24))):
                 with self.subTest(case=name, channels=channels, bar=bar):
                     frame = marked(client, area, seed=len(name), channels=channels, bar=bar)
                     self.assertGreater(visible_marks(frame), 0)
                     out = self.check(frame, name)
-                    # 有效画面中央不属于身份区，仍保留供诊断。
-                    x, y, aw, ah = area
-                    cx, cy = x + aw // 2, y + ah // 2
-                    self.assertTrue(np.array_equal(out[cy, cx], frame[cy, cx]))
+                    self.assertTrue(np.array_equal(out, placeholder_of(frame)))
 
     def test_original_whole_frame_mask_leaked_these_frames(self):
         """反向对照：原实现按整帧比例遮挡时，左下 UID 区的标记会漏出。"""
@@ -380,19 +382,6 @@ class BarPrivacyTests(unittest.TestCase):
                 self.assertTrue(np.array_equal(saved[..., :3], placeholder_of(frame)[..., :3]))
                 self.assertTrue(np.array_equal(frame, raw))
 
-    def test_confirmed_letterbox_keeps_diagnostic_content(self):
-        """黑边为纯黑、区域对称且边缘像游戏画面时按区域遮挡，不输出占位图；改动的像素
-        只在身份区附近（四周放宽 4 像素，并覆盖画面居中缩小 48 像素的情况，约多 25%）。"""
-        for name, client, area in BAR_CASES:
-            with self.subTest(case=name):
-                frame = marked(client, area, seed=len(name))
-                out = self.check(frame, name)
-                self.assertFalse(np.array_equal(out, placeholder_of(frame)))
-                view = Viewport(client, area)
-                exact = sum((r - l) * (b - t) for l, t, r, b in map(view.client_box, IDENTITY_BOXES))
-                changed = int(np.any(out != frame, axis=-1).sum())
-                self.assertLessEqual(changed, exact * 1.35)
-
     def test_normalized_recognition_frame_is_unchanged(self):
         """识别坐标帧（已缩放成 1920×1080）仍按原规则遮挡。"""
         frame = marked((1920, 1200), (0, 60, 1920, 1080), 9)
@@ -412,21 +401,22 @@ class BarPrivacyTests(unittest.TestCase):
         # 已遮挡的副本再次经过处理器仍无漏出（只看隐私；保留内容见 test_ok_script_save_path_masks_once_and_keeps_center 与诊断调用点测试）。
         self.assertEqual(visible_marks(processor(private_screenshot(frame))), 0)
 
-    def test_ok_script_save_path_masks_once_and_keeps_center(self):
-        """Codex 用例：3840×2160 居中 1920×1080 画面按 ok-script 路径只处理一次。
-
-        原始帧交给 task.screenshot，ok-script 的 Screenshot.to_pil_image 调用
-        processor(frame.copy()) 一次；身份区 0 漏出，画面中心 (1920, 1080) 保留。
-        已遮挡的副本再处理会把遮罩当成暗带、外包变大，所以诊断调用点只交原始帧。"""
-        from src.config import build_config
-        processor = build_config('test.exe')['screenshot_processor']
-        area = (960, 540, 1920, 1080)
-        frame = marked((3840, 2160), area, seed=12)
+    def test_ok_script_save_path_masks_once(self):
+        """按 ok-script 路径（原始帧交给 task.screenshot，Screenshot.to_pil_image 对副本调用一次
+        processor）：无留边 4K 画面只遮身份区、中心保留；Codex 的 3840×2160 居中 1920×1080
+        有留边，只得到占位图。"""
+        frame = marked((3840, 2160), (0, 0, 3840, 2160), seed=12)
         raw = frame.copy()
-        out = processor(frame.copy())
+        out = ok_script_saved(frame)
         self.assertEqual(visible_marks(out), 0)
         self.assertTrue(np.array_equal(out[1080, 1920], raw[1080, 1920]))
         self.assertTrue(np.array_equal(frame, raw))
+        boxed = marked((3840, 2160), (960, 540, 1920, 1080), seed=12)
+        raw = boxed.copy()
+        out = ok_script_saved(boxed)
+        self.assertEqual(visible_marks(out), 0)
+        self.assertTrue(np.array_equal(out, placeholder_of(boxed)))
+        self.assertTrue(np.array_equal(boxed, raw))
 
     def test_gray_frames(self):
         frame = marked((1920, 1200), (0, 60, 1920, 1080), 11)[..., 0].copy()
