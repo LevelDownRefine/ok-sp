@@ -291,3 +291,127 @@ class RidingRaceEvidenceTest(TestCase):
         self.assertEqual(self.claim(), 0)
         self.native.click_client.assert_not_called()
         self.assertFalse(self.journal.has_pending())
+
+
+class RidingRetryLoopTest(TestCase):
+    """维护者复审（#81）：用真实 _play 与重建的 Player 复现「重新挑战」直接进入比赛。
+
+    07 赛前第 3 页核实、领取次数 2：第 1 笔可领；第 2 场不经赛前页只免费完赛，
+    不提交、不建待核记录；重新经过赛前页的对照才恢复领取。读奖励用替身，其余为真实循环。
+    """
+    PAGE3 = {'title', 'chosen', 'final', 'ready'}
+    HUD = {'laps', 'time', 'hoof', 'shift'}
+    CLAIM = {'success', 'best', 'cost', 'skip'}            # 首通结算：跳过 / 领取奖励
+    PAID = {'success', 'best', 'items', 'exit', 'again'}   # 到账后：退出 / 重新挑战
+
+    def setUp(self):
+        if _np is None:
+            self.skipTest('需要 OK 便携包视觉库')
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
+
+    def run_loop(self, second_round_prerace):
+        from src.daily_flow.actions import acquire_window_lease
+        from src.daily_flow.activities import run_activity
+        from src.daily_flow.modules import riding, riding_reward, riding_tracks
+        frames, tags = [], {}
+
+        def add(kind, n, energy=None):
+            for _ in range(n):
+                frame = _np.zeros((1080, 1920, 3), _np.uint8)
+                frame[927:976, 1575:1647] = 220
+                key = len(tags) + 1
+                frame[0, 0, 0], frame[0, 1, 0] = key % 256, key // 256
+                tags[key] = kind, energy
+                frames.append(frame)
+
+        def round_(energy, prerace):
+            if prerace:
+                add('page3', 4)
+            add('race', 6)
+            add('finish', 3)
+            add('claim', 6, energy)
+            add('paid', 8, energy)
+
+        round_(235, True)
+        second = len(frames)  # 「重新挑战」派发后画面直接切到第 2 场（不残留结算帧）
+        round_(210, second_round_prerace)
+        win = SimpleNamespace(hwnd=7)
+        native = SimpleNamespace(hwnd_window=win, target=7, size=(1920, 1080), check=Mock(),
+                                 click_client=Mock(), is_child_session=True, manual_keys_pressed=lambda: [],
+                                 _key_controller=lambda key: (Mock(), key))
+        executor = SimpleNamespace(method=SimpleNamespace(hwnd_window=win), feature_set=Mock(),
+                                   _last_frame_time=0, check_enabled=Mock())
+        self.notes = []
+        # 结算按钮的文字复核：替身只认「重新挑战」。
+        ocr = Mock(return_value=[SimpleNamespace(name='重新挑战')])
+        task = SimpleNamespace(executor=executor, sleep=Mock(), ocr=ocr,
+                               info_set=lambda k, v: self.notes.append((k, v)),
+                               config={'总超时（秒）': 60, '末关额外次数': 0, '当前关为末关': True,
+                                       '通关后进入下一关': False, '领取次数': 2, '仅测试首圈': False,
+                                       riding_tracks.OPTION: '白日大道教堂北区'})
+
+        cursor = {'i': 0}
+
+        def click(name, point, guard):
+            guard()
+            if name == 'activity_result':
+                cursor['i'] = second
+
+        native.click_client.side_effect = click
+
+        def next_frame():
+            i = min(cursor['i'], len(frames) - 1)
+            cursor['i'] += 1
+            executor._last_frame_time += 1
+            return frames[i].copy()
+        task.next_frame = next_frame
+
+        def tag(frame):
+            return tags[int(frame[0, 0, 0]) + 256 * int(frame[0, 1, 0])]
+
+        def match(frame, _features, spec, _threshold):
+            kind, _ = tag(frame)
+            seen = {'page3': self.PAGE3, 'race': self.HUD, 'finish': {'finish'},
+                    'claim': self.CLAIM, 'paid': self.PAID}[kind]
+            key = spec.name.removeprefix('sp_auto_ride_')
+            if key not in seen:
+                return None
+            x, y, r, b = spec.region
+            return round((x+r)*960), round((y+b)*540)
+
+        def read(frame, _task, _hit, *, debit_only=False):
+            kind, energy = tag(frame)
+            if kind == 'claim':
+                return Reward('balance', energy) if debit_only else Reward('ready', energy, (1212, 988), 25000)
+            if kind == 'paid':
+                return Reward('balance', energy - 25) if debit_only else Reward('paid', amount=25000)
+            return None
+
+        track, reason = riding_tracks.readiness(task.config, lambda key: True)
+        self.assertIsNone(reason)
+        riding_tracks.freeze(task, track)  # 与 RidingTask.run 相同
+        with (acquire_window_lease() as lease,
+              patch('src.daily_flow.activities.unique_hit', side_effect=match),
+              patch.object(riding_reward, 'read_reward', side_effect=read),
+              patch.object(riding, '_course', return_value=((30, 1), (0, 0), (-1, -1)))):
+            status = run_activity(task, native, lease, self.journal, 'riding', riding.Player, ())
+        names = [call.args[0] for call in native.click_client.call_args_list]
+        return status, names
+
+    def test_retry_without_prerace_finishes_free_and_never_submits(self):
+        status, names = self.run_loop(second_round_prerace=False)
+        self.assertEqual(names.count('riding_claim'), 1, names)
+        self.assertIn('重新挑战', ''.join(str(v) for _, v in self.notes))
+        self.assertIn('activity_result', names)
+        self.assertIn('1/2', status)
+        self.assertFalse(self.journal.has_pending())
+        self.assertTrue(any('赛前页核实' in str(v) for _, v in self.notes), self.notes)
+
+    def test_retry_through_prerace_restores_claim(self):
+        status, names = self.run_loop(second_round_prerace=True)
+        self.assertEqual(names.count('riding_claim'), 2, (status, names))
+        self.assertIn('2/2', status)
+        self.assertFalse(self.journal.has_pending())

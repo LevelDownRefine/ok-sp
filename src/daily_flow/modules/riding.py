@@ -223,6 +223,8 @@ class Player:
         if self.lap_result is not None:
             return self.lap_result
         proof_before, self.proof_seen = self.proof_seen, None  # 只认紧接着的两帧
+        # 新建的 Player（如「重新挑战」后）不继承上一场的赛道证据。
+        riding_tracks.adopt(task, self)
         if frame is None or frame.shape[:2] != (1080, 1920):
             self.turn = 0
             self.boosting = False

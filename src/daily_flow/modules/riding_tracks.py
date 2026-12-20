@@ -130,7 +130,7 @@ def freeze(task, track):
     """
     config = getattr(task, 'config', None) or {}
     task.riding_run = None if track is None else {'track': track, 'single': config.get('仅测试首圈', False),
-                                                   'proven': None}
+                                                   'proven': None, 'owner': None}
 
 
 def _frozen(task):
@@ -163,6 +163,17 @@ def reward_ready(task):
     """领奖边界复核：本轮赛道的领奖回执须已核验。"""
     track = of(task)
     return track is not None and EVIDENCE[track.id].reward_ready
+
+
+def adopt(task, owner):
+    """赛道证据只属于见过第 3 页的那个 Player（一场比赛）。
+
+    活动循环在「重新挑战」等结算点击后会重建 Player；新 Player 第一次运行即作废上一场的证据，
+    之后的新一场必须重新经过赛前第 3 页才可付费领奖。
+    """
+    run = _frozen(task)
+    if run is not None and run.get('owner') is not owner:
+        run['proven'], run['owner'] = None, owner
 
 
 def prove(task, track):
