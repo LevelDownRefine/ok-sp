@@ -1,17 +1,143 @@
-"""在线窗口和离线检查共用的只读 Qt 总览。"""
+"""在线窗口和离线检查共用的只读 Qt 总览，以及待核验记录的查看和逐笔归档窗口。"""
 from html import escape
 
-from PySide6.QtWidgets import QTextEdit
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+                               QPushButton, QTextEdit, QVBoxLayout)
 
 from src.rounds import ROUND
 from src.daily import DONE, READY, STATES, TODO, UNKNOWN
+from src.daily_flow.journal import (ARCHIVE_DIR_NAME, PendingArchiveError, archive_pending_record,
+                                    list_pending_records)
+from src.daily_flow.report import record_summary
+
+PENDING_LINK = 'ok-sp:pending-records'
+PENDING_ENTRY = '查看与归档待核验记录'
+
+
+class PendingRecordsDialog(QDialog):
+    """只读列出待核验记录；玩家选中一笔并再次确认后才归档该笔。关闭或取消不改变任何文件。"""
+
+    def __init__(self, parent=None, journal=None, lease_manager=None):
+        super().__init__(parent)
+        self.journal = journal
+        self.lease_manager = lease_manager
+        self.records = []
+        self.setWindowTitle('待核验记录')
+        self.resize(640, 420)
+        layout = QVBoxLayout(self)
+        intro = QLabel('领取前写下的记录。结果不明时保留，用来防止重复领取。请先在游戏内核对该笔操作是否已生效；'
+                       f'能确认后才归档。归档把原记录移入 configs/{ARCHIVE_DIR_NAME} 保存，'
+                       '不会领取、重跑或记为到账。')
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(self.show_detail)
+        layout.addWidget(self.list, 2)
+        self.detail = QLabel()
+        self.detail.setWordWrap(True)
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.detail, 1)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.status)
+        buttons = QHBoxLayout()
+        self.refresh_button = QPushButton('刷新')
+        self.refresh_button.clicked.connect(self.refresh)
+        self.archive_button = QPushButton('已人工核对，归档所选记录…')
+        self.archive_button.clicked.connect(self.archive_selected)
+        close = QPushButton('关闭')
+        close.clicked.connect(self.reject)
+        buttons.addWidget(self.refresh_button)
+        buttons.addStretch(1)
+        buttons.addWidget(self.archive_button)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+        self.refresh()
+
+    def refresh(self):
+        try:
+            self.records = list_pending_records(self.journal)
+        except OSError as error:  # 读取目录失败时不显示任何可归档项。
+            self.records = []
+            self.status.setText(f'无法读取记录目录（{type(error).__name__}），记录保持原样。')
+        self.list.clear()
+        for record in self.records:
+            self.list.addItem(QListWidgetItem(f'{record.title} · {record.status}'))
+        if self.records:
+            self.list.setCurrentRow(0)
+        else:
+            self.detail.setText('当前没有待核验记录。')
+        self.show_detail(self.list.currentRow())
+
+    def selected(self):
+        row = self.list.currentRow()
+        return self.records[row] if 0 <= row < len(self.records) else None
+
+    def show_detail(self, _row=None):
+        record = self.selected()
+        self.archive_button.setEnabled(record is not None and record.archivable)
+        if record is None:
+            return
+        lines = [record_summary(record), '状态：' + record.status, '影响：' + record.scope,
+                 '核对方法：' + record.check_hint()]
+        if not record.archivable:
+            lines.append('不能归档：' + record.refusal)
+        self.detail.setText('\n'.join(lines))
+
+    def ask_confirm(self, record) -> bool:
+        text = (f'请确认已在游戏内核对这笔记录：\n{record_summary(record)}\n\n'
+                f'归档后解除它的保护：{record.scope}\n'
+                f'原记录移入 configs/{ARCHIVE_DIR_NAME} 保留。归档不代表到账，不会领取、重跑或计入已核验。')
+        answer = QMessageBox.question(self, '确认归档这一笔记录', text,
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def archive_selected(self):
+        record = self.selected()
+        if record is None or not record.archivable:
+            return
+        if not self.ask_confirm(record):
+            self.status.setText('已取消，记录保持原样。')
+            return
+        try:
+            result = archive_pending_record(record, confirmed=True, journal=self.journal,
+                                            lease_manager=self.lease_manager)
+        except PendingArchiveError as error:
+            message = '未归档：' + str(error)
+        else:
+            message = (f'已归档 {result.file_name}，原记录保存为 {ARCHIVE_DIR_NAME}/{result.archived_name}。'
+                       '这不代表到账。')
+        self.refresh()
+        self.status.setText(message)
 
 
 class Overview(QTextEdit):
     def __init__(self):
         super().__init__()
         self.setReadOnly(True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                     | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.setStyleSheet('QTextEdit {background:#ffffff;color:#203041;border:1px solid #d9e0e6;padding:5px;}')
+        self.pending_dialog = None
+
+    def mouseReleaseEvent(self, event):
+        href = self.anchorAt(event.position().toPoint())
+        super().mouseReleaseEvent(event)
+        if href == PENDING_LINK and event.button() == Qt.MouseButton.LeftButton:
+            self.open_pending_manager()
+
+    def open_pending_manager(self, journal=None, lease_manager=None):
+        if self.pending_dialog is not None:
+            self.pending_dialog.close()
+        dialog = PendingRecordsDialog(self, journal, lease_manager)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.finished.connect(lambda _: setattr(self, 'pending_dialog', None))
+        self.pending_dialog = dialog
+        dialog.show()
+        return dialog
 
     def show_observation(self, result):
         if result.page == UNKNOWN:
@@ -29,6 +155,9 @@ class Overview(QTextEdit):
                 lines.append(f'<p><b>{escape(row.name)}</b>　'
                              f'<span style="color:{color}">{escape(state)}</span>'
                              f'<br>{escape(row.evidence)}</p>')
+            if any(row.value == 'uncertain' for row in result.items):
+                lines.append(f'<hr><p><a href="{PENDING_LINK}">{PENDING_ENTRY}</a>　'
+                             '<small>先在游戏内核对结果；归档只移走记录，不代表到账。</small></p>')
             self.setHtml(''.join(lines))
             return
         colors = {READY: '#a14e00', TODO: '#1758a0', DONE: '#147052', UNKNOWN: '#576673'}

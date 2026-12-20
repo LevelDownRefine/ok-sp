@@ -1,8 +1,11 @@
 """跨模块提交记录。结果不明时保留记录，任何模块都不得自动清除。"""
+from dataclasses import dataclass
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import time
 
 from src.daily_flow.contracts import ActionPlan
@@ -236,6 +239,250 @@ class ActionJournal:
         tmp = self.path.with_suffix(self.path.suffix + '.tmp')
         tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf8')
         tmp.replace(self.path)
+
+
+# ---- 人工核对后逐笔归档（#68） ----
+# 归档只把玩家确认已人工核对的那一笔记录原样移入 pending-archive，并另存一份归档结果。
+# 不是到账确认：不领取、不重跑、不增加已核验次数，也不清空其他记录。
+
+ARCHIVE_DIR_NAME = 'pending-archive'
+DAILY, COFFEE, VINE_SHOP, LEGACY_ESTATE = 'daily', 'coffee', 'vine_shop', 'legacy_estate'
+_MAX_RECORD_BYTES = 64 * 1024
+_LEGACY_LINE = re.compile(r'(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) (可获得奖励|当前可领取)')
+_ID = re.compile(r'[A-Za-z0-9_.-]+')
+_KIND_TEXT = {
+    DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
+    COFFEE: ('咖啡工坊 20 行程领奖记录', '只锁定咖啡工坊新的付费领奖；免费刷关和其他任务不受影响。'),
+    VINE_SHOP: ('红藤秘弈局内商店记录', '只让红藤秘弈本局不再自动购物；确认进入新局后由红藤任务自动留档。'),
+    LEGACY_ESTATE: ('地产领取记录（estate-pending.txt）', '阻止所有新的自动输入，包括子会话地产。'),
+}
+_MODULE_CHECK = {
+    'estate': '城市地产：查看地产收益和里程碑奖励是否已领取、余额是否已增加。',
+    'signin': '活动签到：打开对应签到页，查看该日格子是否已领取。',
+    'mail': '邮件：打开邮箱，查看邮件附件是否已领取。',
+    'roam': '城中漫游/足迹：打开待办事项，查看该项礼盒和勾选是否已领取。',
+    'detective': '侦探行令：打开纪事和行录，查看经验和领取按钮是否已变化。',
+    'training': '历练：查看精力和历练奖励是否已扣减或到账。',
+    'coffee': '咖啡工坊：查看空闲行程是否已扣减、奖励道具是否已到账。',
+    'vine': '红藤秘弈：查看本局商店购买或升级是否已生效、秘密线索是否已扣减。',
+    'riding': '骑术：查看对应奖励是否已领取。',
+}
+
+
+class PendingArchiveError(RuntimeError):
+    """归档被拒绝。原记录保持原位，保护不变。"""
+
+
+@dataclass(frozen=True)
+class PendingRecord:
+    """一笔待核验记录的只读快照。只含可展示的结构化字段，不含路径、令牌或原始说明。"""
+    kind: str
+    file_name: str
+    digest: str | None
+    operation: str
+    created_at: str
+    status: str
+    archivable: bool
+    refusal: str = ''
+
+    @property
+    def title(self) -> str:
+        return _KIND_TEXT[self.kind][0]
+
+    @property
+    def scope(self) -> str:
+        return _KIND_TEXT[self.kind][1]
+
+    def check_hint(self) -> str:
+        module = self.operation.split(':', 1)[0]
+        if self.kind == LEGACY_ESTATE:
+            module = 'estate'
+        specific = _MODULE_CHECK.get(module, '在游戏内打开对应页面，查看该笔操作是否已生效。')
+        return specific + '能确认结果后再归档；不能确认时保留记录。'
+
+
+@dataclass(frozen=True)
+class ArchiveResult:
+    file_name: str
+    archived_name: str
+    result_name: str
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _json_record_fields(kind: str, data: bytes):
+    """返回 (operation, created_at, status, 拒绝原因)。只认可 begin 写出的结构。"""
+    try:
+        record = json.loads(data.decode('utf8'))
+    except (UnicodeDecodeError, ValueError):
+        return '', '', '记录格式异常', '记录格式异常，无法核对身份，不能在助手内归档。'
+    if not isinstance(record, dict):
+        return '', '', '记录格式异常', '记录格式异常，无法核对身份，不能在助手内归档。'
+    module_id, action_id, token = record.get('module_id'), record.get('action_id'), record.get('token')
+    created = record.get('created_at')
+    valid = (isinstance(module_id, str) and _ID.fullmatch(module_id)
+             and isinstance(action_id, str) and _ID.fullmatch(action_id)
+             and isinstance(token, str) and token.startswith(f'{module_id}:{action_id}:')
+             and isinstance(created, str) and isinstance(record.get('uncertain', ''), str))
+    if kind == COFFEE:
+        valid = valid and ActionJournal._is_coffee_reward_record(record)
+    elif kind == VINE_SHOP:
+        valid = valid and ActionJournal._is_vine_shop_record(record)
+    if not valid:
+        return '', '', '记录格式异常', '记录字段不完整或与所在文件类型不符，不能在助手内归档。'
+    status = '结果不明（运行时已标记）' if record.get('uncertain') else '已提交，未见核验回执'
+    return f'{module_id}:{action_id}', created, status, ''
+
+
+def _legacy_fields(data: bytes):
+    try:
+        text = data.decode('utf8').strip()
+    except UnicodeDecodeError:
+        text = ''
+    match = _LEGACY_LINE.fullmatch(text)
+    if match:
+        action = 'bonus' if match.group(3) == '可获得奖励' else 'income'
+        return f'estate:{action}', f'{match.group(1)}T{match.group(2)}', '已提交，未见核验回执', ''
+    # 旧版地产记录没有固定格式；内容可读即可核对身份（按完整内容摘要），不展示原文。
+    return '', '', '旧版记录，内容未识别', ''
+
+
+def _snapshot(kind: str, path: Path) -> PendingRecord | None:
+    """只读：不迁移、不改名、不创建任何文件。文件不存在返回 None。"""
+    try:
+        with path.open('rb') as handle:
+            data = handle.read(_MAX_RECORD_BYTES + 1)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return PendingRecord(kind, path.name, None, '', '', '记录无法读取', False,
+                             '记录无法读取（可能被占用或没有权限），不能核对，保留原记录。')
+    if len(data) > _MAX_RECORD_BYTES:
+        return PendingRecord(kind, path.name, None, '', '', '记录格式异常', False,
+                             '记录文件异常过大，不能在助手内归档。')
+    fields = _legacy_fields(data) if kind == LEGACY_ESTATE else _json_record_fields(kind, data)
+    operation, created, status, refusal = fields
+    return PendingRecord(kind, path.name, _digest(data), operation, created, status, not refusal, refusal)
+
+
+def _record_paths(journal: 'ActionJournal') -> list[tuple[str, Path]]:
+    base = journal.path
+    if journal._local_coffee or journal._local_vine:
+        raise ValueError('请从默认日常记录列出全部待核验记录')
+    return [(DAILY, base),
+            (COFFEE, base.with_name(base.stem + '-coffee.json')),
+            (VINE_SHOP, base.with_name(base.stem + '-vine-shop.json')),
+            (LEGACY_ESTATE, journal.legacy_path)]
+
+
+def list_pending_records(journal: 'ActionJournal | None' = None) -> list[PendingRecord]:
+    """只读列出日常、咖啡、红藤商店和旧地产四类记录。不触发旧记录迁移。"""
+    journal = journal or ActionJournal()
+    return [record for kind, path in _record_paths(journal)
+            if (record := _snapshot(kind, path)) is not None]
+
+
+def _write_new(path: Path, payload: dict) -> None:
+    with path.open('x', encoding='utf8') as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _replace_json(path: Path, payload: dict) -> None:
+    tmp = path.with_name(path.name + '.tmp')
+    with tmp.open('w', encoding='utf8') as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
+    tmp.replace(path)
+
+
+def archive_pending_record(record: PendingRecord, *, confirmed: bool,
+                           journal: 'ActionJournal | None' = None, lease_manager=None) -> ArchiveResult:
+    """玩家确认已人工核对后，归档 record 所指的那一笔记录。
+
+    顺序：取得窗口租约（与任务互斥）→ 重读并比对内容摘要 → 先写归档结果（状态「归档中」）
+    → 原样改名移入 pending-archive → 复核移入内容 → 归档结果改为「已归档」。
+    任一步失败都抛 PendingArchiveError；改名之前中断时原记录仍在原位，保护不变。
+    """
+    if confirmed is not True:
+        raise PendingArchiveError('未经玩家确认，不归档。')
+    if not record.archivable or not record.digest:
+        raise PendingArchiveError(record.refusal or '该记录不能在助手内归档。')
+    journal = journal or ActionJournal()
+    paths = dict(_record_paths(journal))
+    path = paths.get(record.kind)
+    if path is None or path.name != record.file_name:
+        raise PendingArchiveError('记录类型与文件不符，保留原记录。')
+    from src.daily_flow.actions import LeaseBusy, default_lease_manager
+    try:
+        lease = (lease_manager or default_lease_manager()).acquire()
+    except LeaseBusy as error:
+        raise PendingArchiveError('有任务正在操作游戏窗口，请等任务结束后再归档。') from error
+    try:
+        current = _snapshot(record.kind, path)
+        if current is None:
+            raise PendingArchiveError('记录已不存在（可能已被核验或迁移），请刷新列表。')
+        if current.digest != record.digest or not current.archivable:
+            raise PendingArchiveError('记录内容已变化或无法读取，未归档；请刷新后重新核对。')
+        folder = path.parent / ARCHIVE_DIR_NAME
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
+        target = folder / f'{path.stem}-{stamp}{path.suffix}'
+        result_path = folder / f'{path.stem}-{stamp}.result.json'
+        result = {
+            'original_file': path.name,
+            'archived_file': target.name,
+            'kind': record.kind,
+            'operation': record.operation,
+            'created_at': record.created_at,
+            'sha256': record.digest,
+            'archived_at': _now(),
+            'basis': '玩家在助手内确认已人工核对',
+            'note': '人工归档不代表游戏到账，未领取、未重跑、未计入已核验次数。',
+            'status': '归档中',
+        }
+        try:
+            folder.mkdir(exist_ok=True)
+            if target.exists() or result_path.exists():
+                raise PendingArchiveError('归档文件名冲突，未归档，请稍后重试。')
+            _write_new(result_path, result)
+        except OSError as error:
+            raise PendingArchiveError(f'无法写入归档结果（{type(error).__name__}），原记录保留。') from error
+        try:
+            path.rename(target)
+        except OSError as error:
+            _mark_result(result_path, result, '归档失败，原记录保留在原位')
+            raise PendingArchiveError(f'无法移动记录（{type(error).__name__}），原记录保留。') from error
+        try:
+            moved = _digest(target.read_bytes())
+        except OSError:
+            moved = None
+        if moved != record.digest:
+            # 重读与改名之间被替换：尽量放回原位并保持保护，不承认这次归档。
+            restored = False
+            if not path.exists():
+                try:
+                    target.rename(path)
+                    restored = True
+                except OSError:
+                    pass
+            _mark_result(result_path, result, '已撤回：记录在归档瞬间被替换' if restored
+                         else '异常：移入的记录与核对内容不符，需人工处理')
+            raise PendingArchiveError('记录在归档瞬间发生变化，未承认本次归档；请刷新后重新核对。')
+        _mark_result(result_path, result, '已归档')
+        return ArchiveResult(path.name, target.name, result_path.name)
+    finally:
+        lease.release()
+
+
+def _mark_result(path: Path, result: dict, status: str) -> None:
+    try:
+        _replace_json(path, {**result, 'status': status})
+    except OSError:
+        pass  # 归档结果仍保留「归档中」，原记录位置决定是否仍受保护。
 
 
 class NoPendingJournal:
