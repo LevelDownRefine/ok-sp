@@ -1,12 +1,43 @@
 """基于 ok-script 的共享取帧检查与尺寸归一化。"""
+from math import isfinite
 from typing import Any
 
 
-class FrameGate:
-    """复用 OK TaskExecutor 的捕获时间，拒绝重复旧帧作为独立证据。
+def _same_capture(frame, previous) -> bool:
+    """同一次捕获：同一对象，或与上一帧共用像素内存（视图、原地更新的缓存）。
 
-    OK 3.0.26 的 TaskExecutor.next_frame() 在 get_frame() 返回同一帧后赋值
-    _last_frame_time = time.time()，因此相同或倒退时间一律视为旧帧。
+    上一帧由调用方保存引用，其内存不会被释放复用，所以共用内存只能来自同一缓冲区。
+    np.may_share_memory 只比较内存范围，不读像素。内容相同的副本不在此列。"""
+    if previous is None:
+        return False
+    if frame is previous:
+        return True
+    try:
+        import numpy as np
+    except ImportError:
+        return False
+    return (isinstance(frame, np.ndarray) and isinstance(previous, np.ndarray)
+            and np.may_share_memory(frame, previous))
+
+
+def _stamp_problem(stamp, last):
+    """捕获时间有问题时返回原因：'invalid' 或 'stale'；可用时返回 None。"""
+    if (isinstance(stamp, bool) or not isinstance(stamp, (int, float))
+            or not isfinite(stamp) or stamp <= 0):
+        return 'invalid'
+    if last is not None and stamp <= last:
+        return 'stale'
+    return None
+
+
+class FrameGate:
+    """复用 OK TaskExecutor 的捕获时间，拒绝重复旧帧作为独立证据（#69）。
+
+    OK 3.0.26 的 TaskExecutor.next_frame() 每次取到帧都赋值 _last_frame_time = time.time()，
+    不管后端给的是不是新对象；executor.frame 属性返回缓存的 _frame 而不更新时间。
+    因此帧对象和时间戳分别核对，两项都要通过：同一对象（或共用像素内存）即使时间前进也拒绝；
+    相同或倒退时间即使换了对象也拒绝。内容相同的另一对象、时间前进时视为新帧，
+    静止画面不会被永久拒绝。被拒的帧不改变记录。
     """
 
     def __init__(self):
@@ -59,15 +90,16 @@ class FrameGate:
                 if legacy != self._viewport:
                     old = self._viewport
                     raise RuntimeError(f'画面布局由 {old.area}@{old.client} 变为 {legacy.area}@{legacy.client}，停止输入。')
+        if _same_capture(frame, self._frame):
+            raise RuntimeError('重复画面对象，停止读取。')
         stamp = getattr(executor, '_last_frame_time', None)
         if stamp is not None:
-            if not isinstance(stamp, (int, float)) or stamp <= 0:
+            problem = _stamp_problem(stamp, self._time)
+            if problem == 'invalid':
                 raise RuntimeError('画面缺少有效捕获时间，停止读取。')
-            if self._time is not None and stamp <= self._time:
+            if problem == 'stale':
                 raise RuntimeError('重复或过期画面，停止读取。')
             self._time = stamp
-        elif frame is self._frame:
-            raise RuntimeError('重复画面对象，停止读取。')
         self._frame = frame
         if legacy is not None:
             self._legacy = legacy
@@ -112,13 +144,12 @@ class ContentAreaTracker:
         """处理一帧新画面，返回已稳定的 Viewport 或 None。重复或过期画面不计数。"""
         # 时间戳和帧对象分别核对：截图后端可能返回同一缓存帧而时间戳仍在前进，
         # 同一帧对象不能被重复计为多个稳定帧。
-        if frame is None or frame is self._frame:
+        if frame is None or _same_capture(frame, self._frame):
             self.reason = '未取得新画面，不计入有效画面判断'
             return None
         stamp = getattr(executor, '_last_frame_time', None)
         if stamp is not None:
-            if not isinstance(stamp, (int, float)) or stamp <= 0 or (
-                    self._time is not None and stamp <= self._time):
+            if _stamp_problem(stamp, self._time):
                 self.reason = '重复或过期画面，不计入有效画面判断'
                 return None
             self._time = stamp
