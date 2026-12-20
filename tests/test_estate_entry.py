@@ -30,7 +30,7 @@ ENTRY_SECONDS, ENTRY_TOTAL = 10, 25  # 点击派发后 10 秒，加 3 轮 5 秒�
 
 
 def diag(reason, same, total, stage='入页确认'):
-    return f'{stage}最后拒绝：{reason}（同类连续 {same} 帧，未确认连续 {total} 帧'
+    return f'{stage}最后拒绝：{reason}，同类连续 {same} 帧，未确认连续 {total} 帧'
 CADENCES = (.1, .15, .25, .55, 1.5)
 
 

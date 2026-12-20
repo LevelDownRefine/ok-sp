@@ -97,8 +97,8 @@ class EstateRun:
             return ''
         stage, reason, count, same, elapsed = self.last_reject
         rounds = f'，追加复核 {self.rounds} 轮' if self.rounds and stage == '入页确认' else ''
-        return (f'{stage}最后拒绝：{reason}（同类连续 {same} 帧，未确认连续 {count} 帧，'
-                f'累计 {elapsed:.1f} 秒{rounds}）')
+        return (f'{stage}最后拒绝：{reason}，同类连续 {same} 帧，未确认连续 {count} 帧，'
+                f'累计 {elapsed:.1f} 秒{rounds}')
 
     def _entry_stop(self, stable, now, what=''):
         """入页确认失败：未领取。只有已确认的页面才按 Esc 逐级返回，未知画面不输入。"""
