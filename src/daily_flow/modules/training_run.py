@@ -831,6 +831,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     journal.assert_clear()
                     fresh = sample(reward)
                     search.saw(fresh.page)
+                    if monotonic() >= until:
+                        # 取帧在时限前开始、时限后才返回：该帧不再算确认，按同场时限停手（PR #96 审查）。
+                        search.reason = '同场补找时限内未连续确认指引'
+                        break
                     if fresh.page in routes and _same_view(previous, fresh):
                         search.reason = f'转向后原地重读，连续两帧确认 {fresh.page}'
                         task.info_set('历练导航', f'转向后原地重读确认指引：{fresh.page}')
@@ -908,6 +912,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     raise RuntimeError('接近目标时页面变化，停止移动')
                 view = wait({prompt} if fresh.page == prompt else routes, 3)
                 continue
+            if reward and search.spent >= SECONDS_CAP:
+                # 补找与重读的用时已达同场上限：不再按此前确认的指引前进或转向。
+                search.reason = '同场补找时限已到，未继续移动'
+                raise search_limit(fresh)
             if view.page == walk and moves < 18:
                 native.activity_keys(('w',), .12, check)
                 if moves == 0:

@@ -309,6 +309,27 @@ class GuideRecoverReplayTest(unittest.TestCase):
                 jumped = [v for v in r.after() if v.reward_marker and abs(v.reward_marker[0]-x) <= 2]
                 self.assertGreaterEqual(len(jumped), 3, [v.reward_marker for v in r.after()])
 
+    def test_confirmation_sampled_across_shared_deadline_sends_nothing(self):
+        # Codex 审查（PR #96）：重读的取帧在时限前开始、时限后才返回第二帧确认时，原实现仍算确认并继续转向。
+        # 标记在两处来回跳若干次后才稳定，扫过确认帧落在同场 24 秒时限前后的各种相位。
+        for n in range(33, 39):
+            seq = [S(E), S(F, (1310, 300))] + [S(F, (1520, 300)), S(F, (1310, 300))]*n + [S(F, (1310, 300))]*5
+            for mirror in (False, True):
+                with self.subTest(n=n, side='左' if mirror else '右'):
+                    r = self.replay(LEAD + [seq], mirror=mirror)
+                    self.assertContract(r)
+                    frames = [(t, v) for t, phase, v in r.frames if phase == len(CARD_OUTCOMES)]
+                    self.assertGreater(len(frames), 2, r.error)   # 已进入重读
+                    start = frames[2][0] - LATENCY        # 窗口取两帧后进入重读；第三帧的取帧开始即重读开始
+                    if r.handoff is None:
+                        self.assertEqual(len(r.inputs), len(CARD_OUTCOMES))
+                        self.assertIn(f'累计补找达到 {rs.SECONDS_CAP:.0f} 秒', r.error)
+                        # 时限后不再开始新的取帧（跨时限返回的那一帧之后立即停手）。
+                        self.assertLessEqual(frames[-1][0] - start, rs.SECONDS_CAP + LATENCY + 1e-6)
+                    else:
+                        confirmed_at = frames[-2][0]   # 两帧确认的第二帧（其后为接近流程的第三帧）
+                        self.assertLess(confirmed_at - start, rs.SECONDS_CAP, (n, confirmed_at - start))
+
     def test_jumping_marker_never_confirms_and_stops_within_battle_budget(self):
         # 同名远端提示在相距 210 像素的两处来回跳（都是识别器能给出的远端坐标）：
         # 不算连续确认，原地重读到同场累计时限。
