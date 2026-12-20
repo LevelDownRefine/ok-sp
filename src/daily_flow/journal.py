@@ -19,6 +19,11 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
+# begin 写入的完整字段；多一个（如 updated_at、overlay_close_attempted）或少一个都不撤销。
+_UNSENT_FIELDS = frozenset({'token', 'module_id', 'action_id', 'target_key', 'expected_page',
+                            'expected_effect', 'created_at', 'uncertain'})
+
+
 class ActionJournal:
     """单文件 pending 记录；兼容旧的 estate-pending.txt，不自动清理它。"""
 
@@ -197,6 +202,30 @@ class ActionJournal:
         if not str(evidence).strip():
             raise PendingOperationError('缺少核验证据，不能清除待核验记录。')
         self.path.unlink()
+
+    def withdraw_unsent(self, token: str) -> bool:
+        """撤销本次 begin 写入、且调用方能证明从未交给输入驱动的记录。
+
+        不是到账确认：只删除字段与 begin 写入的完全一致、token 相同、未标为结果不明、
+        没有续步或后续状态的记录。校验不符（记录不存在、损坏、被替换、字段不全或带后续状态）
+        返回 False 并原样保留；读写文件出错时抛出 OSError（存储异常），记录同样保留。
+        从不触碰旧版地产记录。
+        """
+        if not token:
+            return False
+        try:
+            text = self.path.read_text(encoding='utf8')
+        except FileNotFoundError:
+            return False
+        try:
+            record = json.loads(text)
+        except ValueError:
+            return False
+        if (not isinstance(record, dict) or set(record) != _UNSENT_FIELDS
+                or record.get('token') != token or record.get('uncertain') != ''):
+            return False
+        self.path.unlink()
+        return True
 
     def mark_uncertain(self, token: str, reason: str) -> None:
         record = self._read()
