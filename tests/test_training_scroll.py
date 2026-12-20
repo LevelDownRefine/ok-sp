@@ -184,3 +184,60 @@ class TrainingScrollTests(unittest.TestCase):
             self.native.training_scroll(self.point, self.guard)
         self.mouse.scroll.assert_called_once_with(0, -1)
         self.assertIsNone(self.native.point)
+
+    def test_click_client_tolerates_jitter_and_retries_cursor_drift(self):
+        with patch.object(self.native, 'click') as click:
+            # 1080p 下 ±4px 内抖动直接通过，不重试 move。
+            with patch.object(live.win32gui, 'GetCursorPos', return_value=(250+691+3, 125+965-4)), \
+                 patch.object(self.native, 'move') as move:
+                self.native.click_client('activity_hand', (691, 965), self.guard)
+                move.assert_called_once_with(691, 965)
+                click.assert_called_once()
+
+            click.reset_mock()
+            # 前 2 次晃动偏离，第 3 次归位后成功点击一次。
+            positions = iter([
+                (100, 100),  # attempt 1 after move
+                (120, 120),  # attempt 2 after move
+                (250+691, 125+965),  # attempt 3 before guard
+                (250+691, 125+965),  # attempt 3 after guard
+            ])
+            with patch.object(live.win32gui, 'GetCursorPos', side_effect=lambda: next(positions)), \
+                 patch.object(self.native, 'move') as move:
+                self.native.click_client('activity_hand', (691, 965), self.guard)
+                self.assertEqual(move.call_count, 3)
+                click.assert_called_once()
+
+            click.reset_mock()
+            # 持续偏移 6 次后停止，绝不盲点。
+            with patch.object(live.win32gui, 'GetCursorPos', return_value=(0, 0)), \
+                 patch.object(self.native, 'move') as move:
+                with self.assertRaisesRegex(RuntimeError, '连续多次尝试归位光标仍发生偏移'):
+                    self.native.click_client('activity_hand', (691, 965), self.guard)
+                self.assertEqual(move.call_count, 6)
+                click.assert_not_called()
+
+            # 目标被其他窗口遮挡时立即停止。
+            self.owner.return_value = 99
+            with patch.object(self.native, 'move') as move:
+                with self.assertRaisesRegex(RuntimeError, '遮挡'):
+                    self.native.click_client('activity_hand', (691, 965), self.guard)
+                move.assert_not_called()
+                click.assert_not_called()
+
+    def test_wait_keys_clear_allows_brief_hold_then_stops_if_persistent(self):
+        states = iter([
+            0x8000, 0, 0, 0, 0, 0, 0, 0, 0,  # attempt 0: LMB held
+            0x8000, 0, 0, 0, 0, 0, 0, 0, 0,  # attempt 1: LMB held
+            0, 0, 0, 0, 0, 0, 0, 0, 0,       # attempt 2: cleared
+        ])
+        def fake_key(k):
+            return 0 if k == 0x79 else next(states)
+        with patch.object(live.win32api, 'GetAsyncKeyState', side_effect=fake_key):
+            self.assertTrue(self.native._wait_keys_clear())
+
+        def always_held(k):
+            return 0 if k == 0x79 else 0x8000
+        with patch.object(live.win32api, 'GetAsyncKeyState', side_effect=always_held):
+            with self.assertRaisesRegex(RuntimeError, '持续按下'):
+                self.native._wait_keys_clear()
