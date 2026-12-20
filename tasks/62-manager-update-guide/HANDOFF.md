@@ -1,0 +1,21 @@
+# 交接
+
+- 记录时间：2026-12-20
+- 分支与核对过的提交：docs/manager-update-guide，基于 main 07c7723
+- 一行状态：README、英文 README 和新页 `docs/ok-manager.md` 已写完，按管家 v0.1.59 源码核对；未在实机上操作管家
+- 下一步具体动作：维护者审阅措辞后合入；有玩家用 v0.1.57 及以上管家实际添加时，核对「运行前自动更新」位置和本地已有安装的更新结果
+- 阻塞或待维护者决定：无
+- 已做改动：
+  - `README.md`「下载与更新」新增「用 OK 脚本管家安装和自动更新」小节，链接 `docs/ok-manager.md`
+  - `docs/README.en.md` 新增「Installing and updating with OK-Manager」
+  - 新增 `docs/ok-manager.md`：版本确认、添加步骤、自动更新入口、排查顺序、管家与项目更新区别、测试版说明
+- 已核实结论（ok-oldking/ok-manager，最新正式版即 v0.1.59）：
+  - v0.1.57 起收录「白银之城 ok-sp（Xicheng-Z）」（CHANGELOG.zh-CN.md:13-14；`scripts/ok-sp-xicheng-z.json` 在 v0.1.56 为 404，v0.1.57 存在）
+  - v0.1.51–v0.1.56 的「OK-SP（白银之城助手）」指向 Els00Qan/ok-sp；v0.1.40 没有 ok-sp 配置
+  - 内置配置：GitHub `includePrereleases: false`，Mirror酱 `channel: stable`，安装目录 `installed/ok-sp-xicheng-z`
+  - 界面名称取自 `Translations.ZhHans.cs` / `Translations.En.cs`：添加项目、内置项目…、自定义脚本…、选择来源、使用本地已有安装、运行前自动更新、加入队列、检查全部更新、检查更新、更新并重启、卸载、仅移除，保留文件
+  - 自定义脚本 `CanDownload` 为 false，没有「运行前自动更新」（ScriptItemViewModel.cs:375，ScriptsView.axaml:550-554）
+  - 本项目测试版：`-beta.N` 标签、`--prerelease`、标题「测试版」（.github/workflows/release.yml）
+- 跑过的检查与结果：新增链接用 curl 核对均 200；WSL 全量单测 967 项通过，72 项跳过
+- 待验证的假设：管家更新「使用本地已有安装」的目录时会保留 `configs`（依据 PyAppify 升级保留设置，未实测）
+- 等待的实机反馈：无必需项
