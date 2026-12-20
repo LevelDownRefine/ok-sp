@@ -5,6 +5,8 @@
 的只有默认关闭的记录模式：只写意图，不转向、不走动。
 """
 from dataclasses import dataclass, field
+from math import isfinite
+from numbers import Real
 
 HAND_BACK = 'hand_back_to_combat'   # 已接敌，交还现有战斗逻辑
 TURN_LEFT = 'turn_left'             # 小幅左转视角
@@ -33,6 +35,7 @@ class Limits:
     blind_seconds: float = 12.    # 战斗仍在但无方向证据时最长等待
     lost_seconds: float = 12.     # 战斗 HUD 和倒计时都不在时最长等待
     conflict_frames: int = 10     # 左右同时有敌的连续帧上限
+    total_seconds: float = 200.   # 本流程总时长上限（历练限时 180 秒另加余量），演出不重置
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,7 @@ class Seeker:
         self.blind_since = None
         self.lost_since = None
         self.conflicts = 0
+        self.first_t = None
 
     # ---- 内部 ----
     def _end(self, action, reason):
@@ -100,9 +104,14 @@ class Seeker:
         self.pending = None
 
     def _progress(self):
+        # 只结算当前动作；其他已停滞的方向在本次寻敌结束（接敌）前保持封锁。
         self.no_progress = 0
         self.pending = None
-        self.blocked.clear()
+
+    def _tick_pending(self, obs):
+        """无法核验进展的帧（丢失、演出、防御、非战斗页）只推进时间，不清除待核动作。"""
+        if self.pending is not None and obs.t - self.pending[1] >= self.limits.settle:
+            self._stalled()
 
     def _check_pending(self, obs, target):
         if self.pending is None:
@@ -125,8 +134,13 @@ class Seeker:
             return self._end(STOP, '重复或过期的画面，停止输入')
         gap = obs.t - self.last.t if self.last is not None else 0
         self.last = obs
+        conflicts, self.conflicts = self.conflicts, 0   # 冲突只按连续帧计数，任何别的帧都打断
         if gap > lim.max_gap:
             self._reset_streak()
+        if self.first_t is None:
+            self.first_t = obs.t
+        if obs.t - self.first_t >= lim.total_seconds:
+            return self._end(STOP, '寻敌流程达到总时长上限')
         if obs.user_input:
             return self._end(STOP, '用户接管，松开本流程的键')
         if obs.page == 'error':
@@ -135,16 +149,25 @@ class Seeker:
             return self._end(BATTLE_OVER, '已见完成标记，交回外层复核')
         if obs.parry or obs.dodge:
             self._reset_streak()
-            self.pending = None    # 防御打断不算转向失败，也不算进展
+            self._tick_pending(obs)
             return Intent(YIELD, '格挡或闪避提示，让出控制', release=True)
         if obs.page == 'cinematic':
+            # 明确的演出打断「连续丢失」，但总时长上限照算。
             self._reset_streak()
+            self._tick_pending(obs)
+            self.lost_since = None
             return Intent(REOBSERVE, '技能演出，等待新帧')
 
-        in_battle = obs.page == 'combat' or obs.clock
-        if not in_battle:
+        if obs.page != 'combat':
             self._reset_streak()
-            self.pending = None
+            self._tick_pending(obs)
+            if obs.clock:
+                # 倒计时只说明战斗可能仍在，不能代替战斗页确认，不产生任何动作意图。
+                self.lost_since = None
+                self.blind_since = obs.t if self.blind_since is None else self.blind_since
+                if obs.t - self.blind_since >= lim.blind_seconds:
+                    return self._end(STOP, '只见倒计时、未确认战斗页，停手')
+                return Intent(REOBSERVE, '只见倒计时，未确认战斗页，不移动')
             self.lost_since = obs.t if self.lost_since is None else self.lost_since
             if obs.t - self.lost_since >= lim.lost_seconds:
                 return self._end(STOP, '战斗提示和倒计时都已消失，结果未确认，不当作胜利')
@@ -167,27 +190,35 @@ class Seeker:
             self.engaged = False
             self.search_start = obs.t
             self.search_actions = 0
+            conflicts = 0
         if obs.t - self.search_start >= lim.search_seconds:
             return self._end(STOP, '寻敌超时，停手')
 
         if obs.reward:
             # 领奖提示可能带方向箭头，但它不是敌人；战斗中出现时视为冲突。
             self._reset_streak()
+            self._tick_pending(obs)
             return Intent(REOBSERVE, '看到领奖提示，不当作敌人，也不当作胜利')
 
+        if not all(isinstance(x, Real) and not isinstance(x, bool) and isfinite(x) and -1 <= x <= 1
+                   for x in obs.enemies):
+            # 坐标无效的整帧都不作证据，并打断连续方向证据。
+            self._reset_streak()
+            self._tick_pending(obs)
+            return Intent(REOBSERVE, '敌人坐标无效，不作方向证据')
         sides = {_side(x) for x in obs.enemies}
         target = None
         if 'front' in sides:
             target = min(obs.enemies, key=abs)
         elif sides == {'left', 'right'}:
             self._reset_streak()
-            self.conflicts += 1
+            self._tick_pending(obs)
+            self.conflicts = conflicts + 1
             if self.conflicts >= lim.conflict_frames:
                 return self._end(STOP, '左右同时出现目标，方向冲突')
             return Intent(REOBSERVE, '多个目标方向冲突，不移动')
         elif sides:
             target = min(obs.enemies, key=abs)
-        self.conflicts = 0
 
         self._check_pending(obs, target)
         if self.pending is not None:

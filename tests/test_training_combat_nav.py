@@ -159,7 +159,7 @@ class DecisionTests(unittest.TestCase):
                 seeker = Seeker()
                 intent = [seeker.decide(o) for o in seq(-.6, -.6, -.6, token)][-1]
                 self.assertTrue(intent.release)
-                self.assertIsNone(seeker.pending)
+                self.assertIsNotNone(seeker.pending)  # 防御让出控制，但上一动作仍待核验
 
     def test_user_takeover_releases_and_stays_stopped(self):
         seeker = Seeker()
@@ -201,6 +201,85 @@ class DecisionTests(unittest.TestCase):
         frames.insert(2, Observation(t=.15, frame=3, page='cinematic'))
         frames = [Observation(**{**o.__dict__, 'frame': i+1}) for i, o in enumerate(frames)]
         self.assertEqual(moves(self.run_both(frames)), [])
+
+
+def renumber(observations):
+    return [Observation(**{**o.__dict__, 'frame': i+1}) for i, o in enumerate(observations)]
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    """PR #33 审查意见的回归，均在 d3164cb 版本上失败。"""
+    def run_both(self, observations):
+        plain, flipped = replay(observations), replay([mirror(o) for o in observations])
+        self.assertEqual([MIRROR_ACTION.get(a, a) for a in plain['intents']], flipped['intents'])
+        return plain
+
+    def test_lost_or_defense_frames_keep_the_pending_action(self):
+        # 1：丢帧或防御后，旧证据不能让同一转向在核验前再发一次。
+        for token in 'NPK':
+            with self.subTest(token=token):
+                result = self.run_both(seq(-.6, -.6, -.6, token, *[-.6]*12))
+                self.assertEqual(moves(result), [(2, TURN_LEFT)])
+                self.assertEqual(result['longest_no_progress'], 1)
+
+    def test_progress_on_one_direction_keeps_other_stalls_blocked(self):
+        # 2：前进停滞后，左转有进展也不能解封前进；接敌才结束本次寻敌。
+        result = self.run_both(seq(0, 0, 0, *['C']*9, -.6, -.6, -.6, 0, 0, 0, 0))
+        self.assertEqual(moves(result), [(2, STEP), (14, TURN_LEFT)])
+        self.assertIn('不重复同向', result['reasons'][-1])
+        after = self.run_both(seq(0, 0, 0, *['C']*9, 'G', 'C', 0, 0, 0))
+        self.assertEqual(moves(after), [(2, STEP), (16, STEP)])
+
+    def test_clock_without_combat_page_never_moves(self):
+        # 3：倒计时只说明战斗可能仍在，未确认战斗页不产生动作。
+        unknown = [Observation(t=i*DT, frame=i+1, page='unknown', clock=True, enemies=(-.6,))
+                   for i in range(6)]
+        result = self.run_both(unknown)
+        self.assertEqual(moves(result), [])
+        engaged = [Observation(**{**o.__dict__, 'enemies': (), 'engaged': True}) for o in unknown]
+        self.assertNotIn(HAND_BACK, replay(engaged)['intents'])
+        combat_page = [Observation(**{**o.__dict__, 'page': 'combat'}) for o in unknown]
+        self.assertEqual(moves(self.run_both(combat_page)), [(2, TURN_LEFT)])  # 正对照
+
+    def test_conflict_count_resets_when_streak_breaks(self):
+        # 4：冲突只按连续帧计；被接敌或其他帧打断后重新计数。
+        both = (-.5, .5)
+        for breaker in ('G', 'C', 'P', 'N', 'K'):
+            with self.subTest(breaker=breaker):
+                result = self.run_both(seq(*[both]*9, breaker, *[both]*9))
+                self.assertNotEqual(result['final'].action, STOP)
+                self.assertEqual(moves(result), [])
+        self.assertEqual(replay(seq(*[both]*10))['final'].action, STOP)  # 正对照：连续 10 帧
+
+    def test_clear_cinematic_breaks_continuous_loss(self):
+        # 5：维护者复现序列。
+        frames = [Observation(t=0., frame=1, page='combat', clock=True, engaged=True),
+                  Observation(t=.1, frame=2)]
+        frames += [Observation(t=round(.2+i*DT, 3), frame=3+i, page='cinematic') for i in range(121)]
+        frames += [Observation(t=12.3, frame=124),
+                   Observation(t=12.4, frame=125, page='combat', clock=True, engaged=True)]
+        self.assertEqual(replay(frames)['intents'][-3:], [REOBSERVE, REOBSERVE, HAND_BACK])
+        # 对照：真正连续丢失仍会停手，且不当作胜利。
+        lost = replay(seq('G', *['N']*125))
+        self.assertEqual(lost['final'].action, STOP)
+        self.assertNotIn(BATTLE_OVER, lost['intents'])
+        # 演出不重置总时长上限。
+        long = [Observation(t=0., frame=1, page='combat', clock=True, engaged=True)]
+        long += [Observation(t=i*.5, frame=i+1, page='cinematic') for i in range(1, 402)]
+        final = replay(long)['final']
+        self.assertEqual(final.action, STOP)
+        self.assertIn('总时长', final.reason)
+
+    def test_invalid_coordinates_are_not_evidence(self):
+        # 6：NaN、无穷和超出 [-1, 1] 的坐标不产生方向，并打断连续证据。
+        for bad in (float('nan'), float('inf'), -float('inf'), 1.1, -1.1, (-.6, -1.5), (.6, 1.5),
+                    (-.6, float('nan'))):
+            with self.subTest(bad=bad):
+                self.assertEqual(moves(self.run_both(seq(bad, bad, bad))), [])
+                self.assertEqual(moves(self.run_both(seq(-.6, -.6, bad, -.6))), [])
+        result = self.run_both(seq(-.6, -.6, float('nan'), -.6, -.6, -.6))
+        self.assertEqual(moves(result), [(5, TURN_LEFT)])
+        self.assertEqual(moves(self.run_both(seq(-1., -1., -1.))), [(2, TURN_LEFT)])  # 边界值有效
 
 
 class ShadowRecorderTests(unittest.TestCase):
