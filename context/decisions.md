@@ -19,6 +19,19 @@
 
 ## 条目
 
+### 历练队列：可保留的共用接口
+
+- 日期与版本或提交：2026-12-21，PR #77
+- 问题或约束：#63 队列需要扩展历练共用接口，按卡面须先获同意
+- 证据：`src/daily_flow/modules/training_run.py` 的 `open_session`、`sample(leaving=)`、`TargetUnavailable`、`NotFromList`；`src/daily_flow/modules/training_return.py` 的 `back(settings=)`；`src/daily_flow/modules/training_queue.py`
+- 结果：已核实（合成）：未传新参数的原调用方行为与提示文字不变；一键日常提示有测试固定
+- 证据等级：合成测试 / 离屏界面测试
+- 决定与理由：保留 open_session、sample(leaving=)、back(settings=)、两个跳过异常（只对 TargetUnavailable 跳过并继续）和分项队列设置（「启用历练队列」默认关闭 + OK 原生列表）
+- 决定人：维护者（PR #77 评论）
+- 条件：独立「自动历练」；一键日常不受影响
+- 未验证范围：真实跨副本导航
+- 何时复查：首次实机跑队列后
+
 ### 截图隐私：无法确认无留边时输出占位图
 
 - 日期与版本或提交：2026-12-20，PR #60
