@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.31 正式版" src="https://img.shields.io/badge/stable-v0.0.31-238636">
+  <img alt="v0.0.33 正式版" src="https://img.shields.io/badge/stable-v0.0.33-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -40,7 +40,7 @@
 
 ## 快速开始
 
-1. 打开简中 PC 客户端，使用无黑边的 16:9 游戏窗口，优先 1920×1080。
+1. 打开简中 PC 客户端，前台模式支持 1280×720 至 3840×2160 的无黑边 16:9 客户区，包括 1366×768。推荐 1920×1080，其他尺寸的识别效果待实机验证。子会话仅开放 1920×1080。
 2. 启动 `ok-sp.exe`，连接游戏窗口后，在「任务 → 手动」选任务并点击运行。连接本身不会开始领取。
 3. 运行时不要遮挡游戏窗口或操作键鼠；按住 **F10** 可停止当前任务。
 
@@ -51,6 +51,10 @@
 - **实验与可选**：希尔伯特旅馆仍在测试；[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
 
 > 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。反馈问题时不要公开含账号信息的截图、配置或日志。
+
+## 本版贡献
+
+感谢 [@yyan160](https://github.com/yyan160) 的贡献。
 
 ## 反馈与开发
 
