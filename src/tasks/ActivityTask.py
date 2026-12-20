@@ -90,16 +90,30 @@ class VineTask(_ActivityTask):
 
 class RidingTask(_ActivityTask):
     title, mode, player = '皇家骑术竞技赛', 'riding', riding.Player
-    start_page = '已选中的「白日大道教堂北区」或比赛中'
+    start_page = '已选中的所选赛道或比赛中'
     templates = ['sp_auto_'+key for key in riding.NEEDS]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        from src.daily_flow.modules import riding_tracks
         self.default_config['仅测试首圈'] = False
-        self.description = '从大世界、主菜单或白日大道教堂北区启动。默认两圈，满绿条加速。每次领取消耗 25 点空闲行程。'
+        self.default_config[riding_tracks.OPTION] = riding_tracks.DEFAULT.name
+        self.config_type[riding_tracks.OPTION] = {'type': 'drop_down', 'options': list(riding_tracks.OPTIONS)}
+        self.config_description[riding_tracks.OPTION] = (
+            '只列出四条奖励赛道。传送前、开赛前核对赛道；未解锁、选错或缺少该赛道的授权模板时停止。')
+        self.description = '从大世界、主菜单或所选赛道启动，默认白日大道教堂北区。默认两圈，满绿条加速。每次领取消耗 25 点空闲行程。'
 
     def run(self):
-        from src.daily_flow.modules import riding_reward
+        from src.daily_flow.modules import riding_reward, riding_tracks
+        features = self.executor.feature_set
+        track, reason = riding_tracks.readiness(
+            self.config, lambda key: features.feature_exists('sp_auto_'+key))
+        if reason:
+            # 开始前即停止，不取窗口租约、不发送任何输入。
+            self.info_set('结果', reason)
+            self.log_info(reason)
+            return
+        self.info_set('骑术赛道', f'{track.code} {track.title}')
         self.templates = ['sp_auto_'+key for key in riding.NEEDS + (
             riding.LAP_NEEDS if self.config['仅测试首圈'] else ()) + (
             riding_reward.NEEDS if self.config['领取次数'] else ())]

@@ -1,6 +1,9 @@
-"""白日大道教堂北区。按当前客户区返回本帧需保持的按键，不操作输入设备。"""
+"""皇家骑术竞技赛。按当前客户区返回本帧需保持的按键，不操作输入设备。"""
 import cv2 as cv
 import numpy as np
+
+from src.daily_flow.modules import riding_tracks
+from src.daily_flow.modules.riding_tracks import CHOSEN_BOX, DEFAULT, EVIDENCE, LOCK_BOX, MAP_BOX, REWARD
 
 NEEDS = tuple('ride_' + key for key in (
     'laps', 'time', 'hoof', 'shift', 'ms', 'zero', 'finish', 'title', 'stage', 'select',
@@ -90,21 +93,40 @@ def _energy(frame):
     return round(100*end/len(filled))
 
 
-def _menu(frame, find):
-    if find('stage', 90, 306, 354, 367) and find('select', 410, 307, 561, 369):
+def _menu(frame, find, track=DEFAULT):
+    """赛前三页。只确认所选赛道；未解锁、其他赛道已选中或设置无效时停止。"""
+    if track is None:
+        return {'page': 'stuck', 'label': '赛道设置无效，未操作'}
+    ev = EVIDENCE[track.id]
+
+    def own(key, *box):
+        # 位置未知（None）的证据一律视为未命中。
+        return find(key[5:], *box) if box and box[0] is not None else None
+
+    if ev.locked and own(ev.locked, *LOCK_BOX):
+        return {'page': 'stuck', 'label': f'赛道 {track.code}（{track.title}）未解锁，未操作'}
+    for other in REWARD:
+        seen = EVIDENCE[other.id]
+        if other is not track and (own(seen.stage, *(seen.stage_box or (None,)))
+                                   or own(seen.map, *MAP_BOX) or own(seen.chosen, *CHOSEN_BOX)):
+            return {'page': 'stuck', 'label': f'赛前页显示{other.title}，与所选{track.title}不符，未开赛'}
+    if (own(ev.stage, *(ev.stage_box or (None,))) and find('select', 410, 307, 561, 369)
+            and all(box and own(key, *box) for key, box in ev.extra)):
         step = find('first', 1644, 910, 1746, 995, .94)
         target = find('confirm', 1428, 916, 1605, 1001)
-        label = '确认白日大道教堂北区'
-    elif find('map', 1420, 19, 1792, 101):
+        label = '确认' + track.name
+    elif own(ev.map, *MAP_BOX):
         step = find('second', 1644, 910, 1746, 995, .94)
         target = find('confirm', 1428, 916, 1605, 1001)
         label = '确认赛道详情'
-    elif find('chosen', 1401, 694, 1682, 766):
+    elif own(ev.chosen, *CHOSEN_BOX):
         step = find('final', 1640, 914, 1741, 997, .94)
         target = find('ready', 1421, 905, 1605, 988)
         if frame[927:976, 1575:1647, :3].mean() < 195:
             return {'page': 'unknown'}
         label = '使用当前骑手和坐骑'
+        if step and target and not ev.race_ready:
+            return {'page': 'stuck', 'label': f'已核对{track.title}，赛中识别尚未按该赛道验证，未开赛'}
     else:
         return {'page': 'unknown'}
     if not (step and target):
@@ -182,11 +204,18 @@ class Player:
             return hit('ride_' + key, x, y, r, b, threshold=threshold)
 
         single = getattr(task, 'config', {}).get('仅测试首圈', False)
+        track = riding_tracks.of(task)
         # 同时核实左上比赛状态与底部速度、右下操作标志。倒计时与冲线不输出任何按键。
         if (find('laps', 128, 111, 201, 167, .73)
                 and find('time', 26, 160, 107, 214, .76)
                 and find('hoof', 756, 956, 813, 1018, .84)
                 and find('shift', 1803, 770, 1880, 825, .80)):
+            if track is None or not EVIDENCE[track.id].race_ready:
+                # 比赛画面不显示赛道名。所选赛道的赛中识别未验证时不接管。
+                self.turn = 0
+                self.boosting = False
+                return {'page': 'stuck', 'label': ('赛道设置无效，未接管比赛' if track is None else
+                                                   f'{track.title}的赛中识别尚未验证，未接管比赛')}
             if single:
                 gate = self._lap(find)
                 if gate is not None:
@@ -209,7 +238,7 @@ class Player:
             self.lap_result = {'page': 'lap_unknown', 'label': '比赛标记消失，已停止按键，请接管'}
             return self.lap_result
         if find('title', 73, 25, 341, 112):
-            setup = _menu(frame, find)
+            setup = _menu(frame, find, track)
             if 'click' in setup:
                 # 选中赛道下方另有赛道，1/3 至 3/3 指赛前确认流程。
                 self.last = False

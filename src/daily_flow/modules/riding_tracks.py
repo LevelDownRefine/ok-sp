@@ -1,0 +1,139 @@
+"""皇家骑术竞技赛的奖励赛道。
+
+身份以赛道表 ID 为准（同名的非奖励条目不可选），名称只用于界面核对。
+只记录资料包里的编号和已有模板；没有授权裁图或未见过的画面位置记为 None，
+运行时缺任何一项都直接停止并说明，不猜坐标。
+"""
+from dataclasses import dataclass
+
+OPTION = '赛道'
+
+
+@dataclass(frozen=True)
+class Track:
+    id: int            # 赛道表 ID（c_horseracetrack / p_horseracetrack）
+    name: str          # 界面文字去掉「赛道」
+    gameplay_id: int   # 比赛规则 GameplayID
+    rule_id: int       # p_horseracetrack.ruleID → c_horseracingtable.ID
+    laps: int
+    teleport_id: int
+    reward: bool
+
+    @property
+    def code(self):
+        return f'{self.id:02d}'
+
+    @property
+    def title(self):
+        return self.name + '赛道'
+
+
+TRACKS = {t.id: t for t in (
+    Track(6, '四冠街金融区', 11231901, 7, 2, 2991005, True),
+    Track(7, '白日大道教堂北区', 11411901, 8, 2, 2991006, True),
+    Track(8, '四冠街公司分部', 11251901, 9, 2, 2991007, True),
+    Track(10, '莫戈街桥前区', 11141901, 10, 2, 2991009, True),
+    # 与奖励赛道同名的非奖励条目：02 为 1 圈，09 与 06 同规则但没有奖励。只用于拒绝。
+    Track(2, '莫戈街桥前区', 11141902, 4, 1, 992007, False),
+    Track(9, '四冠街金融区', 11231901, 7, 2, 2991008, False),
+)}
+REWARD = tuple(t for t in TRACKS.values() if t.reward)
+DEFAULT = TRACKS[7]
+# 下拉选项按 ID 生成，只含奖励赛道。
+OPTIONS = {t.name: t.id for t in REWARD}
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """一条赛道从活动地点到开赛前需要的模板（不含 sp_auto_ 前缀）与搜索区域。"""
+    nav_row: str          # 「相关活动地点」列表中该赛道一行
+    nav_row_box: tuple    # (搜索区, 白字区, 选中框区)；None 表示位置未知
+    nav_title: str        # 右侧详情标题
+    nav_title_box: tuple
+    nav_district: str     # 右侧详情地区行
+    floating: tuple       # 接待员上方赛道名（远、近两种字号）
+    floating_box: tuple   # 与 floating 对应的搜索区；None 表示未知
+    stage: str            # 赛前 1/3 左侧选中的赛道行
+    stage_box: tuple
+    map: str              # 赛前 2/3 右上赛道名
+    chosen: str           # 赛前 3/3 右下赛道名
+    extra: tuple = ()     # 区分同名非奖励条目等额外必需证据（模板名, 区域）；区域 None 表示未知
+    locked: str = ''      # 可选：未解锁提示（整屏唯一匹配），命中即停止
+    race_ready: bool = False  # 赛中识别是否已按该赛道验证；否则核对后不开赛
+
+
+# 同一控件在各赛道相同的区域（取自 07 的现有流程，其他赛道的文字较短，待截图确认）。
+NAV_TITLE_BOX = (1360, 25, 1760, 102)
+NAV_DISTRICT_BOX = (1360, 105, 1610, 163)
+MAP_BOX = (1420, 19, 1792, 101)
+CHOSEN_BOX = (1401, 694, 1682, 766)
+LOCK_BOX = (0, 0, 1920, 1080)  # 未解锁提示只用于停止，整屏唯一匹配
+
+
+def _pending(code, **known):
+    keys = dict(nav_row=f'ride_nav_target_{code}', nav_row_box=None,
+                nav_title=f'ride_nav_title_{code}', nav_title_box=NAV_TITLE_BOX,
+                nav_district=f'ride_nav_district_{code}',
+                floating=(f'ride_nav_floating_{code}', f'ride_nav_floating_close_{code}'),
+                floating_box=None, stage=f'ride_stage_{code}', stage_box=None,
+                map=f'ride_map_{code}', chosen=f'ride_chosen_{code}', locked=f'ride_locked_{code}')
+    keys.update(known)
+    return Evidence(**keys)
+
+
+EVIDENCE = {
+    7: Evidence(nav_row='ride_nav_target',
+                nav_row_box=((91, 302, 400, 358), (123, 315, 355, 346), (67, 305, 341, 315)),
+                nav_title='ride_nav_chosen', nav_title_box=NAV_TITLE_BOX, nav_district='ride_nav_district',
+                floating=('ride_nav_floating', 'ride_nav_floating_close'),
+                floating_box=((520, 127, 944, 348), (505, 124, 926, 322)),
+                stage='ride_stage', stage_box=(90, 306, 354, 367),
+                map='ride_map', chosen='ride_chosen', locked='', race_ready=True),
+    # 现有 ride_nav_first 即「相关活动地点」右侧详情显示的四冠街金融区赛道标题。
+    # 06 与非奖励的 09 同名同圈数，需另有证据（如奖励栏）区分，页面与区域待截图确认。
+    6: _pending('06', nav_title='ride_nav_first', nav_title_box=(1360, 25, 1749, 102),
+                extra=(('ride_reward_06', None),)),
+    8: _pending('08'),
+    # 非奖励的 02 只有 1 圈，赛前 1/3 已核对「圈数 2」，不需额外证据。
+    10: _pending('10'),
+}
+
+
+def selected(config):
+    """按设置返回 (Track, None) 或 (None, 原因)。缺省为 07。"""
+    value = (config or {}).get(OPTION, DEFAULT.name)
+    if value in (None, ''):
+        return DEFAULT, None
+    track = TRACKS.get(OPTIONS.get(value)) if isinstance(value, str) else None
+    if track is None or not track.reward:
+        return None, f'赛道设置「{value}」不是可选的奖励赛道，未操作'
+    return track, None
+
+
+def of(task):
+    """Player 与导航用：没有 task 或没有设置时为 07；设置无效时为 None。"""
+    track, _ = selected(getattr(task, 'config', None))
+    return track
+
+
+def missing(track, exists, nav=True):
+    """列出该赛道缺的模板或未知区域。exists(key) 判断不带前缀的模板是否已加载。"""
+    ev = EVIDENCE[track.id]
+    keys = (ev.stage, ev.map, ev.chosen, *(k for k, _ in ev.extra))
+    boxes = [('赛前选中行位置', ev.stage_box), *((k + ' 位置', b) for k, b in ev.extra)]
+    if nav:
+        keys = (ev.nav_row, ev.nav_title, ev.nav_district, *ev.floating) + keys
+        boxes[:0] = [('活动地点列表位置', ev.nav_row_box), ('接待员赛道名位置', ev.floating_box)]
+    return [k for k in keys if not exists(k)] + [name for name, box in boxes if box is None]
+
+
+def readiness(config, exists):
+    """开始前检查。返回 (Track, None) 或 (Track/None, 明确原因)；有原因时不得输入。"""
+    track, reason = selected(config)
+    if reason:
+        return None, reason
+    # 07 的导航模板沿用原流程：由 riding_nav.NEEDS 在需要导航时检查，可从赛前页直接启动。
+    lost = missing(track, exists, nav=track is not DEFAULT)
+    if lost:
+        return track, f'缺少赛道 {track.code}（{track.title}）的已授权模板或位置：{"、".join(lost)}；未操作'
+    return track, None
