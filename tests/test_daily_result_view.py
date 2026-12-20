@@ -114,7 +114,7 @@ class SanitizeTests(unittest.TestCase):
             if expected:
                 self.assertEqual(text, expected)
         self.assertIn('〈本地路径〉', display_reason(ModuleResult(
-            'm', ModuleStatus.UNCERTAIN, note='待核文件=/home/someone/daily.json')))
+            'm', ModuleStatus.FAILED, note='模板目录 /home/someone/ok-sp/assets 不完整')))
 
     def test_observation_and_rows_use_the_sanitised_reason(self):
         report = DailyReport.create()
@@ -131,6 +131,47 @@ class SanitizeTests(unittest.TestCase):
         self.assertIn('已完成 0 · 已跳过 0 · 未开始 0 · 待核验 0 · 未完成 1', observation.note)
         # 保存的报告沿用原格式，不改写原始说明。
         self.assertIn('亲爱的玩家', report.as_dict()['modules'][0]['note'])
+
+
+class PreviousPendingTests(unittest.TestCase):
+    MESSAGE = ('存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（操作=mail:mail_all；预期=领取全部邮件；'
+               '状态=已提交待核验；时间=2026-12-20T09:15:42+08:00；'
+               '待核文件=C:\\Users\\someone\\ok-sp\\configs\\daily-pending.json（非日志，清空日志无效））。')
+
+    def blocked(self, message=MESSAGE):
+        # 与编排器开始前被拦下时的报告形状一致。
+        report = DailyReport.create()
+        report.modules += [ModuleResult(m, ModuleStatus.UNCERTAIN, t, note=message)
+                           for m, t in (('estate', '城市地产'), ('mail', '邮件'), ('roam', '城中漫游/足迹'))]
+        report.pending = True
+        report.notes.append(message)
+        return report.finish('uncertain')
+
+    def test_build_time_skip_does_not_hide_the_previous_record(self):
+        report = self.blocked()
+        insert_skipped(report, ModuleResult('training', ModuleStatus.NOT_AUTHORIZED, '历练 · 实战锻炼',
+                                            note='请选择分类和副本'), 35, ORDERS)
+        rows = result_rows(report)
+        self.assertEqual(rows[1], ('上轮操作待核验', '存在未核验的操作记录，请人工核对：操作 mail:mail_all · '
+                                              '时间 2026-12-20T09:15:42+08:00 · 记录文件 daily-pending.json'))
+        self.assertEqual(rows[0][1], '已完成 0 · 已跳过 1 · 未开始 3 · 待核验 0 · 未完成 0；上轮操作待核验 1')
+        self.assertNotIn('someone', format_results(report) + report.to_observation().note)
+
+    def test_legacy_and_unreadable_records_show_only_file_names(self):
+        legacy = '存在旧的 estate-pending.txt，禁止新的自动输入；请先人工核对并归档。'
+        self.assertEqual(dict(result_rows(self.blocked(legacy)))['上轮操作待核验'],
+                         '存在旧的地产待核验记录，请人工核对并归档 · 记录文件 estate-pending.txt')
+        broken = ('存在未核验的日常操作记录，禁止新的自动输入；请先人工核对'
+                  '（记录文件 /home/someone/ok-sp/configs/daily-pending.json 无法读取或已损坏）。')
+        self.assertEqual(dict(result_rows(self.blocked(broken)))['上轮操作待核验'],
+                         '存在未核验的操作记录，请人工核对：记录文件 daily-pending.json · 记录无法读取，原样保留')
+
+    def test_a_module_that_acted_is_never_treated_as_blocked(self):
+        report = self.blocked()
+        report.modules[0].actions = report.action_count = 1
+        rows = dict(result_rows(report))
+        self.assertNotIn('上轮操作待核验', rows)
+        self.assertTrue(rows[RESULT_PREFIX + '城市地产'].startswith('待核验（结果不明）：'))
 
 
 def load_task():

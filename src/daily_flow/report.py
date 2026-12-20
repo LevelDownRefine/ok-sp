@@ -34,7 +34,40 @@ _PATH = re.compile(r'[^\s=，。；：、（）()「」]*(?:\\|/[^\s/，。；�
 _DIGITS = re.compile(r'\d{6,}')
 
 
-def _clean(text: str) -> str:
+_OPERATION = re.compile(r'操作=([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)')
+_TIME = re.compile(r'时间=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?)')
+_RECORD = re.compile(r'(?:待核文件=|记录文件 )(\S+?)(?:（|\s|$)')
+_FILE_NAME = re.compile(r'[A-Za-z0-9_.-]+')
+PENDING_ROW = '上轮操作待核验'
+
+
+def pending_summary(text: str) -> str | None:
+    """待核验记录提示只留操作名、时间和记录文件名，不带本机路径或预期说明。"""
+    text = text or ''
+    if 'estate-pending.txt' in text and '旧的' in text:
+        return '存在旧的地产待核验记录，请人工核对并归档 · 记录文件 estate-pending.txt'
+    if '待核文件=' not in text and not ('未核验' in text and '记录文件 ' in text):
+        return None
+    parts = []
+    operation, created, record = _OPERATION.search(text), _TIME.search(text), _RECORD.search(text)
+    if operation:
+        parts.append('操作 ' + operation.group(1))
+    if created:
+        parts.append('时间 ' + created.group(1))
+    if record:
+        name = re.split(r'[\\/]', record.group(1))[-1]
+        if _FILE_NAME.fullmatch(name):
+            parts.append('记录文件 ' + name)
+    if '无法读取' in text or '格式异常' in text:
+        parts.append('记录无法读取，原样保留')
+    head = '咖啡工坊 20 行程领奖记录未核验' if '咖啡工坊' in text else '存在未核验的操作记录'
+    return head + '，请人工核对：' + ' · '.join(parts or ['详情见记录文件'])
+
+
+def _clean(text: str, limit: int | None = _REASON_LIMIT) -> str:
+    pending = pending_summary(text)
+    if pending:  # 记录提示整段改写，不截断时间。
+        return pending
     error = _EXCEPTION.match(text or '')
     if error:  # 「类型: 原文」整段只留类型，原文可能带识别文字或路径。
         return f'运行异常（{error.group(1)}）'
@@ -47,7 +80,7 @@ def _clean(text: str) -> str:
         if part not in parts:
             parts.append(part)
     text = '；'.join(parts)
-    return text if len(text) <= _REASON_LIMIT else text[:_REASON_LIMIT - 1] + '…'
+    return text if limit is None or len(text) <= limit else text[:limit - 1] + '…'
 
 
 def status_label(result: ModuleResult) -> tuple[str, str]:
@@ -67,18 +100,51 @@ def final_modules(modules: list[ModuleResult]) -> list[ModuleResult]:
     return list(latest.values())
 
 
+def blocked_by_previous(report: 'DailyReport') -> str | None:
+    """整轮开始前被上轮待核验记录拦下时，返回安全的记录摘要。
+
+    编排器此时给每个启用项写同一份 UNCERTAIN（说明即记录提示，没有动作），并把提示作为第一条备注。
+    本轮真实提交后结果不明的项目带动作或不同说明，不归入此类。构建期跳过的项目不影响判断。
+    """
+    if not (report.pending and report.notes and report.action_count == 0):
+        return None
+    summary = pending_summary(report.notes[0])
+    if summary is None:
+        return None
+    for module in report.modules:
+        if module.status is ModuleStatus.NOT_AUTHORIZED:
+            continue
+        if not (module.status is ModuleStatus.UNCERTAIN and module.note == report.notes[0]
+                and module.actions == 0 and module.verified_actions == 0):
+            return None
+    return summary
+
+
+def _view(report: 'DailyReport') -> tuple[str | None, list[tuple[ModuleResult, str, str, str]]]:
+    blocked = blocked_by_previous(report)
+    view = []
+    for module in final_modules(report.modules):
+        if blocked and module.status is ModuleStatus.UNCERTAIN:
+            view.append((module, NOT_STARTED, '未开始', '上轮操作待核验，本轮未执行。'))
+        else:
+            group, label = status_label(module)
+            view.append((module, group, label, display_reason(module)))
+    return blocked, view
+
+
 def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
     """任务页逐项展示的 (键, 值)。完成项只写状态，其余写具体原因。"""
-    modules = final_modules(report.modules)
+    blocked, view = _view(report)
     counts = {group: 0 for group in GROUPS}
-    rows = []
-    for module in modules:
-        group, label = status_label(module)
+    rows = [(PENDING_ROW, blocked)] if blocked else []
+    for module, group, label, reason in view:
         counts[group] += 1
-        value = label if module.status is ModuleStatus.COMPLETED else f'{label}：{display_reason(module)}'
+        value = label if module.status is ModuleStatus.COMPLETED else f'{label}：{reason}'
         rows.append((RESULT_PREFIX + module.display_name(), value))
-    total = ' · '.join(f'{group} {counts[group]}' for group in GROUPS)
-    return [(RESULT_COUNTS, total if modules else '本轮没有项目结果'), *rows]
+    total = ' · '.join(f'{group} {counts[group]}' for group in GROUPS) if view else '本轮没有项目结果'
+    if blocked:
+        total += '；上轮操作待核验 1'
+    return [(RESULT_COUNTS, total), *rows]
 
 
 def format_results(report: 'DailyReport') -> str:
@@ -132,12 +198,15 @@ class DailyReport:
 
     def to_observation(self) -> Observation:
         note = self.summary() + '；' + result_rows(self)[0][1]
-        notes = [text for text in (_clean(note) for note in self.notes) if text]
+        notes = [text for text in (_clean(text, None) for text in self.notes) if text]
         if notes:
-            note += '；' + '；'.join(notes)
-        items = tuple(Item(module.display_name(), module.status.value, display_reason(module),
-                           DONE if module.status is ModuleStatus.COMPLETED else UNKNOWN, '模块')
-                      for module in final_modules(self.modules))
+            note += '；' + '；'.join(dict.fromkeys(notes))
+        blocked, view = _view(self)
+        items = tuple(Item(module.display_name(), 'pending' if group == NOT_STARTED else module.status.value,
+                           reason, DONE if module.status is ModuleStatus.COMPLETED else UNKNOWN, '模块')
+                      for module, group, label, reason in view)
+        if blocked:
+            items = (Item(PENDING_ROW, ModuleStatus.UNCERTAIN.value, blocked, UNKNOWN, '记录'), *items)
         return Observation('一键日常', items, 'OK BaseTask · 自动执行', note)
 
     def as_dict(self) -> dict:
