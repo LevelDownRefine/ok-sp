@@ -51,11 +51,16 @@ def load_live(desktop):
             raise AssertionError('测试不应创建真实输入')
 
     stubs = {
-        'psutil': module('psutil'),
+        'psutil': module('psutil', Process=lambda pid: SimpleNamespace(
+            create_time=lambda: 1., exe=lambda: 'C:\\Game\\SilverPalaceClient-Win64-Shipping.exe')),
         'pywintypes': module('pywintypes', error=OSError),
         'win32api': module('win32api', GetAsyncKeyState=lambda key: 0),
-        'win32gui': module('win32gui', ClientToScreen=desktop.to_screen, WindowFromPoint=desktop.window_at),
-        'win32process': module('win32process'),
+        'win32gui': module('win32gui', ClientToScreen=desktop.to_screen, WindowFromPoint=desktop.window_at,
+                           IsWindow=lambda hwnd: True, IsWindowVisible=lambda hwnd: True,
+                           IsIconic=lambda hwnd: False, GetWindowText=lambda hwnd: 'SilverPalace',
+                           GetClientRect=lambda hwnd: (0, 0) + tuple(desktop.size),
+                           GetClassName=lambda hwnd: 'UnrealWindow'),
+        'win32process': module('win32process', GetWindowThreadProcessId=lambda hwnd: (1, 4321)),
         'win32security': module('win32security'),
         'ok': module('ok'),
         'ok.device': module('ok.device'),
@@ -93,6 +98,27 @@ class WindowSizeTests(unittest.TestCase):
                 self.assertIsNone(unsupported_reason(size))
         self.assertIn('不是 16:9', unsupported_reason((1920, 1200)))
         self.assertIn('不是 16:9', unsupported_reason((2560, 1080)))
+
+    def test_window_identify_binds_supported_boundary_sizes(self):
+        # 绑定（Window.identify）不能比输入层的 0.5% 规则更严，否则支持的尺寸连接不上。
+        for size in SIZES + ((1592, 900), (1608, 900), (3582, 2025)):
+            with self.subTest(size=size):
+                desktop = FakeDesktop(size)
+                window = load_live(desktop).Window.identify(HWND)
+                self.assertEqual(window.size, size)
+                self.assertIsNone(unsupported_reason(window.size))
+
+    def test_unsupported_ratio_bound_window_stops_with_reason(self):
+        # 绑定时 1.5% 内的窗口能连接，但 0.5% 以外的在创建输入前停止并说明原因。
+        desktop = FakeDesktop((1610, 900))
+        live = load_live(desktop)
+        window = live.Window.identify(HWND)
+        with patch.object(live, '_selected', window), \
+                patch.object(live, 'LOCK', SimpleNamespace(exists=lambda: False)):
+            with self.assertRaisesRegex(RuntimeError, '不是 16:9.*未发送输入'):
+                live.LiveInput(live.WindowsGraphicsCaptureMethod())
+        with self.assertRaisesRegex(RuntimeError, '16:9'):
+            load_live(FakeDesktop((1920, 1200))).Window.identify(HWND)
 
     def test_click_follows_window_size_and_position(self):
         target = (526, 192, 1100, 286)  # 基准 1920×1080 下的目标框

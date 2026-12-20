@@ -3,8 +3,9 @@
 BASE = (1920, 1080)
 MIN_SIZE = (1280, 720)
 MAX_SIZE = (3840, 2160)
-# 宽高比与 16:9 的相对偏差上限。1366×768 约差 0.05%，1920×1079 约差 0.09%。
-ASPECT_TOLERANCE = 0.005
+# 宽高比与 16:9 的相对偏差上限（含端点）为 1/ASPECT_TOLERANCE_DENOMINATOR，即 0.5%。
+# 1366×768 约差 0.05%，1920×1079 约差 0.09%。用整数比较，避免浮点在端点误拒。
+ASPECT_TOLERANCE_DENOMINATOR = 200
 
 
 def unsupported_reason(size):
@@ -15,8 +16,8 @@ def unsupported_reason(size):
     w, h = size
     if w <= 0 or h <= 0:
         return f'客户区 {w}×{h} 无效'
-    ratio = w * BASE[1] / (h * BASE[0])
-    if abs(ratio - 1) > ASPECT_TOLERANCE:
+    # |w/h - 16/9| / (16/9) > 1/200  ⇔  200·|9w - 16h| > 16h
+    if ASPECT_TOLERANCE_DENOMINATOR * abs(BASE[1] * w - BASE[0] * h) > BASE[0] * h:
         return f'客户区 {w}×{h} 不是 16:9，请调整为无黑边的 16:9 窗口'
     if w < MIN_SIZE[0] or h < MIN_SIZE[1]:
         return f'客户区 {w}×{h} 过小，至少需要 {MIN_SIZE[0]}×{MIN_SIZE[1]}'

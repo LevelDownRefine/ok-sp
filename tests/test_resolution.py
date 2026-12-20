@@ -20,6 +20,21 @@ class ResolutionTests(unittest.TestCase):
                 self.assertIsNone(unsupported_reason(size))
                 self.assertTrue(supported_size(size))
 
+    def test_aspect_boundary_is_inclusive_and_exact(self):
+        # 0.5% 端点：200·|9w-16h| == 16h 时接受，多 1 像素即拒绝。
+        for size in ((1592, 900), (1608, 900), (1990, 1125), (2388, 1350),
+                     (2786, 1575), (3184, 1800), (3582, 2025)):
+            with self.subTest(size=size):
+                self.assertTrue(supported_size(size))
+        for size in ((1591, 900), (1609, 900), (1989, 1125), (3581, 2025)):
+            with self.subTest(size=size):
+                self.assertIn('不是 16:9', unsupported_reason(size))
+
+    def test_integer_rule_over_whole_size_range(self):
+        wrong = [(w, h) for w in range(1280, 3841) for h in range(720, 2161)
+                 if supported_size((w, h)) != (200 * abs(9 * w - 16 * h) <= 16 * h)]
+        self.assertEqual(wrong, [])
+
     def test_unsupported_sizes_give_reason_and_never_map(self):
         cases = {None: '无效', 1920: '无效', (1920,): '无效', (1920, 1080, 3): '无效', (1920., 1080): '无效',
                  (0, 0): '无效', (1920, 1200): '不是 16:9', (1440, 1080): '不是 16:9', (1080, 1920): '不是 16:9',

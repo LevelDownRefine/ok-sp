@@ -4,20 +4,17 @@
 
 - 记录时间：2026-12-20
 - 分支与核对过的提交：fix/any-16x9-size，基于 main 196235a
-- 一行状态：已实现并提 PR #18，等待维护者审查
-- 下一步具体动作：按审查意见修改；维护者确认容差后把下方待定决定移到 context/decisions.md
-- 阻塞或待维护者决定：宽高比容差（见下）
-- 已做改动：`src/resolution.py` 固定名单改为规则（16:9 偏差 ≤ 0.5%，1280×720 至 3840×2160），新增 `unsupported_reason`；输入层和 `FrameGate` 改为提示具体原因
+- 一行状态：已按维护者复核意见改为整数判定并补测试，等待合并
+- 下一步具体动作：按新的审查意见修改；实机由维护者负责
+- 阻塞或待维护者决定：无
+- 已做改动：`src/resolution.py` 固定名单改为规则，`unsupported_reason` 用整数交叉相乘判断宽高比；输入层和 `FrameGate` 提示具体原因
 - 已核实结论与证据路径：
   - 点击在发送时用 `ClientToScreen` 按当前窗口位置换算，移动窗口后落点跟随
   - 窗口尺寸改变时，原有 `Window.identify` 身份比对会停止输入
-  - ok-script 3.0.26 `check_frame_and_resolution` 的容差是 1%，绑定时 `Window.identify` 约 0.84%
-- 跑过的检查与结果：`tests/test_window_sizes.py`、`tests/test_resolution.py` 通过；换回原固定名单后 1366×768 的绑定和 OCR 裁区测试失败；全量单测前后都只有 3 个 Linux 缺 Windows 模块的错误
-- 待验证的假设：1366×768 等非整倍尺寸的模板匹配效果（需实机）
-- 值得保留的失败尝试：无
+  - 浮点判定在 0.5% 端点误拒 6 组尺寸（如 1592×900），整数判定无误拒误放
+- 跑过的检查与结果：`tests/test_resolution.py`、`tests/test_window_sizes.py` 通过（含端点正负用例、全范围穷举、用替身验证 `Window.identify`）；换回浮点判定后端点用例失败；全量单测只有 3 个 Linux 缺 Windows 模块的错误；维护者在 Windows 上跑离线测试 674 项通过
+- 待验证的假设：非整倍尺寸的模板匹配效果（实机由维护者测）
+- 值得保留的失败尝试：浮点比较 `abs(ratio - 1) > 0.005` 在端点误拒
 - 等待的实机反馈：非 1920×1080 尺寸的实际识别与点击
 
-## 待定决定
-
-- 容差 0.5%：AI 默认，待维护者确认。理由：覆盖 1366×768（约 0.05%），比 ok-script 的 1% 更严。改为 1% 只需改 `ASPECT_TOLERANCE`。
-- 尺寸上下限沿用原名单的 1280×720 与 3840×2160：AI 默认，待维护者确认。
+已确认的决定见 [context/decisions.md](../../context/decisions.md)「客户区尺寸」。
