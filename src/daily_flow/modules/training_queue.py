@@ -9,15 +9,18 @@ from types import SimpleNamespace
 from src.daily_flow.modules import training_return, training_run
 from src.daily_flow.modules.training_catalog import GROUPS
 from src.daily_flow.modules.training_run import (
-    ALLOW, RATE, RUNS, CostEstimate, RunPolicy, TrainingReceipt, TrainingSkip, authorized, cost)
+    ALLOW, RATE, RUNS, CostEstimate, NotFromList, RunPolicy, TargetUnavailable, TrainingReceipt, TrainingSkip,
+    authorized, cost)
 from src.daily_flow.modules.training_targets import TARGET
 
-QUEUE = '历练队列（留空则只打上方所选副本）'
+ENABLE = '启用历练队列'
+QUEUE = '历练队列'
 PLAN = '历练队列计划'
 RESULT = '历练队列结果'
 PROGRESS = '历练队列进度'
 MAX_ITEMS = 8
 MAX_ROUNDS = 8  # 与「连续挑战上限」相同
+SCROLLED = '腐化实验'  # 需下翻列表；输入驱动每次运行只允许下翻一次（estate_live / child_session）
 
 
 def label(group, target, rounds):
@@ -45,23 +48,29 @@ class QueueItem:
 
 
 def configure(task):
+    task.default_config[ENABLE] = False
     task.default_config[QUEUE] = []
     task.config_type[QUEUE] = {'options_available': list(OPTIONS), 'allow_duplication': True}
     if hasattr(task, 'config_description'):
+        task.config_description[ENABLE] = ('默认关闭，只打上方所选副本，行为与原来相同。开启后按下方队列执行；'
+                                           '队列为空或有无法识别的条目时不启动，不会改打上方副本。')
         task.config_description[QUEUE] = (
-            f'可选。点「修改」从列表添加「分类 · 副本 · 场数」，可删除和上移下移，最多 {MAX_ITEMS} 项。'
-            '留空时只打上方所选副本，行为与原来相同。填写后按顺序执行，忽略上方副本和「连续挑战上限」；'
+            f'开启「{ENABLE}」后生效。点「修改」从列表添加「分类 · 副本 · 场数」，可删除和上移下移，最多 {MAX_ITEMS} 项。'
+            f'{SCROLLED}需下翻列表，每次运行只能出现在一处（相邻多项可以）。按顺序执行，忽略上方副本和「连续挑战上限」；'
             '倍率、授权、本轮精力预算和预留精力对整个队列共用，切换副本不重置预算，预算不足一场时不再开新场。'
             '每项都从历练列表核对目标名称和「快速移动」直达按钮，只有前往、追踪或最近图钉提示时跳过该项；'
             '入场前不可用且确认回到大世界或主菜单后才继续下一项。领取结果不明、失焦或手动停止时整个队列停止，不重复领取。'
-            '总超时按每项分别计算。')
+            f'总超时按每项分别计算（每项最长 900 秒，{MAX_ITEMS} 项最坏约 2 小时）。')
 
 
 def read(config):
-    """返回队列项；未配置返回空元组。任何无法唯一解析的值都给出原因，不猜测。"""
-    if QUEUE not in config:
+    """返回队列项；未启用返回空元组（原单目标流程）。已启用时任何无法唯一解析的值都给出原因，不猜测。"""
+    enabled = config.get(ENABLE, False)
+    if type(enabled) is not bool:
+        raise QueueError(f'「{ENABLE}」设置无效，请重新勾选')
+    if not enabled:
         return ()
-    value = config[QUEUE]
+    value = config.get(QUEUE)
     if not isinstance(value, list):
         raise QueueError('历练队列设置无效（应为列表），请在设置中重新编辑')
     if len(value) > MAX_ITEMS:
@@ -72,6 +81,12 @@ def read(config):
             shown = entry if isinstance(entry, str) and len(entry) <= 30 else type(entry).__name__
             raise QueueError(f'历练队列第 {index} 项无法识别（{shown}），请删除后从选项中重新添加')
         items.append(QueueItem(*OPTIONS[entry]))
+    if not items:
+        raise QueueError(f'已开启「{ENABLE}」，但队列为空（设置界面可能已丢弃无法识别的条目），请重新添加或关闭队列')
+    visits = sum(1 for i, entry in enumerate(items)
+                 if entry.target == SCROLLED and (i == 0 or items[i-1].target != SCROLLED))
+    if visits > 1:
+        raise QueueError(f'{SCROLLED}需下翻历练列表，每次运行只能下翻一次；队列中{SCROLLED}只能出现在一处（可相邻多项）')
     return tuple(items)
 
 
@@ -188,7 +203,8 @@ def _done(entry, journal):
 
 
 def run_queue(task, native, lease, journal, items, report, *, prepare):
-    """逐项执行。只有上一项全部场次已核验并退出，或入场前跳过且已确认回到安全页面，才开始下一项。"""
+    """逐项执行。只有上一项全部场次已核验并退出，或入场前确认目标不能直达（TargetUnavailable）
+    且已确认回到安全页面，才开始下一项；其余情况停止整个队列。"""
     rate = cost(task)
     base = policy(task.config, items)
 
@@ -237,6 +253,12 @@ def run_queue(task, native, lease, journal, items, report, *, prepare):
             if same or entered or journal.has_pending():
                 entry.note = str(error)
                 report.stop = f'第 {index+1} 项{"已入场" if entered else "接续同一副本"}后停止：{error}'
+                break
+            if not isinstance(error, TargetUnavailable):
+                # 只有「目标不能直达」可跳过；读数冲突、余额或预留不足、超时、模板缺失等停在原处，不再输入。
+                entry.note = ('需从历练列表核对直达传送，未接管现场' if isinstance(error, NotFromList)
+                              else str(error))
+                report.stop = f'第 {index+1} 项未入场，队列停止：{entry.note}'
                 break
             try:
                 page = training_return.back(task, native, lease, gateway, item.target,

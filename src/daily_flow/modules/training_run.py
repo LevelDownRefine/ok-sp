@@ -69,6 +69,16 @@ class TrainingSkip(RuntimeError):
     """尚未进入战斗。仅在已确认的页面允许有界返回。"""
 
 
+class TargetUnavailable(TrainingSkip):
+    """入场前确认所选副本不能直达：只有前往、追踪或最近图钉，或列表出发后未确认快速移动。
+
+    是 TrainingSkip 的子类，原调用方行为不变；独立队列只对这一类跳过并继续下一项。"""
+
+
+class NotFromList(TrainingSkip):
+    """要求从历练列表出发，但起点是详情、入口或战斗等页面。原调用方行为不变。"""
+
+
 @dataclass
 class TrainingReceipt:
     entered: bool = False
@@ -330,7 +340,7 @@ def _retry_cta(frame, task):
 
 def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None):
     if training_targets.indirect(hit):
-        raise TrainingSkip('没有副本直达按钮，未前往或追踪')
+        raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
 
     def mark(name, x, y, r, b, threshold=.90):
         return hit('training_'+name, x, y, r, b, threshold)
@@ -420,7 +430,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     near = NearBudget()  # 本场近点对齐共用；重入近点不重置，下一场重算
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
-             reason='未确认历练下一步，停止操作'):
+             reason='未确认历练下一步，停止操作', skip_as=TrainingSkip):
         until = monotonic()+timeout
         last = None
         stable_world = False
@@ -445,7 +455,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if allow_unread_search and last is not None and last.page in search_pages | {'unknown', search_edge}:
             return Scene()  # 仅交给补找原地重读，不授权输入。
         if direct_only and not receipt.entered:
-            raise TrainingSkip(reason)
+            raise skip_as(reason)
         raise RuntimeError(reason)
 
     def can_pay():
@@ -917,7 +927,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         starts.add('world')
     view = wait({'battle'} if from_restart else starts, 6)
     if direct_only and expected_energy is None and view.page not in ('prep', 'scroll', 'list'):
-        raise TrainingSkip('需从历练列表核对直达传送，未接管现场')
+        raise NotFromList('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = expected_energy if from_restart else view.energy
     start_page = view.page  # 直接从入场页起步时，入场读数与基线是同一帧
     if from_restart:
@@ -954,7 +964,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return skip('精力或授权不足，未从历练列表出发')
         send(view, True)
         if direct_only:
-            view = wait({'travel'}, reason='未确认所选历练支持直接快速移动，未执行跑图或追踪')
+            view = wait({'travel'}, reason='未确认所选历练支持直接快速移动，未执行跑图或追踪',
+                        skip_as=TargetUnavailable)
         else:
             view = wait({'travel','open_prompt','difficulty','enter'})
     if view.page == 'travel':
@@ -1073,8 +1084,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 def open_session(task, native, lease, *, target, settings, navigable=False):
     """一次连续挑战的取帧与守卫。settings() 在设置变化时抛出；队列每项各开一次，识别与守卫不复制。
 
-    返回的 sample(reward=False, *, leaving=False)：leaving 只在离开上一副本、前往下一项时使用，
-    把上一副本入口的交互提示或靠近画面改按大世界导航识别，不授权对旧副本的任何操作。"""
+    返回的 sample(reward=False, *, leaving=False)：leaving 只供独立队列在每次换副本（含第 1 项）的导航阶段使用，
+    把副本入口的交互提示或靠近画面改按大世界导航识别，不对该入口做任何操作；其他调用方不传。"""
     gate = FrameGate()
     deadline = monotonic()+min(900, max(10, int(task.config['总超时（秒）'])))
     features = task.executor.feature_set

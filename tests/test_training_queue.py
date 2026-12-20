@@ -32,15 +32,17 @@ def item(target, rounds):
 @unittest.skipIf(tr is None, '需要 NumPy')
 class QueueSettingsTests(unittest.TestCase):
     def config(self, queue, **change):
-        return {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 1, tr.BUDGET: 120, tq.QUEUE: queue, **change}
+        return {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 1, tr.BUDGET: 120, tq.ENABLE: True, tq.QUEUE: queue, **change}
 
     def test_options_cover_normal_targets_with_round_choices(self):
         self.assertEqual(len(tq.OPTIONS), len(tr.TARGETS)*tq.MAX_ROUNDS)
         self.assertNotIn('永恒与瞬息', {target for _, target, _ in tq.OPTIONS.values()})
-        self.assertEqual(tq.read({tq.QUEUE: [item(A, 2), item(B, 3)]}),
+        self.assertEqual(tq.read({tq.ENABLE: True, tq.QUEUE: [item(A, 2), item(B, 3)]}),
                          (tq.QueueItem('日常筹备', A, 2), tq.QueueItem('日常筹备', B, 3)))
         self.assertEqual(tq.read({}), ())       # 旧配置没有此键
-        self.assertEqual(tq.read({tq.QUEUE: []}), ())
+        # 未启用（旧配置无开关或关闭）时不读队列，即使列表非空。
+        self.assertEqual(tq.read({tq.QUEUE: [item(A, 1)]}), ())
+        self.assertEqual(tq.read({tq.ENABLE: False, tq.QUEUE: ['无法识别']}), ())
 
     def test_ambiguous_or_unknown_settings_are_refused(self):
         for value, reason in (('实战锻炼 2', '应为列表'), ([item(A, 1)]*9, '最多 8 项'),
@@ -49,8 +51,25 @@ class QueueSettingsTests(unittest.TestCase):
                               ([item(A, 1), None], '第 2 项')):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(tq.QueueError, reason):
-                    tq.read({tq.QUEUE: value})
-                self.assertIn(reason, tq.estimate({tq.QUEUE: value}).text())
+                    tq.read({tq.ENABLE: True, tq.QUEUE: value})
+                self.assertIn(reason, tq.estimate({tq.ENABLE: True, tq.QUEUE: value}).text())
+
+    def test_enabled_queue_must_be_non_empty_and_bounded(self):
+        for value, reason in (([], '队列为空'), ([item(A, 1)]*9, '最多 8 项')):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(tq.QueueError, reason):
+                    tq.read({tq.ENABLE: True, tq.QUEUE: value})
+        # 开关不是布尔值：无法判断是否启用，拒绝。
+        with self.assertRaisesRegex(tq.QueueError, '启用历练队列'):
+            tq.read({tq.ENABLE: 'true', tq.QUEUE: [item(A, 1)]})
+
+    def test_corrosion_needs_list_scroll_so_only_one_visit_is_allowed(self):
+        # 驱动每次运行只允许下翻一次历练列表；分开两处的腐化实验在启动前拒绝，相邻多项只算一次。
+        X = '腐化实验'
+        with self.assertRaisesRegex(tq.QueueError, '腐化实验.*只能'):
+            tq.read({tq.ENABLE: True, tq.QUEUE: [item(X, 1), item(A, 1), item(X, 1)]})
+        self.assertEqual(len(tq.read({tq.ENABLE: True, tq.QUEUE: [item(A, 1), item(X, 1), item(X, 2)]})), 3)
+        self.assertIn('只能', tq.estimate({tq.ENABLE: True, tq.QUEUE: [item(X, 1), item(A, 1), item(X, 1)]}).text())
 
     def test_estimate_shares_one_budget_in_order(self):
         two = [item(A, 2), item(B, 2)]
@@ -81,8 +100,10 @@ class FakeGame:
     """按 tests/test_training_run.py 的画面替身扩展到多个副本；会话按项创建。"""
 
     def __init__(self, case, energy=240, unavailable=(), unclear=None, stop_at_item=None, edit_at_item=None,
-                 walk_only=(), indirect_after_combat=False):
+                 walk_only=(), indirect_after_combat=False, hook=None, missing_templates=()):
         self.case = case
+        self.hook = hook  # hook(game, 动作名)：在输入生效后改画面，模拟冲突读数等
+        self.missing_templates = set(missing_templates)
         self.energy = energy
         self.unavailable = set(unavailable)
         self.walk_only = set(walk_only)  # 列表点「前往」后直接走向入口，没有直达确认
@@ -116,7 +137,9 @@ class FakeGame:
             guard()
             page = self.state.page
             if page == 'indirect':
-                raise tr.TrainingSkip('没有副本直达按钮，未前往或追踪')  # 与 recognize 相同
+                raise tr.TargetUnavailable('没有副本直达按钮，未前往或追踪')  # 与 recognize 相同
+            if target in self.missing_templates:
+                raise tr.TrainingSkip('本地历练或战斗模板不完整')  # 与 open_session 首帧检查相同
             if leaving and page in ('open_prompt', 'gate_walk'):
                 return Scene('world')  # 上一副本入口按大世界导航识别
             if page == 'list':
@@ -146,8 +169,12 @@ class FakeGame:
                 self.state = Scene('result', (708, 988))
         elif name == 'training_result':
             self.state = Scene('open_prompt')
+        elif name == 'training_difficulty':
+            self.state = Scene('enter', (1675, 987), self.energy, 4)
         else:
             self.case.fail(name)
+        if self.hook:
+            self.hook(self, name)
 
     def keys(self, keys, seconds, guard):
         guard()
@@ -158,6 +185,8 @@ class FakeGame:
                       'reward_walk': Scene('reward_prompt'),
                       'reward_prompt': Scene('single', (1132, 762), self.energy, alternate=(1314, 611)),
                       }[self.state.page]
+        if self.hook:
+            self.hook(self, keys[0])
 
     def esc(self, guard):
         guard()
@@ -205,7 +234,7 @@ class QueueRunTests(unittest.TestCase):
     def run_queue(self, queue, game=None, budget=120, reserve=0, **kwargs):
         self.game = game = game or FakeGame(self, **kwargs)
         self.task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 1, tr.BUDGET: budget,
-                                            tr.RESERVE: reserve, tq.QUEUE: list(queue)},
+                                            tr.RESERVE: reserve, tq.ENABLE: True, tq.QUEUE: list(queue)},
                                     info_set=Mock(), sleep=game.sleep)
         native = SimpleNamespace(click_client=game.click, activity_keys=game.keys,
                                  send_reward_esc=game.esc, send_reward_point=game.point)
@@ -296,6 +325,60 @@ class QueueRunTests(unittest.TestCase):
         self.assertIn('扣减不符', result)
         self.assertTrue(result.endswith('2. 日常筹备·资金筹集：未开始'))
 
+    def test_pre_entry_stops_other_than_unavailable_target_stop_whole_queue(self):
+        # 只有「目标不可用」（无直达按钮）才跳过；读数冲突、难度不符、超时、模板缺失和余额不足都停止整个队列。
+        def at(target, page, scene):
+            fired = []
+
+            def hook(game, action):
+                if game.target == target and game.state.page == page and not fired:
+                    fired.append(action)  # 只改一次画面
+                    game.state = scene(game)
+            return hook
+
+        def drain(game, action):
+            if game.target == A and action == 'training_result':
+                game.energy -= 10  # 期间另有花费：预计值够、列表实际读数不够预留
+        cases = (
+            ('入场前未确认精力与授权', dict(hook=at(B, 'enter', lambda g: Scene('enter', (1675, 987), g.energy-7, 4)))),
+            ('切换难度前精力或授权不足', dict(hook=at(B, 'enter', lambda g: Scene('difficulty', (300, 500), g.energy-7, 5)))),
+            ('选中难度与最高已解锁档不符', dict(hook=at(B, 'enter', lambda g: Scene('difficulty', (300, 500), g.energy, 5)))),
+            ('未确认历练下一步', dict(hook=at(B, 'gate_walk', lambda g: Scene('unknown')))),
+            ('本地历练或战斗模板不完整', dict(missing_templates={B})),
+            ('低于预留 60', dict(energy=120, reserve=60, budget=240, hook=drain)),
+        )
+        for reason, options in cases:
+            with self.subTest(reason=reason):
+                budget, reserve = options.pop('budget', 120), options.pop('reserve', 0)
+                game = FakeGame(self, **options)
+                result = self.run_queue([item(A, 1), item(B, 1), item(C, 1)], game=game,
+                                        budget=budget, reserve=reserve)
+                self.assertNotIn(C, game.claims)
+                self.assertNotIn(C, game.sessions)
+                self.assertEqual(game.back_calls, [])
+                self.assertIn(reason, self.report.stop)
+                self.assertEqual(self.report.items[1].status, 'stopped')
+                self.assertTrue(result.endswith('3. 潜质探索·燃烧实验：未开始'))
+                self.assertFalse(self.journal.has_pending())
+
+    def test_low_real_balance_at_list_stops_instead_of_skipping_every_item(self):
+        # 首项在列表读到的实际余额已低于预留：停止整个队列，不逐项导航后再跳过。
+        self.run_queue([item(A, 1), item(B, 1), item(C, 1)], game=FakeGame(self, energy=80),
+                       budget=120, reserve=60)
+        self.assertEqual(self.game.sessions, [A])
+        self.assertEqual(self.game.back_calls, [])
+        self.assertEqual(self.count('esc'), 1)
+        self.assertIn('低于预留 60', self.report.stop)
+
+    def test_queue_started_on_detail_page_stops_with_standalone_wording(self):
+        game = FakeGame(self)
+        game.state = Scene('enter', (1675, 987), 240, 4)
+        self.run_queue([item(A, 1), item(B, 1)], game=game)
+        self.assertEqual(game.moves, [])
+        self.assertEqual(game.back_calls, [])
+        self.assertIn('需从历练列表核对直达传送，未接管现场', self.report.stop)
+        self.assertNotIn('一键日常', self.report.stop)
+
     def test_unconfirmed_return_after_skip_stops_queue(self):
         game = FakeGame(self, unavailable={B})
         original = game.click
@@ -313,7 +396,7 @@ class QueueRunTests(unittest.TestCase):
 
             def stuck(reward=False, *, leaving=False):
                 if game.state.page == 'stuck':
-                    raise tr.TrainingSkip('没有副本直达按钮，未前往或追踪')
+                    raise tr.TargetUnavailable('没有副本直达按钮，未前往或追踪')
                 return sample(reward, leaving=leaving)
             session.sample = stuck
             return session
@@ -373,16 +456,56 @@ class QueueRunTests(unittest.TestCase):
         self.assertEqual(game.sessions, [A, A])
 
     def test_reserve_applies_across_items(self):
-        # 余额 120、预留 60：只够两场；第 2 项入场前按核实余额停止。
+        # 余额 120、预留 60：只够两场；第 2 项开始前按预计余额（未核实）停止，不导航。
         self.run_queue([item(A, 2), item(B, 2)], game=FakeGame(self, energy=120), budget=240, reserve=60)
         self.assertEqual(self.game.claims, {A: 2})
         self.assertIn('低于预留 60', self.report.stop)
+        self.assertIn('未核实', self.report.stop)  # 按预计余额在任何导航前停止
+        self.assertEqual(self.game.sessions, [A])
+        self.assertEqual(self.report.items[1].status, 'pending')
 
     def test_editing_queue_mid_run_stops(self):
         with self.assertRaisesRegex(RuntimeError, '历练队列、倍率、授权、预算或预留精力变化'):
             self.run_queue([item(A, 1), item(B, 1)], edit_at_item=2)
         self.assertEqual(self.game.claims, {A: 1})
         self.assertNotIn(B, {target for target, _ in self.game.moves})
+
+
+@unittest.skipIf(tr is None, '需要 NumPy')
+class DailyWordingTests(unittest.TestCase):
+    def test_daily_direct_only_start_message_is_unchanged(self):
+        # 一键日常从详情页起步时的原提示保持不变（队列另有自己的措辞）。
+        task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.DOUBLE}, info_set=Mock(), sleep=Mock())
+        folder = self.enterContext(TemporaryDirectory())
+        journal = ActionJournal(Path(folder)/'p.json', Path(folder)/'l.txt')
+        first = Scene('enter', (1675, 987), 240, 4)
+        with self.assertRaises(tr.TrainingSkip) as caught:
+            tr.execute(task, SimpleNamespace(), Mock(), journal, lambda reward=False: first, lambda: None,
+                       direct_only=True)
+        self.assertEqual(str(caught.exception), '一键日常需从历练列表核对直达传送，未接管现场')
+        self.assertIsInstance(caught.exception, tr.NotFromList)
+        self.assertNotIsInstance(caught.exception, tr.TargetUnavailable)
+
+    def test_only_no_direct_travel_is_marked_target_unavailable(self):
+        # 真实 recognize：只有前往/追踪或最近图钉时抛 TargetUnavailable（仍是 TrainingSkip，原调用方不变）。
+        for shown in (('training_notice', 'training_indirect'), ('training_track', 'training_nearby')):
+            with self.subTest(shown=shown), self.assertRaises(tr.TargetUnavailable) as caught:
+                tr.recognize(None, SimpleNamespace(), lambda name, *a: name in shown and (1, 1))
+            self.assertIsInstance(caught.exception, tr.TrainingSkip)
+        # 真实 execute：从列表出发后未确认直达按钮（超时）同样标为不可用；其他超时不是。
+        now = [0.]
+        task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.SINGLE}, info_set=Mock(),
+                               sleep=lambda n: now.__setitem__(0, now[0]+n))
+        folder = self.enterContext(TemporaryDirectory())
+        journal = ActionJournal(Path(folder)/'p.json', Path(folder)/'l.txt')
+        for after_click, kind in ((Scene(), tr.TargetUnavailable), (None, tr.TrainingSkip)):
+            state = [Scene('list', (872, 458), 240) if after_click is not None else Scene()]
+            native = SimpleNamespace(click_client=lambda name, point, guard: state.__setitem__(0, after_click))
+            with self.subTest(kind=kind), patch.object(tr, 'monotonic', lambda: now[0]), \
+                    self.assertRaises(kind) as caught:
+                tr.execute(task, native, Mock(), journal, lambda reward=False: state[0], lambda: None,
+                           direct_only=True)
+            self.assertEqual(type(caught.exception), kind)
 
 
 @unittest.skipIf(tr is None, '需要 NumPy')
@@ -456,10 +579,12 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
     def test_without_queue_the_old_single_target_path_is_used(self):
         self.assertEqual(self.task.default_config[tq.QUEUE], [])
         expected = tr.estimate({**self.task.default_config, tr.ALLOW: True}).text()
-        for saved in ({}, {tq.QUEUE: []}):
+        self.assertIs(self.task.default_config[tq.ENABLE], False)
+        for saved in ({}, {tq.QUEUE: []}, {tq.QUEUE: [item(B, 2)]}, {tq.ENABLE: False, tq.QUEUE: ['无法识别']}):
             config = {**self.task.default_config, tr.ALLOW: True, **saved}
             if not saved:
                 config.pop(tq.QUEUE)
+                config.pop(tq.ENABLE)
             self.task.config = config
             self.task.info_set.reset_mock()
             with self.subTest(saved=saved), patch.object(tr, 'run_training', return_value='单目标') as single, \
@@ -474,8 +599,18 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
                 self.assertNotIn(tq.PLAN, self.info())
                 self.assertEqual(self.info()['结果'], '单目标')
 
+    def test_enabled_but_emptied_queue_refuses_instead_of_single_target(self):
+        # OK 列表编辑器会丢弃不在选项中的条目；全部被丢弃后队列为空，已启用时不改走单目标。
+        self.task.config = {**self.task.default_config, tr.ALLOW: True, tq.ENABLE: True, tq.QUEUE: []}
+        with patch.object(tr, 'run_training') as single, patch.object(tq, 'run_queue') as queue:
+            self.task.run()
+        single.assert_not_called()
+        queue.assert_not_called()
+        self.assertEqual(self.info()[tr.VERIFIED], '未开始')
+        self.assertIn('队列为空', self.info()[tr.STOP])
+
     def test_invalid_queue_refuses_before_any_training(self):
-        self.task.config = {**self.task.default_config, tr.ALLOW: True, tq.QUEUE: ['实战锻炼 2']}
+        self.task.config = {**self.task.default_config, tr.ALLOW: True, tq.ENABLE: True, tq.QUEUE: ['实战锻炼 2']}
         with patch.object(tr, 'run_training') as single, patch.object(tq, 'run_queue') as queue:
             self.task.run()
         single.assert_not_called()
@@ -484,7 +619,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
         self.assertIn('第 1 项无法识别', self.info()[tr.STOP])
         self.assertIn('不消耗精力', self.info()[tr.ESTIMATE])
         # 未授权：队列不做战斗接手，直接拒绝。
-        self.task.config = {**self.task.default_config, tq.QUEUE: [item(A, 1)]}
+        self.task.config = {**self.task.default_config, tq.ENABLE: True, tq.QUEUE: [item(A, 1)]}
         with patch.object(tq, 'run_queue') as queue:
             self.task.run()
         queue.assert_not_called()
@@ -504,7 +639,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
             return report.text()
 
         self.task.config = {**self.task.default_config, tr.ALLOW: True, tr.BUDGET: 120,
-                            tq.QUEUE: [item(A, 1), item(B, 2)]}
+                            tq.ENABLE: True, tq.QUEUE: [item(A, 1), item(B, 2)]}
         with patch.object(tq, 'run_queue', side_effect=run), patch.object(tr, 'run_training') as single:
             self.task.run()
         single.assert_not_called()
@@ -525,7 +660,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
             raise RuntimeError('领取结果未明')
 
         self.task.config = {**self.task.default_config, tr.ALLOW: True, tr.BUDGET: 120,
-                            tq.QUEUE: [item(A, 1), item(B, 1)]}
+                            tq.ENABLE: True, tq.QUEUE: [item(A, 1), item(B, 1)]}
         with patch.object(tq, 'run_queue', side_effect=fail), self.assertRaisesRegex(RuntimeError, '未明'):
             self.task.run()
         info = self.info()
@@ -554,7 +689,9 @@ class QueueSavedConfigTests(unittest.TestCase):
         self.assertIsNone(tq.estimate(dict(old)))
         self.assertEqual(tr.estimate(dict(old)).text(), tr.estimate({**dict(old), tq.QUEUE: None}).text())
         queue = [item(B, 2), item(A, 1)]
+        self.assertIs(old[tq.ENABLE], False)
         old[tq.QUEUE] = queue
+        old[tq.ENABLE] = True
         again = self.load(default, None, folder)
         self.assertEqual(again[tq.QUEUE], queue)
         # 旧 json 的预算是 0：多场队列须先填写总预算，不按默认值猜测。
@@ -592,9 +729,13 @@ class QueueEditorOffscreenTests(unittest.TestCase):
         app.processEvents()
         saved = json.loads(Path(folder, 'TrainingTask.json').read_text(encoding='utf-8'))
         self.assertEqual(saved[tq.QUEUE], [item(B, 3), item(A, 2)])
-        self.assertEqual([i.target for i in tq.read(saved)], [B, A])
+        self.assertEqual([i.target for i in tq.read({**saved, tq.ENABLE: True})], [B, A])
         editor._list_modified(['手写的副本 · 2 场'])  # 不在选项中的条目被编辑器丢弃
         self.assertEqual(config[tq.QUEUE], [])
+        # 已启用时空队列拒绝启动，不静默改走单目标。
+        config[tq.ENABLE] = True
+        with self.assertRaisesRegex(tq.QueueError, '队列为空'):
+            tq.read(dict(config))
 
 
 if __name__ == '__main__':
