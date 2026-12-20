@@ -22,9 +22,11 @@ class LauncherTests(unittest.TestCase):
 
     def test_new_game_waits_for_stable_window(self):
         windows = Mock()
+        windows.connect_game.return_value = {"windows": {}}
         with (
             patch.dict(sys.modules, {"src.windows": windows}),
             patch.object(launcher, "start_game"),
+            patch.object(launcher, "install_task_entry"),
             patch.object(launcher.time, "monotonic", side_effect=range(100)),
             patch.object(
                 launcher,
@@ -81,6 +83,7 @@ class LauncherTests(unittest.TestCase):
         import main
 
         windows = Mock()
+        windows.connect_game.return_value = {"windows": {}}
         app = Mock()
         config = {"onetime_tasks": [["src.tasks.AutoEstateTask", "GameEstateTask"]]}
         argv = ["main.py", "--combat", "-t", "1"]
@@ -151,3 +154,57 @@ class LauncherTests(unittest.TestCase):
         )
         wait.assert_called_once()
         process.Close.assert_called_once()
+
+    def test_title_click_once_and_wait_for_two_home_frames(self):
+        driver, task, interaction = Mock(), Mock(), Mock()
+        driver.hwnd_window.visible_monitors = [driver]
+        interaction.foreground_input.return_value = driver
+        driver.click_client.side_effect = lambda action, point, guard: guard()
+        with (
+            patch("src.child_session_runtime._title_entry_snapshot", return_value=True),
+            patch(
+                "src.child_session_runtime._task_start_page",
+                side_effect=[
+                    None,
+                    None,
+                    "reward_home",
+                    None,
+                    "reward_home",
+                    "reward_home",
+                ],
+            ),
+        ):
+            launcher.enter_game(interaction, task)
+        driver.click_client.assert_called_once()
+        self.assertEqual(task.sleep.call_count, 5)
+        self.assertEqual(driver.hwnd_window.visible_monitors, [])
+
+    def test_title_disappears_before_click(self):
+        driver, task, interaction = Mock(), Mock(), Mock()
+        driver.hwnd_window.visible_monitors = [driver]
+        interaction.foreground_input.return_value = driver
+        driver.click_client.side_effect = lambda action, point, guard: guard()
+        with (
+            patch(
+                "src.child_session_runtime._title_entry_snapshot",
+                side_effect=[True, False],
+            ),
+            patch("src.child_session_runtime._task_start_page", return_value=None),
+            self.assertRaisesRegex(RuntimeError, "取消点击"),
+        ):
+            launcher.enter_game(interaction, task)
+        self.assertEqual(driver.hwnd_window.visible_monitors, [])
+
+    def test_waits_for_capture_before_start(self):
+        executor = Mock()
+        executor.connected.side_effect = [False, False, True]
+        launcher.wait_for_capture(executor)
+        self.assertEqual(executor.check_enabled.call_count, 3)
+
+    def test_capture_timeout_stops_task(self):
+        executor = Mock(interaction=None)
+        with (
+            patch.object(launcher.time, "monotonic", side_effect=[0, 1, 11]),
+            self.assertRaisesRegex(RuntimeError, "连接超时"),
+        ):
+            launcher.wait_for_capture(executor)

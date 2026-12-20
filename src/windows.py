@@ -49,6 +49,43 @@ class 地产前台键鼠(只读):
         return self._new_input(EstateInput)
 
 
+def prepare_desktop():
+    # 与 OK 初始化时采用相同的物理像素坐标，避免绑定后客户区尺寸变化。
+    import ctypes
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+
+
+def focus_game(hwnd):
+    import ctypes
+    from contextlib import ExitStack
+
+    import win32con
+    import time
+
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    foreground = win32gui.GetForegroundWindow()
+    if foreground == hwnd:
+        return
+    current = ctypes.windll.kernel32.GetCurrentThreadId()
+    attach = ctypes.windll.user32.AttachThreadInput
+    targets = {win32process.GetWindowThreadProcessId(window)[0]
+               for window in (hwnd, foreground) if window}
+    with ExitStack() as cleanup:
+        for thread in targets - {current}:
+            if attach(current, thread, True):
+                cleanup.callback(attach, current, thread, False)
+        try:
+            win32gui.BringWindowToTop(hwnd)
+            win32gui.SetForegroundWindow(hwnd)
+        except pywintypes.error:
+            if win32gui.GetForegroundWindow() != hwnd:
+                raise
+    time.sleep(.1)
+    if win32gui.GetForegroundWindow() != hwnd:
+        raise RuntimeError('游戏未保持前台，已停止输入')
+
+
 def configure(config):
     if config.get('child_session'):
         from src.child_session_runtime import install as install_child_session

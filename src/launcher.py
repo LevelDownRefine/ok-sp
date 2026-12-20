@@ -121,7 +121,9 @@ def game_geometry():
 
 
 def connect_task():
-    from src.windows import connect_game
+    from src.windows import connect_game, prepare_desktop
+
+    prepare_desktop()
 
     running = game_running()
     if not running:
@@ -135,6 +137,81 @@ def connect_task():
             previous = current
             stable_since = time.monotonic()
         if current and (running or time.monotonic() - stable_since >= 8):
-            return connect_game()
+            config = connect_game()
+            install_task_entry()
+            return config
         time.sleep(1)
     raise RuntimeError("等待白银之城窗口超时，未重复点击启动器")
+
+
+def enter_game(interaction, task):
+    from src.child_session_runtime import (
+        TITLE_ENTRY_CENTER,
+        TITLE_LOAD_TIMEOUT,
+        _task_start_page,
+        _title_entry_snapshot,
+    )
+
+    driver = interaction.foreground_input()
+    try:
+        deadline = time.monotonic() + TITLE_LOAD_TIMEOUT
+        previous = None
+        clicked = False
+        while time.monotonic() < deadline:
+            driver.check()
+            frame = task.next_frame()
+            page = _task_start_page(frame, task) if frame is not None else None
+            if page and page == previous:
+                task.log_info(f"已确认游戏页面 {page}")
+                return
+            previous = page
+            if not clicked and not page and _title_entry_snapshot(frame, task):
+
+                def guard():
+                    driver.check()
+                    if not _title_entry_snapshot(task.next_frame(), task):
+                        raise RuntimeError("登录画面已变化，取消点击")
+
+                driver.click_client("title_entry", TITLE_ENTRY_CENTER, guard)
+                clicked = True
+                task.log_info("已点击进入游戏，等待大世界或主菜单")
+            task.sleep(1)
+        raise RuntimeError("未确认大世界或主菜单，请检查登录或加载状态")
+    finally:
+        monitors = driver.hwnd_window.visible_monitors
+        if driver in monitors:
+            monitors.remove(driver)
+
+
+def install_task_entry():
+    from ok.task.TaskExecutor import TaskExecutor
+    from src.child_session_runtime import _task_needs_title_entry
+    from src.windows import focus_game
+
+    original = TaskExecutor._prepare_task_for_run
+
+    def prepare(executor, is_trigger_task):
+        task = executor.current_task
+        if is_trigger_task or not _task_needs_title_entry(task):
+            return original(executor, is_trigger_task)
+        # 仅为本次命令行启动接管首个游戏任务，后续手动任务沿用 OK 原流程。
+        TaskExecutor._prepare_task_for_run = original
+        wait_for_capture(executor)
+        original(executor, is_trigger_task)
+        interaction = executor.interaction
+        hwnd = interaction.capture.hwnd_window.hwnd
+        task.log_info(f"游戏截图已连接，切换前台 hwnd={hwnd}")
+        focus_game(hwnd)
+        enter_game(interaction, task)
+
+    TaskExecutor._prepare_task_for_run = prepare
+
+
+def wait_for_capture(executor):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        executor.check_enabled()
+        if executor.interaction is not None and executor.connected():
+            return
+        time.sleep(0.1)
+    raise RuntimeError("等待游戏截图连接超时，未发送输入")
