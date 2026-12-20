@@ -23,3 +23,5 @@
 - 未验证：Desktop Duplication（d3dshot 内部是否返回旧帧，未装、未读源码）、HDR WGC 的实机行为、浏览器 / WebRTC、ADB / nemu（ok-sp 不用）；所有后端均无实机核对
 - 跑过的检查与结果：WSL 全量 943 项通过，71 项跳过（Windows 专用）；新测试中 11 项在 origin/main 的 frame_gate.py 上失败
 - 等待的实机反馈：无必需项；如有“重复或过期画面”停止的日志，请附时间，用来判断第 3 条
+
+维护者在 PR #71 确认：保留共用内存检查，时间戳继续严格前进（已记入 context/decisions.md「新帧判断」）。
