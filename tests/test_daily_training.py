@@ -55,6 +55,8 @@ class DailyTrainingTests(TestCase):
         self.assertNotIn('三场双倍', self.task.description)
         self.assertIn('90', self.task.config_description[tr.BUDGET])
         self.assertIn('180', self.task.config_description[tr.BUDGET])
+        self.assertIn('仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算', self.task.config_description[tr.BUDGET])
+        self.assertNotIn('填 0 只打一场', self.task.config_description[tr.BUDGET])
         shown = lambda: dict(c.args for c in self.task.info_set.call_args_list)[tr.ESTIMATE]
         self.task.build_modules()
         self.assertIn('未启用', shown())
@@ -67,7 +69,7 @@ class DailyTrainingTests(TestCase):
             self.assertIn('training', [m.module_id for m in self.task.build_modules()])
             self.assertIn(expected, shown())
             self.assertIn('不是实际扣除', shown())
-        for change, reason in (({tr.ALLOW:False}, '未授权'), ({tr.ALLOW:True, tr.BUDGET:0}, '总精力预算'),
+        for change, reason in (({tr.ALLOW:False}, '未授权'), ({tr.ALLOW:True, tr.RUNS:3, tr.BUDGET:0}, '总精力预算'),
                                ({tr.ALLOW:True, tr.RATE:tr.DOUBLE, tr.BUDGET:30}, '低于单场')):
             self.task.config = {**self.task.default_config, **selected, **change}
             self.task.build_modules()

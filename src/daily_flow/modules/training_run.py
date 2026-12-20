@@ -21,7 +21,7 @@ from src.daily_flow.template_match import Feature, unique_hit
 ALLOW = '允许消耗精力领奖'
 RATE = '领取倍率'
 RUNS = '连续挑战上限（场）'
-BUDGET = '本轮精力预算（0仅单场）'
+BUDGET = '本轮精力预算（0仅单场）'  # 已保存配置的键名，不改
 SINGLE = '单倍（30精力）'
 DOUBLE = '双倍（60精力）'
 NEEDS = tuple('training_'+key for key in (
@@ -101,7 +101,7 @@ def configure(task, *, daily=False):
         task.config_description[RATE] = '新配置默认单倍 30 精力，双倍 60 精力需手动选择。已保存的选择保持不变。'
         if daily:
             task.config_description[BUDGET] = ('包含首场消费。预计最多消耗按场数和预算取小：3 场预算 180 时单倍最多 90，'
-                                               '双倍最多 180。填 0 只打一场。上场结算及下场入场前精力扣减相符才继续。')
+                                               '双倍最多 180。仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算。上场结算及下场入场前精力扣减相符才继续。')
 
 
 @dataclass(frozen=True)
