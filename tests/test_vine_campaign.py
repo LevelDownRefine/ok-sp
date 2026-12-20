@@ -177,16 +177,12 @@ class CampaignTests(unittest.TestCase):
         return given, saved
 
     def diagnostic_frames(self):
-        """三处身份区画满标记；上方中段几行为暗天空，原始帧四边都不是整行暗。
-
-        已遮挡的副本再遮一次时，左上、右上遮罩与暗天空连成整行暗带，外包会变大，
-        吞掉 (400, 360) 这类非身份区内容。"""
+        """无留边的 16:9 画面，三处身份区画满标记。调用点应交原始帧，由 ok-script 只处理一次。"""
         from tests.test_bar_screenshot_privacy import marked
         raws = []
         def capture():
             self.executor._last_frame_time += 1
             frame = marked((1920, 1080), (0, 0, 1920, 1080), seed=7)
-            frame[:100, 824:1430] = 6
             raws.append(frame)
             return frame
         self.task.next_frame = capture

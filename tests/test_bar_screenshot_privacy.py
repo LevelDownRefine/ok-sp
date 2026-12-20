@@ -137,6 +137,46 @@ def edge_counter_examples():
     return out
 
 
+def recolour_bars(frame, area, value):
+    """把有效画面以外的留边换成 value（数值、BGR 三元组或返回数组的函数）。"""
+    out = frame.copy()
+    outside = np.ones(out.shape[:2], bool)
+    x, y, w, h = area
+    outside[y:y + h, x:x + w] = False
+    out[outside, :3] = value(int(outside.sum())) if callable(value) else value
+    return out
+
+
+def placeholder_of(frame):
+    from src.vision import _placeholder
+    return _placeholder(frame)
+
+
+def uncertain_cases():
+    """名称 → 带标记的帧。布局无法确认，保存和预览都只能得到占位图。"""
+    rng = np.random.default_rng(5)
+    A = ((2560, 1440), (320, 180, 1920, 1080))
+    out = [
+        ('灰色留边 25–40', recolour_bars(marked(*A, seed=41), A[1],
+                                         lambda n: rng.integers(25, 41, (n, 3), dtype=np.uint8))),
+        ('灰色留边恒为 32', recolour_bars(marked(*A, seed=42), A[1], 32)),
+        ('深蓝留边', recolour_bars(marked(*A, seed=43), A[1], (40, 0, 0))),
+        ('白色留边', recolour_bars(marked(*A, seed=44), A[1], 255)),
+        ('HDR 抬高的黑 26–34', recolour_bars(marked(*A, seed=45), A[1],
+                                           lambda n: rng.integers(26, 35, (n, 3), dtype=np.uint8))),
+        ('2560×1080 灰色左右留边', recolour_bars(marked((2560, 1080), (320, 0, 1920, 1080), seed=46),
+                                              (320, 0, 1920, 1080), 30)),
+    ]
+    f = marked((1920, 1080), (160, 0, 1600, 900), seed=47)
+    f[1000:1060, 160:1760] = 200  # 画面偏上，唯一的下方黑边里有一条亮提示
+    out.append(('偏心画面+单侧黑边亮提示', f))
+    out.append(('四边内沿 100 像素亮条', inner_strip(*A, 100, 'tblr', seed=48)))
+    out.append(('16:10 无留边全幅', marked((1920, 1200), (0, 0, 1920, 1200), seed=49)))
+    noise = np.random.default_rng(50).integers(30, 231, (1080, 1920, 3), dtype=np.uint8)
+    out.append(('逐像素随机噪声', noise))
+    return out
+
+
 def ok_script_saved(frame):
     """按 ok-script 3.0.26 保存截图的方式处理：Screenshot.to_pil_image 对原始帧的副本
     调用一次 screenshot_processor。装有 ok-script 时直接调用其函数，否则按同样步骤模拟。"""
@@ -237,7 +277,7 @@ class BarPrivacyTests(unittest.TestCase):
             with self.subTest(case='整帧全黑', shape=shape):
                 frame = np.full(shape, 12, np.uint8)
                 out = private_screenshot(frame)
-                self.assertEqual(int(out[..., :3].max()), 0, '无法判断时整帧遮住')
+                self.assertTrue(np.array_equal(out, placeholder_of(frame)), '无法判断时输出占位图')
                 self.assertTrue(np.all(frame == 12))
 
     def test_plain_16_9_matches_previous_output_byte_for_byte(self):
@@ -245,17 +285,17 @@ class BarPrivacyTests(unittest.TestCase):
                  (1365, 768), (1921, 1080))
         for w, h in sizes:
             for channels in (3, 4):
-                for seed, kind in enumerate(('content', 'dark_inside', 'noise')):
+                for seed, kind in enumerate(('content', 'dark_inside', 'content_fine')):
                     with self.subTest(size=(w, h), channels=channels, kind=kind):
                         if kind == 'content':
                             frame = content(w, h, seed=w + h)
-                        elif kind == 'dark_inside':  # 中间暗场，四边 60 像素内是亮内容：量不到暗带
-                            frame = content(w, h, seed=w, low=0, high=18)
-                            band = content(w, h, seed=w + 1)
-                            frame[:60], frame[-60:] = band[:60], band[-60:]
-                            frame[:, :60], frame[:, -60:] = band[:, :60], band[:, -60:]
-                        else:  # 逐像素随机的亮画面
-                            frame = np.random.default_rng(w * h).integers(30, 231, (h, w, 3), dtype=np.uint8)
+                        elif kind == 'dark_inside':  # 中央一半是暗场，整行/整列都不像黑边
+                            frame = content(w, h, seed=w + 1)
+                            dark = content(w, h, seed=w, low=0, high=18)
+                            frame[h // 4:h * 3 // 4, w // 4:w * 3 // 4] = dark[h // 4:h * 3 // 4, w // 4:w * 3 // 4]
+                        else:  # 更细的块状纹理
+                            blocks = np.random.default_rng(w * h).integers(30, 231, (45, 80, 3), dtype=np.uint8)
+                            frame = blocks[np.arange(h) * 45 // h][:, np.arange(w) * 80 // w]
                         if channels == 4:
                             frame = np.concatenate([frame, np.full((h, w, 1), 128, np.uint8)], axis=2)
                         out = private_screenshot(frame)
@@ -318,14 +358,40 @@ class BarPrivacyTests(unittest.TestCase):
             with self.subTest(bar=bar):
                 self.check(marked((1920, 1080), (160, 0, 1600, 900), seed=34, bar=bar), '画面偏上')
 
-    def test_dark_scene_with_bright_ring_is_masked_conservatively(self):
-        """暗场加一圈亮边与“黑边 + 细亮边”在单帧上无法区分，按黑边保守遮挡。"""
+    def test_dark_scene_with_bright_ring_gives_placeholder(self):
+        """暗场加一圈亮边与“黑边 + 细亮边”在单帧上无法区分，只输出占位图。"""
         frame = content(1920, 1080, seed=3, low=0, high=18)
         frame[[0, -1]] = 200
         frame[:, [0, -1]] = 200
-        out = private_screenshot(frame)
-        legacy = legacy_private_screenshot(frame)
-        self.assertGreater(int((out[..., 0] == 0).sum()), int((legacy[..., 0] == 0).sum()))
+        self.assertTrue(np.array_equal(private_screenshot(frame), placeholder_of(frame)))
+
+    def test_unconfirmed_layouts_give_placeholder_for_save_and_preview(self):
+        """维护者在 PR #60 选择的兜底：非纯黑留边、偏心画面单侧亮提示、宽内沿亮条、
+        非 16:9 全幅和噪声画面都无法确认布局，保存只得到占位图，不含原图像素。"""
+        for name, frame in uncertain_cases():
+            with self.subTest(case=name):
+                raw = frame.copy()
+                if name != '逐像素随机噪声':
+                    self.assertGreater(visible_marks(frame), 0)
+                out = self.check(frame, name)
+                self.assertTrue(np.array_equal(out, placeholder_of(frame)), f'{name}：应为占位图')
+                saved = ok_script_saved(frame)
+                self.assertEqual(visible_marks(saved), 0)
+                self.assertTrue(np.array_equal(saved[..., :3], placeholder_of(frame)[..., :3]))
+                self.assertTrue(np.array_equal(frame, raw))
+
+    def test_confirmed_letterbox_keeps_diagnostic_content(self):
+        """黑边为纯黑、区域对称且边缘像游戏画面时按区域遮挡，不输出占位图；改动的像素
+        只在身份区附近（四周放宽 4 像素，并覆盖画面居中缩小 48 像素的情况，约多 25%）。"""
+        for name, client, area in BAR_CASES:
+            with self.subTest(case=name):
+                frame = marked(client, area, seed=len(name))
+                out = self.check(frame, name)
+                self.assertFalse(np.array_equal(out, placeholder_of(frame)))
+                view = Viewport(client, area)
+                exact = sum((r - l) * (b - t) for l, t, r, b in map(view.client_box, IDENTITY_BOXES))
+                changed = int(np.any(out != frame, axis=-1).sum())
+                self.assertLessEqual(changed, exact * 1.35)
 
     def test_normalized_recognition_frame_is_unchanged(self):
         """识别坐标帧（已缩放成 1920×1080）仍按原规则遮挡。"""
@@ -399,7 +465,7 @@ class PreviewOffscreenTests(unittest.TestCase):
         cases = [(f'{c[0]}×{c[1]}', marked(c, a, seed=c[0]))
                  for c, a in (((1920, 1200), (0, 60, 1920, 1080)), ((2560, 1080), (320, 0, 1920, 1080)))]
         strips = [c for c in inner_strip_cases() if c[0].startswith(('维护者', '1920×1080')) or c[0].endswith('tblr 24 像素')]
-        for name, frame in cases + edge_counter_examples() + strips:
+        for name, frame in cases + edge_counter_examples() + strips + uncertain_cases():
             with self.subTest(case=name):
                 raw = frame.copy()
                 preview.show_result(frame, '')

@@ -12,15 +12,12 @@ def _place(box, x, y, w, h):
     return x + l*w//1920, y + t*h//1080, x + (r*w + 1919)//1920, y + (b*h + 1079)//1080
 
 
-# 隐私路径的暗带测量（只用于遮挡，不影响 resolution.detect_content_area 和输入侧的黑边判定）。
-# 一行/一列中亮于 BAR_LEVEL 的像素不超过 PRIVACY_LINE_BRIGHT 即视为“像黑边”，容纳黑边里的
-# 零星亮点、短亮段和稀疏文字；从边缘向内连续不像黑边的线不超过 PRIVACY_GAP_PX 时继续向内找，
-# 容纳贴边的细亮边框和黑边里的字幕块。两个阈值只会让暗带量得偏宽，即多遮、不会漏遮。
-# 前提是黑边各通道都不超过 BAR_LEVEL；灰色、深蓝等非纯黑留边量不到（已知限度）。
+# 隐私路径的贴边暗带测量（不影响输入侧）。一行/一列中亮于 BAR_LEVEL 的像素不超过
+# PRIVACY_LINE_BRIGHT 即视为“像黑边”，容纳零星亮点、短亮段和稀疏文字；从边缘向内连续不像
+# 黑边的线不超过 PRIVACY_GAP_PX 时继续向内找，容纳细亮边和贴着画面的亮条。只用来核对单帧
+# 检测给出的区域：两者不一致时按无法确认处理。
 PRIVACY_LINE_BRIGHT = 0.30
 PRIVACY_GAP_PX = 48
-# 最外一条线各通道起伏都不超过此值时视为可能的“细亮边”，其下可能藏着 1–2 像素黑边。
-RING_RANGE = 8
 EDGE_STRIP_PX = 64  # 先读的贴边线数，须大于 PRIVACY_GAP_PX
 
 
@@ -76,92 +73,191 @@ def _dark_band(rgb, axis, from_end):
     return ((top, bottom), (left, right))[axis][bool(from_end)]
 
 
-def _ring_like(rgb):
-    """四边最外一条线是否有一条近乎单色（各通道起伏 ≤ RING_RANGE）。这样的细边下面
-    可能盖着 1–2 像素的黑边，单帧量不出来。"""
-    for line in (rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]):
-        line = line.reshape(line.shape[0], -1)
-        if int((line.max(axis=0).astype(int) - line.min(axis=0)).max()) <= RING_RANGE:
-            return True
+# 截图隐私的布局判定（只用于保存和预览，不影响 resolution.detect_content_area 和输入侧）。
+# 只有两类帧按身份区遮挡后输出，其余一律输出占位图（维护者在 PR #60 选择的兜底）：
+# 1. 无留边：16:9 客户区，单帧检测给出整个客户区，四边暗带都为 0，且四边贴边的
+#    EDGE_LINES 条线（避开身份区所在的一段）都像游戏画面：不是单色，也不是无结构的噪声；
+# 2. 已确认留边：单帧检测给出对称、16:9 的有效区域（黑边每个像素各通道 ≤24），四边暗带
+#    与该区域吻合，且区域四条内沿同样像游戏画面。按该区域遮挡，四周放宽 AREA_PAD_PX，并覆盖
+#    画面居中缩小 PRIVACY_GAP_PX 的情况（内沿一段像画面的内容其实属于留边）。
+# 两类都还要求：靠近四边的 1/4 客户区内，除已确认的留边外没有连续 BAR_MIN_PX 条像黑边的线。
+EDGE_LINES = 8          # 每条边检查的线数
+FLAT_TOL = 8            # 与该线中位色各通道相差不超过此值的像素视为“同色”
+FLAT_FRACTION = 0.5     # 同色像素占比达到此值即视为单色线（留边，可带提示或文字）
+MIN_LINE_STD = 8        # 线上亮度标准差低于此值视为单色
+NOISE_RATIO = 0.6       # 相邻像素平均差超过标准差的此倍数视为噪声而非画面
+AREA_PAD_PX = 4         # 已确认留边时遮挡范围四周放宽的像素（16:9 容差内的测量误差）
+# 每条边上身份区占据的识别坐标区间，检查画面时避开（左上、右上、左下 UID 都贴边）。
+_EDGE_SKIP = {'top': ((0, 824), (1430, 1920)), 'bottom': ((0, 530),),
+              'left': ((0, 336), (995, 1080)), 'right': ((0, 117),)}
+
+
+def _segments(start, length, base, skips):
+    """识别坐标 [0, base) 去掉 skips 后的各段，换算到 start 起长 length 的客户区，两端各收 AREA_PAD_PX+2。"""
+    out, pos = [], 0
+    margin = AREA_PAD_PX + 2
+    for lo, hi in sorted(skips) + [(base, base)]:
+        if lo > pos:
+            a = start + (pos * length + base - 1) // base + (margin if pos else 0)
+            b = start + lo * length // base - (margin if lo < base else 0)
+            if b - a >= 16:
+                out.append((a, b))
+        pos = max(pos, hi)
+    return out
+
+
+def _picture_line(line):
+    """一条线（像素 × 通道）是否像游戏画面：不是单色、不是噪声。"""
+    import numpy as np
+    line = line.reshape(line.shape[0], -1).astype(np.int16)
+    near = np.all(np.abs(line - np.median(line, axis=0)) <= FLAT_TOL, axis=1)
+    if near.mean() >= FLAT_FRACTION:
+        return False
+    luma = line.mean(axis=1)
+    std = float(luma.std())
+    if std < MIN_LINE_STD:
+        return False
+    return float(np.abs(np.diff(luma)).mean()) <= NOISE_RATIO * std
+
+
+def _edges_look_like_picture(rgb, area):
+    """有效区域四条内沿各 EDGE_LINES 条线（避开身份区）是否都像游戏画面。"""
+    x, y, w, h = area
+    sides = {'top': [rgb[y + i] for i in range(EDGE_LINES)],
+             'bottom': [rgb[y + h - 1 - i] for i in range(EDGE_LINES)],
+             'left': [rgb[:, x + i] for i in range(EDGE_LINES)],
+             'right': [rgb[:, x + w - 1 - i] for i in range(EDGE_LINES)]}
+    for side, lines in sides.items():
+        horizontal = side in ('top', 'bottom')
+        segs = (_segments(x, w, 1920, _EDGE_SKIP[side]) if horizontal
+                else _segments(y, h, 1080, _EDGE_SKIP[side]))
+        if not segs:
+            return False
+        for line in lines:
+            if not all(_picture_line(line[a:b]) for a, b in segs):
+                return False
+    return True
+
+
+def _hidden_dark_run(rgb, bars):
+    """已确认的留边之外，靠近四边的 1/4 客户区内是否还有连续 BAR_MIN_PX 条像黑边的线。
+
+    贴边一段像游戏画面的内容（超过 PRIVACY_GAP_PX）可能盖住外侧，里面仍是黑边；
+    这样的帧无法确认。亮像素占比按每 4 个像素抽 1 个估计。"""
+    import numpy as np
+    from src.resolution import BAR_LEVEL, BAR_MIN_PX
+
+    def peak(part):
+        if part.ndim == 2:
+            return part
+        out = part[..., 0]
+        for c in range(1, part.shape[2]):
+            out = np.maximum(out, part[..., c])
+        return out
+    rows = (peak(rgb[:, ::4]) > BAR_LEVEL).mean(axis=1) <= PRIVACY_LINE_BRIGHT
+    cols = (peak(rgb[::4]) > BAR_LEVEL).mean(axis=0) <= PRIVACY_LINE_BRIGHT
+    top, bottom, left, right = bars
+    for flags, bar, other in ((rows, top, bottom), (rows[::-1], bottom, top),
+                              (cols, left, right), (cols[::-1], right, left)):
+        n = flags.size
+        window = flags[bar:max(bar, n // 4)]
+        if window.size >= BAR_MIN_PX:
+            runs = np.convolve(window.astype(np.int32), np.ones(BAR_MIN_PX, np.int32), 'valid')
+            if int(runs.max()) >= BAR_MIN_PX:
+                return True
     return False
 
 
-def _bar_limit(band, size):
-    """一个方向的黑边宽度上限。量到暗带时，紧贴画面内沿的亮内容（≤ PRIVACY_GAP_PX
-    条线）可能让暗带量短，上限再加 PRIVACY_GAP_PX；都再加 BAR_SYMMETRY_PX 容差。"""
-    from src.resolution import BAR_SYMMETRY_PX
-    extra = PRIVACY_GAP_PX + BAR_SYMMETRY_PX if band else BAR_SYMMETRY_PX
-    return min(size, band + extra)
-
-
-def _other_axis_limit(min_span, size, ratio):
-    """画面另一边最短为 min_span 时，16:9（含 0.5% 容差）画面在本轴的黑边上限。"""
-    import math
-    from src.resolution import BAR_SYMMETRY_PX
-    if min_span <= 0:
-        return size
-    span = min_span * ratio * (1 - 1/200)
-    return max(0, min(size, math.ceil((size - span) / 2) + BAR_SYMMETRY_PX))
-
-
-def _identity_client_boxes(frame):
-    """身份区在这一帧客户区中可能占据的范围 (l, t, r, b) 列表。
-
-    16:9 客户区、四边都量不到暗带且最外一圈不像单色细边时，与原来按整帧比例的结果
-    逐像素相同。否则遮住下面两类位置的外包：
-    1. 居中的有效画面：每侧黑边宽度不超过两侧暗带的较大者加 BAR_SYMMETRY_PX（量不到
-       暗带时也加，覆盖藏在细亮边下的 1–2 像素黑边），有效画面从去掉这些黑边到整个
-       客户区（含按整帧比例拉伸）。各坐标随黑边宽度线性变化，取两端即得外包。
-       一侧黑边里有字幕时，另一侧暗带仍限定宽度；这只对居中画面成立，画面偏向一侧、
-       另一侧黑边里又有亮内容时会低估（已知限度）；
-    2. 按较短边等比缩放的 16:9 画面停靠在客户区任意位置（居中留边或贴角的宽屏、
-       高屏布局，#46、#47 尚未确认）。16:9 客户区时就是整帧，与第 1 类相同。
-    整帧暗或暗带占满时外包就是整帧，即全部遮住；非 8 位或空图像也整帧遮住。
-    """
+def privacy_layout(frame):
+    """返回 ('full', None)、('area', (x, y, 宽, 高)) 或 ('uncertain', 原因)。"""
     import numpy as np
-    from src.resolution import BAR_SYMMETRY_PX, _aspect_16_9
-    height, width = frame.shape[:2]
+    from src.resolution import BAR_SYMMETRY_PX, _aspect_16_9, detect_content_area
     if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim not in (2, 3)
             or not frame.size):
-        return [(0, 0, width, height)]  # 无法判断暗带，整帧遮住
+        return 'uncertain', '不是 8 位图像'
+    height, width = frame.shape[:2]
+    if width < 4 * EDGE_LINES or height < 4 * EDGE_LINES:
+        return 'uncertain', '画面过小'
     rgb = frame if frame.ndim == 2 else frame[..., :3]
-    top, bottom, left, right = _edge_bands(rgb)
-    bx, by = max(left, right), max(top, bottom)
-    if not bx and not by and _aspect_16_9(width, height) and not _ring_like(rgb):
+    area, reason = detect_content_area(frame)
+    if area is None:
+        return 'uncertain', reason
+    x, y, w, h = area
+    full = area == (0, 0, width, height)
+    if full and not _aspect_16_9(width, height):
+        return 'uncertain', '非 16:9 客户区，身份区位置未确认'
+    bars = (y, height - y - h, x, width - x - w)
+    if any(abs(band - bar) > (0 if full else BAR_SYMMETRY_PX)
+           for band, bar in zip(_edge_bands(rgb), bars)):
+        return 'uncertain', '贴边暗带与有效区域不一致'
+    if not _edges_look_like_picture(rgb, area):
+        return 'uncertain', '有效区域边缘不像游戏画面，可能有留边'
+    if _hidden_dark_run(rgb, bars):
+        return 'uncertain', '靠边处另有整行/整列暗带，可能是被画面状内容盖住的留边'
+    return ('full', None) if full else ('area', area)
+
+
+def _identity_client_boxes(frame, layout):
+    """已确认布局下身份区的客户区范围 (l, t, r, b)。"""
+    height, width = frame.shape[:2]
+    kind, area = layout
+    if kind == 'full':
         return [_place(box, 0, 0, width, height) for box in IDENTITY_BOXES]
-    bx, by = _bar_limit(bx, width), _bar_limit(by, height)
-    # 居中 16:9 画面：一轴的黑边上限决定画面最小宽（高），由此推出另一轴黑边的上限。
-    # 两种上限各依赖不同前提（黑边够暗 / 画面为 16:9），取较大者。
-    bx, by = (max(bx, _other_axis_limit(height - 2*by, width, 1920/1080)),
-              max(by, _other_axis_limit(width - 2*bx, height, 1080/1920)))
-    if _aspect_16_9(width, height):
-        fw, fh = width, height
-    else:
-        scale = min(width/1920, height/1080)
-        fw, fh = min(width, round(1920*scale)), min(height, round(1080*scale))
+    x, y, w, h = area
+    p = AREA_PAD_PX
+    # 区域内沿可能还有一段像画面的内容（≤ PRIVACY_GAP_PX）其实属于留边：真实画面可能是
+    # 居中缩小的 16:9 区域。各坐标随缩小量线性变化，取不缩小与缩到最小两端的外包。
+    dh = PRIVACY_GAP_PX
+    dw = (dh * 16 + 8) // 9
+    candidates = [(x, y, w, h)]
+    if w > 2 * dw and h > 2 * dh:
+        candidates.append((x + dw, y + dh, w - 2 * dw, h - 2 * dh))
     out = []
     for box in IDENTITY_BOXES:
-        l, t, r, b = box
-        # 左缘最小值：左侧无黑边、右侧黑边最宽；右缘最大值：左侧黑边最宽、右侧无黑边。
-        out.append((l*(width - bx)//1920, t*(height - by)//1080,
-                    min(width, (bx*(1920 - r) + r*width + 1919)//1920),
-                    min(height, (by*(1080 - b) + b*height + 1079)//1080)))
-        # 16:9 画面贴左上时取最小值，贴右下时取最大值。
-        out.append((l*fw//1920, t*fh//1080,
-                    width - fw + (r*fw + 1919)//1920, height - fh + (b*fh + 1079)//1080))
+        lo = [_place(box, cx - p, cy - p, cw + 2*p, ch + 2*p) for cx, cy, cw, ch in candidates]
+        lo += [_place(box, cx + p, cy + p, cw - 2*p, ch - 2*p) for cx, cy, cw, ch in candidates]
+        out.append((max(0, min(b[0] for b in lo)), max(0, min(b[1] for b in lo)),
+                    min(width, max(b[2] for b in lo)), min(height, max(b[3] for b in lo))))
+    return out
+
+
+def _placeholder(frame):
+    """无法确认布局时的占位图：同尺寸、同类型的黑图，中央写一行说明，不含原图任何像素。"""
+    import numpy as np
+    out = np.zeros(frame.shape, frame.dtype)
+    if out.ndim == 3 and out.shape[2] == 4:
+        out[..., 3] = 255
+    try:
+        import cv2
+        h, w = out.shape[:2]
+        scale = max(.5, w / 1920)
+        text = 'Hidden: game layout not confirmed (privacy)'
+        (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+        if tw + 8 > w or th + base + 8 > h:
+            return out
+        top, left = (h - th - base) // 2 - 4, (w - tw) // 2 - 4
+        band = np.zeros((th + base + 8, tw + 8) + out.shape[2:3], out.dtype)
+        cv2.putText(band, text, (4, th + 4), cv2.FONT_HERSHEY_SIMPLEX, scale,
+                    (128,) * (band.shape[2] if band.ndim == 3 else 1), 2, cv2.LINE_AA)
+        if band.ndim == 3 and band.shape[2] == 4:
+            band[..., 3] = 255
+        out[top:top + band.shape[0], left:left + band.shape[1]] = band
+    except Exception:
+        pass
     return out
 
 
 def private_screenshot(frame):
-    """屏蔽简中 PC 画面的身份区，仅处理保存和预览副本，不改写传入的帧。
-
-    ok-script 保存和预览时只传入单帧，没有多帧稳定的区域可用，因此逐帧按所有可能的
-    有效画面遮挡（见 _identity_client_boxes），布局突变时下一帧也不依赖旧结果。
-    """
+    """保存和预览前处理身份区，不改写传入的帧，返回同尺寸、同类型的图（ok-script 的
+    screenshot_processor 约定）。布局已确认（见 privacy_layout）时遮住身份区；无法确认时
+    返回占位图，不输出原图任何像素。ok-script 只传入单帧，因此逐帧判断。"""
     if frame is None:
         return None
+    layout = privacy_layout(frame)
+    if layout[0] == 'uncertain':
+        return _placeholder(frame)
     masked = frame.copy()
-    for l, t, r, b in _identity_client_boxes(frame):
+    for l, t, r, b in _identity_client_boxes(frame, layout):
         block = masked[t:b, l:r]
         block[...] = 0
         if masked.ndim == 3 and masked.shape[2] == 4:
