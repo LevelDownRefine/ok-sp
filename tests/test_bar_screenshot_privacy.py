@@ -68,6 +68,44 @@ def legacy_private_screenshot(frame):
     return masked
 
 
+def inner_strip(client, area, width, sides, seed=0, value=200):
+    """黑边内沿贴着画面的亮条（宽 width 像素，沿画面整条边），sides 取自 'tblr'。"""
+    f = marked(client, area, seed=seed)
+    x, y, w, h = area
+    if 't' in sides:
+        f[max(0, y - width):y, x:x + w] = value
+    if 'b' in sides:
+        f[y + h:y + h + width, x:x + w] = value
+    if 'l' in sides:
+        f[y:y + h, max(0, x - width):x] = value
+    if 'r' in sides:
+        f[y:y + h, x + w:x + w + width] = value
+    return f
+
+
+def inner_strip_cases():
+    """维护者反例（2560×1440 上下内沿 24 像素、1920×1080 居中 1600×900 四边内沿 16 像素）
+    及左右内沿、只有一侧、宽 1–48 像素的变体。"""
+    out = []
+    f = marked((2560, 1440), (320, 180, 1920, 1080))
+    f[156:180, 640:1920] = 200
+    f[1260:1284, 640:1920] = 200
+    out.append(('维护者：2560×1440 上下内沿 24 像素', f))
+    out.append(('1920×1080 居中 1600×900 四边内沿 16 像素',
+                inner_strip((1920, 1080), (160, 90, 1600, 900), 16, 'tblr', seed=1)))
+    layouts = (((2560, 1440), (320, 180, 1920, 1080)), ((1920, 1200), (0, 60, 1920, 1080)),
+               ((2560, 1080), (320, 0, 1920, 1080)), ((2560, 1600), (320, 260, 1920, 1080)))
+    for i, (client, area) in enumerate(layouts):
+        for width in (1, 8, 24, 48):
+            for sides in ('tb', 'lr', 't', 'b', 'l', 'r', 'tblr'):
+                x, y, w, h = area
+                if ('t' in sides or 'b' in sides) and not y or ('l' in sides or 'r' in sides) and not x:
+                    continue  # 这一轴没有黑边
+                out.append((f'{client[0]}×{client[1]} 内沿 {sides} {width} 像素',
+                            inner_strip(client, area, width, sides, seed=i * 100 + width)))
+    return out
+
+
 def edge_counter_examples():
     """名称 → 带标记的帧。2560×1440 四周黑边（16:9 客户区）与 2560×1080 左右黑边。"""
     out = []
@@ -238,6 +276,16 @@ class BarPrivacyTests(unittest.TestCase):
                 self.assertEqual(visible_marks(saved), 0, f'{name}：保存的图漏出身份区')
                 self.assertTrue(np.array_equal(frame, raw))
 
+    def test_bright_strips_hugging_the_inner_edge_of_bars(self):
+        """黑边内沿贴着画面的亮条让暗带量短；按内沿不确定范围和另一轴推出的上限遮挡。"""
+        for name, frame in inner_strip_cases():
+            with self.subTest(case=name):
+                self.assertGreater(visible_marks(frame), 0)
+                raw = frame.copy()
+                self.check(frame, name)
+                self.assertEqual(visible_marks(ok_script_saved(frame)), 0, f'{name}：保存的图漏出身份区')
+                self.assertTrue(np.array_equal(frame, raw))
+
     def test_thin_bars_hidden_under_bright_edges(self):
         """独立审查反例：1–2 像素黑边被同宽的亮边盖住，单帧量不到暗带。
 
@@ -350,7 +398,8 @@ class PreviewOffscreenTests(unittest.TestCase):
         preview.window = QWidget()
         cases = [(f'{c[0]}×{c[1]}', marked(c, a, seed=c[0]))
                  for c, a in (((1920, 1200), (0, 60, 1920, 1080)), ((2560, 1080), (320, 0, 1920, 1080)))]
-        for name, frame in cases + edge_counter_examples():
+        strips = [c for c in inner_strip_cases() if c[0].startswith(('维护者', '1920×1080')) or c[0].endswith('tblr 24 像素')]
+        for name, frame in cases + edge_counter_examples() + strips:
             with self.subTest(case=name):
                 raw = frame.copy()
                 preview.show_result(frame, '')

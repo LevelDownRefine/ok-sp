@@ -86,6 +86,24 @@ def _ring_like(rgb):
     return False
 
 
+def _bar_limit(band, size):
+    """一个方向的黑边宽度上限。量到暗带时，紧贴画面内沿的亮内容（≤ PRIVACY_GAP_PX
+    条线）可能让暗带量短，上限再加 PRIVACY_GAP_PX；都再加 BAR_SYMMETRY_PX 容差。"""
+    from src.resolution import BAR_SYMMETRY_PX
+    extra = PRIVACY_GAP_PX + BAR_SYMMETRY_PX if band else BAR_SYMMETRY_PX
+    return min(size, band + extra)
+
+
+def _other_axis_limit(min_span, size, ratio):
+    """画面另一边最短为 min_span 时，16:9（含 0.5% 容差）画面在本轴的黑边上限。"""
+    import math
+    from src.resolution import BAR_SYMMETRY_PX
+    if min_span <= 0:
+        return size
+    span = min_span * ratio * (1 - 1/200)
+    return max(0, min(size, math.ceil((size - span) / 2) + BAR_SYMMETRY_PX))
+
+
 def _identity_client_boxes(frame):
     """身份区在这一帧客户区中可能占据的范围 (l, t, r, b) 列表。
 
@@ -111,7 +129,11 @@ def _identity_client_boxes(frame):
     bx, by = max(left, right), max(top, bottom)
     if not bx and not by and _aspect_16_9(width, height) and not _ring_like(rgb):
         return [_place(box, 0, 0, width, height) for box in IDENTITY_BOXES]
-    bx, by = min(width, bx + BAR_SYMMETRY_PX), min(height, by + BAR_SYMMETRY_PX)
+    bx, by = _bar_limit(bx, width), _bar_limit(by, height)
+    # 居中 16:9 画面：一轴的黑边上限决定画面最小宽（高），由此推出另一轴黑边的上限。
+    # 两种上限各依赖不同前提（黑边够暗 / 画面为 16:9），取较大者。
+    bx, by = (max(bx, _other_axis_limit(height - 2*by, width, 1920/1080)),
+              max(by, _other_axis_limit(width - 2*bx, height, 1080/1920)))
     if _aspect_16_9(width, height):
         fw, fh = width, height
     else:
