@@ -278,6 +278,12 @@ def _start_lock():
     return lock
 
 
+def _f10_pressed():
+    """F10 是独立于 OK 可配置 Start/Stop 热键的紧急停止。"""
+    import win32api
+    return bool(win32api.GetAsyncKeyState(0x79) & 0x8000)
+
+
 def _start_game_device(controller, *, initial_refresh_done=False):
     """OK 开始按钮的 Windows 启动步骤。任何交互任务仍由原控制器排队。"""
     from PySide6.QtCore import QStandardPaths
@@ -298,7 +304,14 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     deadline = time.monotonic() + controller.start_timeout
 
     def cancelled():
-        return controller.exit_event.is_set() or controller._cancelled()
+        if controller.exit_event.is_set() or controller._cancelled():
+            return True
+        if _f10_pressed():
+            # 取消整次等待并丢弃排队任务；_cancelled() 负责发出结束启动状态的通知。
+            controller.cancel_start()
+            controller._cancelled()
+            return True
+        return False
 
     def dispatch(path, **options):
         if cancelled():

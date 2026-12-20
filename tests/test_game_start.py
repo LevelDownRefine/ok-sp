@@ -1,11 +1,12 @@
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from src.config import GAME_EXE
-from src.game_start import LauncherPlay, LauncherWindow, TAPTAP_URL, native_launcher, request_start
+from src.game_start import LauncherPlay, LauncherWindow, TAPTAP_URL, _exposed, native_launcher, request_start
 
 
 class GameStartTests(unittest.TestCase):
@@ -75,6 +76,13 @@ class GameStartTests(unittest.TestCase):
             request_start(self.desktop, (), lambda url: self.sent.append(url))
         self.assertEqual(self.sent, [TAPTAP_URL])
 
+    def test_portable_start_does_not_require_psutil(self):
+        self.install()
+        with patch.dict(sys.modules, {'psutil': None}):
+            self.start()
+            self.start(SimpleNamespace(info={'name': GAME_EXE.upper()}))
+        self.assertEqual(self.sent, [TAPTAP_URL])
+
 
 class LauncherPlayTest(unittest.TestCase):
     def setUp(self):
@@ -85,6 +93,7 @@ class LauncherPlayTest(unittest.TestCase):
             patch('src.game_start._foreground_launcher', return_value=self.target))
         self.game = self.enterContext(patch('src.game_start._game_process_present', return_value=False))
         self.signed = self.enterContext(patch('src.game_start.trusted_native_launcher', return_value=True))
+        self.exposed = self.enterContext(patch('src.game_start._exposed', return_value=True))
         self.uia = Mock()
         self.api = SimpleNamespace(
             UIA_NamePropertyId='name', UIA_ControlTypePropertyId='type', UIA_ButtonControlTypeId='Button',
@@ -163,3 +172,64 @@ class LauncherPlayTest(unittest.TestCase):
         self.play._next_poll = 0.0
         self.assertIsNone(self.play.poll(lambda: False))
         self.invoke.assert_called_once_with()
+
+    def test_covered_button_is_not_invoked(self):
+        self.exposed.return_value = False
+        self.assertIsNone(self.play.poll(lambda: False))
+        self.invoke.assert_not_called()
+
+    def test_stop_requested_after_pattern_lookup_prevents_invoke(self):
+        pattern = self.button.GetCurrentPattern.return_value
+        state = {'stop': False}
+
+        def pattern_requested(*_args):
+            state['stop'] = True
+            return pattern
+
+        self.button.GetCurrentPattern.side_effect = pattern_requested
+        self.assertIsNone(self.play.poll(lambda: state['stop']))
+        self.assertIn('stop', state)
+        self.invoke.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform == 'win32', '需要 Windows Win32 窗口命中测试')
+class LauncherExposureTests(unittest.TestCase):
+    def setUp(self):
+        self.target = SimpleNamespace(hwnd=16, pid=17)
+        self.button = SimpleNamespace(
+            CurrentBoundingRectangle=SimpleNamespace(left=100, top=200, right=300, bottom=248))
+
+    def test_interior_points_all_hitting_the_launcher_root_are_exposed(self):
+        with patch('win32gui.WindowFromPoint', return_value=500) as hit, \
+            patch('win32gui.GetAncestor', return_value=16), \
+             patch('win32process.GetWindowThreadProcessId', return_value=(1, 17)):
+            self.assertTrue(_exposed(self.button, self.target))
+            self.assertGreaterEqual(hit.call_count, 100)
+            for call in hit.call_args_list:
+                x, y = call.args[0]
+                self.assertTrue(100 < x < 300 and 200 < y < 248)
+
+    def test_overlay_or_other_process_window_covering_any_sample_is_rejected(self):
+        seen = []
+
+        def covered_midway(point):
+            seen.append(point)
+            return 600 if len(seen) == 40 else 500
+
+        with patch('win32gui.WindowFromPoint', side_effect=covered_midway), \
+             patch('win32gui.GetAncestor', side_effect=lambda hwnd, _flag: 16 if hwnd == 500 else 99), \
+             patch('win32process.GetWindowThreadProcessId', return_value=(1, 17)):
+            self.assertFalse(_exposed(self.button, self.target))
+            self.assertEqual(len(seen), 40)
+        with patch('win32gui.WindowFromPoint', return_value=500), \
+             patch('win32gui.GetAncestor', return_value=16), \
+             patch('win32process.GetWindowThreadProcessId', return_value=(1, 99)):
+            self.assertFalse(_exposed(self.button, self.target))
+
+    def test_missing_tiny_or_failing_bounds_cannot_be_called_exposed(self):
+        self.assertFalse(_exposed(SimpleNamespace(), self.target))
+        self.button.CurrentBoundingRectangle = SimpleNamespace(left=100, top=200, right=104, bottom=248)
+        self.assertFalse(_exposed(self.button, self.target))
+        self.button.CurrentBoundingRectangle = SimpleNamespace(left=100, top=200, right=300, bottom=248)
+        with patch('win32gui.WindowFromPoint', side_effect=OSError('desktop unavailable')):
+            self.assertFalse(_exposed(self.button, self.target))

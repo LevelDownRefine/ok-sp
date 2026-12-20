@@ -71,7 +71,6 @@ def trusted_native_launcher(launcher):
 
 def request_start(desktop, processes, open_url, *, game_path=None, open_launcher=None):
     """仅请求一次正常启动。已有客户端或启动器时，不再启动第二个。"""
-    import psutil
     for proc in processes:
         name = (proc.info.get('name') or '').casefold()
         if name == GAME_EXE.casefold():
@@ -81,9 +80,8 @@ def request_start(desktop, processes, open_url, *, game_path=None, open_launcher
         if name == 'launcher.exe':
             try:
                 path = (proc.exe() or '').replace('\\', '/').casefold()
-            except psutil.NoSuchProcess:
-                continue
-            except psutil.AccessDenied:
+            except Exception:
+                # psutil.NoSuchProcess / AccessDenied 都可能发生；不依赖 psutil 类型，无法核对时按启动器已运行处理。
                 path = ''
             if not path or path.endswith(('/pc games/754910/taptap/launcher.exe',
                                           '/silverpalacelaunchercn/launcher.exe')):
@@ -175,6 +173,36 @@ def _with_uia_client(client, inspect):
     return inspect(automation, api)
 
 
+def _exposed(button, target):
+    """按钮包围框内多点命中测试都属于官方启动器窗口；被任何其他窗口遮挡时不激活。"""
+    import win32gui
+    import win32process
+
+    try:
+        rect = button.CurrentBoundingRectangle
+        left, top, right, bottom = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+        if right - left < 5 or bottom - top < 5:
+            return False
+        # 以不超过 8 像素的间距覆盖整个内框，避免只测中心时漏掉局部覆盖按钮的浮层。
+        xs = list(range(left + 1, right - 1, 8))
+        ys = list(range(top + 1, bottom - 1, 8))
+        if xs[-1] != right - 2:
+            xs.append(right - 2)
+        if ys[-1] != bottom - 2:
+            ys.append(bottom - 2)
+        for y in ys:
+            for x in xs:
+                point = (x, y)
+                hit = win32gui.WindowFromPoint(point)
+                if not hit or win32gui.GetAncestor(hit, 2) != target.hwnd:
+                    return False
+                if win32process.GetWindowThreadProcessId(hit)[1] != target.pid:
+                    return False
+        return True
+    except Exception:
+        return False
+
+
 class LauncherPlay:
     """每次用户点击助手开始，最多尝试调用一次官方「开始游戏」。"""
 
@@ -241,4 +269,5 @@ class LauncherPlay:
     def _usable(button, api, target):
         return (button and button.CurrentProcessId == target.pid
                 and button.CurrentName == '开始游戏' and button.CurrentControlType == api.UIA_ButtonControlTypeId
-                and button.CurrentIsEnabled and not button.CurrentIsOffscreen)
+                and button.CurrentIsEnabled and not button.CurrentIsOffscreen
+                and _exposed(button, target))
