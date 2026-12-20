@@ -141,6 +141,7 @@ class Player:
         self.lap_result = None
         self.heading = 0  # 最近一次由路标或护栏确认的转向，0 表示还没有
         self.lost = 0
+        self.stall_dir = 0  # 本次撞停开始时锁定的脱困方向，换边以它为准
 
     def _lap(self, find):
         # 分子、分母各自核对。录像中先到 50%，稍后才计入第二圈。
@@ -197,6 +198,7 @@ class Player:
         self.turn = 0
         self.stopped = 0
         self.lost = 0
+        self.stall_dir = 0
         self.boosting = False
         if single and (self.first_frames or self.crossing):
             self.missed_lap += 1
@@ -212,6 +214,7 @@ class Player:
                 # 选中赛道下方另有赛道，1/3 至 3/3 指赛前确认流程。
                 self.last = False
                 self.heading = 0
+                self.stall_dir = 0
             return setup
         if single:
             return {'page': 'unknown'}
@@ -255,12 +258,17 @@ class Player:
             if self.lost >= LOST_START and self.heading:
                 turn, label, recovering = self.heading, '跑偏找回', True
         self.stopped = self.stopped + 1 if zero else 0
+        if not self.stopped:
+            self.stall_dir = 0  # 速度恢复，结束本次脱困
         # 撞停：有方向记忆时先沿该方向转向脱困，过半仍未起步换另一侧。
-        if self.stopped >= (STALL_LIMIT if self.heading else 12):
-            return {'page': 'stuck', 'label': ('速度持续为零，转向脱困后仍未起步，已停止按键' if self.heading
+        # 脱困开始时锁定方向，撞停期间新出现的路标不改变本次换边。
+        if self.stopped >= STALL_START and self.heading and not self.stall_dir:
+            self.stall_dir = self.heading
+        if self.stopped >= (STALL_LIMIT if self.stall_dir else 12):
+            return {'page': 'stuck', 'label': ('速度持续为零，转向脱困后仍未起步，已停止按键' if self.stall_dir
                                                else '速度持续为零，请人工接管')}
-        if self.stopped >= STALL_START and self.heading:
-            turn = self.heading if self.stopped < STALL_FLIP else -self.heading
+        if self.stall_dir:
+            turn = self.stall_dir if self.stopped < STALL_FLIP else -self.stall_dir
             label, recovering = '撞停脱困', True
         self.turn = turn
         energy = _energy(frame)

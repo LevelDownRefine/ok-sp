@@ -102,6 +102,35 @@ class RidingRecoveryTests(unittest.TestCase):
         self.assertNotIn('脱困', moving['label'])
         self.assertEqual(self.player.stopped, 0)
 
+    def test_stall_flip_is_latched_when_an_opposite_sign_appears(self):
+        # 维护者在 PR #22 复现：换边后出现相反强路标，原来会回到已失败的一侧。左右镜像各测一次。
+        for start, opposite, first, second in ((LEFT_SIGN, RIGHT_SIGN, 'a', 'd'),
+                                               (RIGHT_SIGN, LEFT_SIGN, 'd', 'a')):
+            with self.subTest(start=first):
+                self.player = Player()
+                self.step(start)
+                frames = [self.step(CENTERED, 'zero') for _ in range(STALL_FLIP)]
+                self.assertTrue(all(first in r['keys'] for r in frames[STALL_START - 1:STALL_FLIP - 1]))
+                self.assertIn(second, frames[STALL_FLIP - 1]['keys'])
+                later = [self.step(opposite, 'zero') for _ in range(STALL_LIMIT - STALL_FLIP - 1)]
+                self.assertTrue(all(second in r['keys'] and first not in r['keys'] for r in later), later)
+                stop = self.step(opposite, 'zero')
+                self.assertEqual(stop['page'], 'stuck')
+                self.assertNotIn('keys', stop)
+
+    def test_after_stall_speed_returns_current_sign_steers_again(self):
+        for start, current, key in ((LEFT_SIGN, RIGHT_SIGN, 'd'), (RIGHT_SIGN, LEFT_SIGN, 'a')):
+            with self.subTest(current=key):
+                self.player = Player()
+                self.step(start)
+                for _ in range(STALL_FLIP + 2):
+                    self.step(CENTERED, 'zero')
+                moving = self.step(current)
+                self.assertEqual(moving['page'], 'race')
+                self.assertIn(key, moving['keys'])
+                self.assertNotIn('脱困', moving['label'])
+                self.assertEqual(self.player.stall_dir, 0)
+
     def test_new_race_forgets_old_direction(self):
         self.step(RIGHT_SIGN)
         self.player.step(self.frame, None, lambda name, *a, **k: (1, 1) if name in (
