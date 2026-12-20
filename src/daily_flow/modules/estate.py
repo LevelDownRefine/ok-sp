@@ -146,6 +146,8 @@ class EstateModule:
                     returned_home=False,
                     note=f'未确认稳定主界面或主菜单的城中动向入口（{gap}），未发送输入。',
                 )
+            # 起始页只读复核可能读满 8 帧：确认后再建本轮流程，导航时限从这里起算（#92）。
+            flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
             flow.expected = start
             cycle = run_estate_cycle(
                 task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,

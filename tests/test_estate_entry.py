@@ -885,6 +885,21 @@ class InitialPageTests(ModuleHarness):
         result, driver, screen = self.start(frames)
         self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
 
+    def test_slow_start_frames_do_not_eat_the_run_deadline(self):
+        # 每帧约 3 秒：第 7、8 帧才确认主界面，之后导航仍有完整时限。
+        # （每帧超过约 3.3 秒时，导航单步 10 秒时限本身不够，与本卡无关。）
+        for step in (2.5, 3, 3.2):
+            with self.subTest(step=step):
+                frames = [START_UNKNOWN] * (START_FRAMES - 2) + [START_HOME, START_HOME]
+                result, driver, _ = self.start(frames, step=step)
+                self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
+                self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def test_slow_start_failure_keeps_gap(self):
+        result, driver, _ = self.start([START_UNKNOWN] * 20, step=4)
+        self.assertEqual(driver.sent, [])
+        self.assertIn('起始页未知', result.note)
+
     def test_never_confirmed_keeps_zero_input_with_gap(self):
         cases = {
             '起始页未知': [START_UNKNOWN] * 20,
