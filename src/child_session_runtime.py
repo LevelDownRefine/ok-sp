@@ -19,7 +19,7 @@ from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
-from src.resolution import client_point, supported_size
+from src.resolution import client_point, supported_size, unsupported_reason
 
 REWARD_AREAS = {
     "training_tab": (547, 200, 775, 276),
@@ -110,8 +110,9 @@ class ChildInputBase:
         probe = self._probe()
         self._validate_basic(probe)
         size = (int(probe["width"]), int(probe["height"]))
-        if not supported_size(size):
-            raise RuntimeError(f"暂不支持子会话客户区 {size}，需要受支持的 16:9 无黑边尺寸。")
+        reason = unsupported_reason(size)
+        if reason:
+            raise RuntimeError(f"子会话{reason}。")
         self.size = size
         self.identity = WindowIdentity(int(probe["hwnd"]), int(probe["game_pid"]),
                                       int(probe["agent_pid"]), int(probe["session"]),

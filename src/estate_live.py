@@ -16,7 +16,7 @@ from ok.device.interaction_methods.pynput import PynputInteraction
 from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
-from src.resolution import client_point, supported_size
+from src.resolution import client_point, supported_size, unsupported_reason
 
 
 @dataclass(frozen=True)
@@ -105,8 +105,9 @@ class LiveInput(PynputInteraction):
         self.identity = _selected
         self.target = _selected.hwnd
         self.size = _selected.size
-        if not supported_size(self.size):
-            raise RuntimeError(f'暂不支持客户区 {self.size}。请使用 1280×720、1600×900、1920×1080、2560×1440 或 3840×2160，无黑边。')
+        reason = unsupported_reason(self.size)
+        if reason:
+            raise RuntimeError(f'{reason}。未发送输入，也未改变分辨率。')
         self._training_scrolled = False
         self.pending = None
         self.check_window(capture.hwnd_window)

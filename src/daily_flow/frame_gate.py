@@ -17,9 +17,12 @@ class FrameGate:
         if frame is None:
             raise RuntimeError('未取得画面，停止输入。')
         if client_size is not None:
-            from src.resolution import supported_size
+            from src.resolution import unsupported_reason
             raw_size = getattr(frame, 'shape', ())[:2][::-1]
-            if not supported_size(client_size) or tuple(raw_size) != tuple(client_size):
+            reason = unsupported_reason(client_size)
+            if reason:
+                raise RuntimeError(f'{reason}，停止输入。')
+            if tuple(raw_size) != tuple(client_size):
                 raise RuntimeError(f'截图尺寸 {tuple(raw_size)} 与绑定客户区 {client_size} 不一致，停止输入。')
         stamp = getattr(executor, '_last_frame_time', None)
         if stamp is not None:
