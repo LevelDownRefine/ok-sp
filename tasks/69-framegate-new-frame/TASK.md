@@ -7,7 +7,7 @@
 - 目标：页面确认、领奖复核和战斗提示需要独立的新画面。即使任务读取时间向前推进，也不能仅凭重复读取同一缓存对象就满足连续帧条件
 - 分支：fix/framegate-new-frame
 - 执行者（负责 HANDOFF.md）：yyan160
-- 文件边界：`src/daily_flow/frame_gate.py`（重点核对 `FrameGate.accept` 与 `ContentAreaTracker.observe` 的新帧语义）；`tests/test_viewport_mapping.py`、`tests/test_black_bar_detection.py`、`tests/test_daily_resume.py`；`docs/frames.md`；可在相应目录新增本任务专用模块和测试。共用接口如需调整，先在卡上说明
+- 文件边界：`src/daily_flow/frame_gate.py`（重点核对 `FrameGate.accept` 与 `ContentAreaTracker.observe` 的新帧语义）；`tests/test_viewport_mapping.py`、`tests/test_black_bar_detection.py`、`tests/test_daily_resume.py`；`docs/frames.md`；可在相应目录新增本任务专用模块和测试。共用接口如需调整，先在卡上说明。另改了三个卡面未列出的现有测试（待维护者在 PR #71 确认扩展）：`tests/test_daily_flow_estate.py`（原断言「同一对象在时间前进后可接受」正是本卡要修的行为，改为拒绝）、`tests/test_hotel_combat_regression.py` 和 `tests/test_training_combat_nav.py`（测试替身用 `image.view()` 返回与上一帧共用内存的画面，真实后端不会这样，改为 `.copy()`；改回 `.view()` 会触发新的重复画面拒绝）
 - 约束与不做的事：先展示最小复现和公共接口影响，避免各玩法再各写一套判断；与 #60 的截图隐私处理分开；不公开整帧截图、录像、日志、账号、UID 或个人配置
 - 已有资料与缺口：#59 已修复黑边检测器在缓存对象不变而时间戳递增时重复计数的问题。共享 FrameGate 在提供时间戳时仍走时间判断，帧对象检查在 elif 分支。需核对实际后端是否复用缓冲区，区分重复缓存与独立采集但内容相同的静止画面
 - 验收标准：
