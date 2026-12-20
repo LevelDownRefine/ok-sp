@@ -251,7 +251,7 @@ class TrainingRunTest(unittest.TestCase):
         result = []
         # 每次横移都向中心靠近 6 像素（有进展、不增长）；A、D 之间隔一次前进，不构成横移跨过目标。
         def marker(key, dist, i=0):
-            return tr.Scene('reward_walk', reward_marker=({'a':790+6*i,'d':1130-6*i,'w':947}[key],332),
+            return tr.Scene('reward_walk', reward_marker=({'a':790+6*i,'d':1120-6*i,'w':947}[key],332),
                             reward_distance=dist)
         keys_ = 'aaaaawdddddw'
         route = [(key,13,i%6) for i,key in enumerate(keys_)] + [(key,4,i%6) for i,key in enumerate(keys_)]

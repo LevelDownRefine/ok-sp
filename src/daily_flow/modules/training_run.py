@@ -487,11 +487,12 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 
         def continuous(v):
             # 与本次进入最近一次连续确认的位置比对；跳到别处的标记不授权移动或转向。
-            # 自身动作会让横坐标大幅变化，此时只核对纵坐标。无标记的屏边提示无法比对。
+            # 只有刚做过横移或对准转向、其后每帧都看得到标记时，才容许横坐标大幅变化；
+            # 前进之后或中间丢过标记都要核对横纵两向。无标记的屏边提示无法比对。
             if anchor is None or v.reward_marker is None:
                 return True
             dx, dy = (abs(a-b) for a,b in zip(v.reward_marker, anchor))
-            return dy <= NEAR_REACQUIRE[1] and (pending is not None or dx <= NEAR_REACQUIRE[0])
+            return dy <= NEAR_REACQUIRE[1] and (lateral_shift or dx <= NEAR_REACQUIRE[0])
 
         def same_target(v):
             return movement(v) if continuous(v) else None
@@ -506,7 +507,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         anchor = view.reward_marker if movement(view) else None
         anchor_distance = view.reward_distance if anchor else None
         nearest = None
-        pending = None      # 上一个移动：(键, 移动前标记, 移动前距离)
+        pending = None      # 上一个移动：(键, 移动前标记, 移动前距离)，待新帧核验
+        lateral_shift = False   # 刚横移或对准转向且其后未丢标：容许横坐标跳动
         blocked = {}        # 本次进入内不再重复的键及原因
         stalls = {'a': 0, 'd': 0, 'w': 0, 'turn': 0}
         exit_reason = '达到阶段时限'
@@ -516,6 +518,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 journal.assert_clear()
                 fresh = sample(True)
                 last = fresh
+                if fresh.reward_marker is None:
+                    lateral_shift = False  # 中间丢标：重现的标记须回到原位附近
                 if fresh.page == 'reward_prompt':
                     if previous.page == 'reward_prompt':
                         return fresh  # 交给已有交互流程，发送 F 前还会再核对一帧
@@ -593,6 +597,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if distance is not None:
                     nearest = distance if nearest is None else min(nearest, distance)
                 anchor, anchor_distance = marker, distance
+                lateral_shift = False
                 if (near.stage == '开始对齐' and distance is not None
                         and previous.reward_distance is not None
                         and max(distance, previous.reward_distance) <= 5):
@@ -613,6 +618,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     break
                 if monotonic() >= next_step:
                     pending = (action, marker, distance)
+                    lateral_shift = action != 'w'
                     if action == 'turn':
                         side = 'right' if marker[0] > 960 else 'left'
                         divisor = near.aim_divisor
@@ -624,7 +630,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                             task.info_set('历练导航', f'{near.stage}：小幅对准转向 {near.aims}/{NEAR_AIM_CAP}'
                                                       f'（1/{divisor}）')
                         else:
-                            pending = None  # 只移动了鼠标，画面比较基准不变
+                            pending, lateral_shift = None, False  # 只移动了鼠标，画面比较基准不变
                         if search.exhausted():
                             exit_reason = f'补找预算已用尽：{search.exhausted()}'
                             break

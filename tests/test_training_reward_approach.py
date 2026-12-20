@@ -78,6 +78,24 @@ class RewardApproachTrajectoryTest(unittest.TestCase):
                 self.assertEqual(r['f'], 0)
                 self.assertIn('未重获同一领奖标记', r['error'])
 
+    def test_same_height_far_jump_after_walk_and_loss_does_not_turn(self):
+        # e82b24a：前进一步、丢标 3 帧后，同高度 540 像素外出现远端提示，仍向它转动 6 次。
+        S = tr.Scene
+        walk = S('reward_walk', reward_marker=(960, 330), reward_distance=6)
+        for side, x in (('right', 1500), ('left', 420)):
+            with self.subTest(side=side):
+                far = S(f'reward_{side}_far', reward_marker=(x, 330))
+                script = [walk]*3 + [S('reward_world')]*3 + [far]*400
+                r = sim.run(tr, sim.Trajectory(f'同高度跳位（{side}）', (0., 7.), script=script))
+                self.assertSafe(r)
+                self.assertEqual(r['inputs'], ['w'])
+                self.assertEqual(r['turns'], 0)
+                self.assertIn('未重获同一领奖标记', r['error'])
+        # 正例：真实横移跨过目标后，紧接的新帧容许横坐标跳动并完成对准。
+        for label, r in self.mirrored('横移跨过目标'):
+            with self.subTest(positive=label):
+                self.assertReached(r)
+
     def test_driver_contract_matches_both_input_drivers(self):
         from src.child_session_runtime import ChildInputBase
         for keys, seconds in ((('a',), .12), (('d',), .12), (('w',), .12), (('f',), .06)):
@@ -88,15 +106,20 @@ class RewardApproachTrajectoryTest(unittest.TestCase):
             from src.estate_live import LiveInput
         except ModuleNotFoundError:
             return  # 前台驱动依赖 Win32，仅在 Windows 上核对两份规则一致
-        fake = type('Fake', (), {'_guarded_activity_keys': lambda *a: None})()
-        for keys in (('a',), ('d',), ('w',), ('f',), ('space',), ('w', 'a')):
-            for seconds in (.06, .07, .12, .24, .95):
-                try:
-                    LiveInput.activity_keys(fake, keys, seconds, lambda: None)
-                    live = True
-                except RuntimeError:
-                    live = False
-                self.assertEqual(live, sim.driver_accepts(keys, seconds), (keys, seconds))
+        # activity_keys 通过类直接调用 LiveInput._guarded_activity_keys，只替换该发送入口，
+        # 保留 activity_keys 自身的参数核对。
+        fake = object()
+        with patch.object(LiveInput, '_guarded_activity_keys', return_value=None) as send:
+            for keys in (('a',), ('d',), ('w',), ('f',), ('space',), ('w', 'a')):
+                for seconds in (.06, .07, .12, .24, .95):
+                    try:
+                        LiveInput.activity_keys(fake, keys, seconds, lambda: None)
+                        live = True
+                    except RuntimeError as exc:
+                        self.assertEqual(str(exc), '不支持的操作')
+                        live = False
+                    self.assertEqual(live, sim.driver_accepts(keys, seconds), (keys, seconds))
+        self.assertTrue(send.called)
 
     def test_growing_offset_or_no_progress_stops_the_same_direction(self):
         for stem, cause in (('横移后偏差增长', '偏差由'), ('横移无进展', '无进展')):
