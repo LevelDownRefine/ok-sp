@@ -27,7 +27,8 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
-    def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None):
+    def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
+             direct_only=True, guard=lambda: None):
         state = [start]
         def one():
             return tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy,alternate=(1314,611))
@@ -46,6 +47,8 @@ class TrainingRunTest(unittest.TestCase):
                     raise RuntimeError('interrupted')
             if name == 'training_result' and policy and outcome != 'wrong_deduction':
                 energy -= policy.cost
+            if name == 'training_result' and outcome == 'revoke':
+                self.task.config[tr.ALLOW] = False
             if name == 'training_retry':
                 self.assertTrue(self.journal.has_pending())
                 if outcome != 'retry_uncertain':
@@ -166,8 +169,8 @@ class TrainingRunTest(unittest.TestCase):
         driver = SimpleNamespace(click_client=send, activity_keys=keys, training_turn=turn)
         with patch.object(tr.combat,'run_combat',side_effect=combat):
             if policy is not None:
-                return tr.run_rounds(policy,self.task,driver,Mock(),self.journal,sample,lambda: None,
-                                     target=tr.EXERCISE,direct_only=True,receipt=receipt)
+                return tr.run_rounds(policy,self.task,driver,Mock(),self.journal,sample,guard,
+                                     target=tr.EXERCISE,direct_only=direct_only,receipt=receipt)
             return tr.execute(self.task,driver,Mock(),self.journal,sample,lambda: None)
 
     def test_daily_chain_only_travels_once_and_obeys_verified_budget(self):
@@ -629,9 +632,108 @@ class TrainingRunTest(unittest.TestCase):
                                   target=tr.EXERCISE, direct_only=True)
                 self.assertEqual(len(calls), count)
         for rate, energy in ((tr.SINGLE, 30), (tr.DOUBLE, 60)):
-            plan = tr.estimate({tr.ALLOW: True, tr.RATE: rate, tr.RUNS: 8, tr.BUDGET: 480})
+            # 独立入口旧配置没有场数和预算键：按单场估计。
+            plan = tr.estimate({tr.ALLOW: True, tr.RATE: rate})
             self.assertEqual((plan.runs, plan.max_runs, plan.max_energy), (1, 1, energy))
             self.assertIn(f'最多 1 场、{energy} 精力', plan.text())
+
+    def test_standalone_policy_reads_runs_and_old_config_stays_single(self):
+        task = SimpleNamespace(default_config={}, config_type={}, config_description={})
+        tr.configure(task)
+        self.assertEqual((task.default_config[tr.RUNS], task.default_config[tr.BUDGET]), (1, 0))
+        self.assertEqual(task.config_type[tr.RUNS], {'min': 1, 'max': 8})
+        self.assertEqual(task.config_type[tr.BUDGET], {'min': 0, 'max': 480})
+        for rate, fee in ((tr.SINGLE, 30), (tr.DOUBLE, 60)):
+            # 旧独立配置没有场数和预算键；OK 补入默认 1 场、预算 0，两种情况都只打一场。
+            for saved in ({}, {tr.RUNS: 1, tr.BUDGET: 0}):
+                self.task.config = {tr.ALLOW: True, tr.RATE: rate, **saved}
+                self.assertEqual(tr.RunPolicy.read(self.task), tr.RunPolicy(fee, 1, fee))
+        self.task.config = {tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 60}
+        self.assertEqual(tr.RunPolicy.read(self.task), tr.RunPolicy(30, 3, 60))
+        for runs, budget, reason in ((3, 0, '总精力预算'), (9, 60, '无效'), (3, 481, '无效'), ('3', 60, '无效')):
+            self.task.config.update({tr.RUNS: runs, tr.BUDGET: budget})
+            with self.subTest(runs=runs, budget=budget), self.assertRaisesRegex(tr.TrainingSkip, reason):
+                tr.RunPolicy.read(self.task)
+        # 未授权时不消费，场数设置不影响原有的战斗接手。
+        self.task.config.update({tr.ALLOW: False, tr.RUNS: 3, tr.BUDGET: 0})
+        self.assertEqual(tr.RunPolicy.read(self.task), tr.RunPolicy(30, 1, 30))
+
+    def test_standalone_estimate_follows_runs_and_budget(self):
+        for rate, runs, budget, count, energy in ((tr.SINGLE, 3, 60, 2, 60), (tr.DOUBLE, 3, 120, 2, 120),
+                                                  (tr.SINGLE, 1, 0, 1, 30), (tr.DOUBLE, 8, 480, 8, 480)):
+            with self.subTest(rate=rate, runs=runs, budget=budget):
+                plan = tr.estimate({tr.ALLOW: True, tr.RATE: rate, tr.RUNS: runs, tr.BUDGET: budget})
+                self.assertEqual((plan.max_runs, plan.max_energy), (count, energy))
+        plan = tr.estimate({tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 0})
+        self.assertIn('总精力预算', plan.reason)
+        plan = tr.estimate({tr.ALLOW: True, tr.RATE: tr.DOUBLE, tr.RUNS: 1, tr.BUDGET: 30})
+        self.assertIn('低于单场', plan.reason)
+
+    def standalone(self, rate, runs, budget, start=None, outcome=None, **kwargs):
+        self.moves.clear()
+        self.task.config.update({tr.ALLOW: True, tr.RATE: rate, tr.RUNS: runs, tr.BUDGET: budget})
+        receipt = tr.TrainingReceipt()
+        result = self.play(start or tr.Scene('list',(872,458),240), outcome, direct_only=False,
+                           policy=tr.RunPolicy.read(self.task), receipt=receipt, **kwargs)
+        return result, receipt
+
+    def test_standalone_budget_includes_first_round(self):
+        for rate, budget, initial in ((tr.SINGLE, 60, 'single'), (tr.DOUBLE, 120, 'double')):
+            with self.subTest(rate=rate, budget=budget):
+                result, receipt = self.standalone(rate, 3, budget, initial=initial)
+                self.assertEqual(self.moves.count('training_confirm'), 2)
+                self.assertEqual(self.moves.count('training_enter'), 2)
+                self.assertEqual(self.moves.count('training_travel'), 1)
+                self.assertEqual(receipt.planned_runs, 3)
+                self.assertEqual(sum(r.verified and r.exited for r in receipt.rounds), 2)
+                self.assertIn('预算或剩余精力不足', result)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_standalone_retry_continues_and_last_round_exits(self):
+        result, receipt = self.standalone(tr.SINGLE, 3, 90, outcome='retry')
+        self.assertEqual(self.moves.count('training_retry'), 2)
+        self.assertEqual(self.moves.count('training_confirm'), 3)
+        self.assertEqual(self.moves.count('training_result'), 1)
+        self.assertEqual([r.energy_before for r in receipt.rounds], [240, 210, 180])
+        self.assertFalse(receipt.rounds[-1].restarted)
+        self.assertEqual(result.count('已核验'), 2)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_standalone_takeover_mid_battle_never_claims_or_continues(self):
+        result, receipt = self.standalone(tr.SINGLE, 3, 90, start=tr.Scene('battle'))
+        self.assertEqual(self.moves, ['combat'])
+        self.assertEqual(len(receipt.rounds), 1)
+        self.assertFalse(receipt.submitted)
+        self.assertIn('未领取或放弃奖励', result)
+
+    def test_standalone_chain_stops_without_resubmitting(self):
+        # 扣减异常：下一场入场前读数不符，不再入场。
+        result, receipt = self.standalone(tr.SINGLE, 3, 90, outcome='wrong_deduction')
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertIn('扣减不符', result)
+        # 余额不足：首场后剩余不够一场。
+        result, receipt = self.standalone(tr.SINGLE, 3, 90, start=tr.replace(self.first, energy=50), energy=50)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertIn('剩余精力不足', result)
+        # 授权变化：下一场不再发送任何输入。
+        result, receipt = self.standalone(tr.SINGLE, 3, 90, outcome='revoke')
+        self.assertEqual(self.moves[-1], 'training_result')
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertIn('授权', result)
+        # 回执不明：保留待核记录，不重试。
+        with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+            self.standalone(tr.SINGLE, 3, 90, outcome='interrupt')
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_standalone_window_loss_or_stop_between_rounds_does_not_resubmit(self):
+        def guard():
+            if 'training_result' in self.moves:
+                raise RuntimeError('历练窗口或客户区变化')
+        with self.assertRaisesRegex(RuntimeError, '窗口'):
+            self.standalone(tr.SINGLE, 3, 90, guard=guard)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertFalse(self.journal.has_pending())
 
     def test_cost_estimate_gives_reason_instead_of_promise(self):
         base = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,

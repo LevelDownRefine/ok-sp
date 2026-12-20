@@ -1,4 +1,4 @@
-"""国服历练。日常可在同一已验证入口连续挑战；独立入口保持单场。"""
+"""国服历练。一键日常和独立入口都按场数与总预算连续挑战；独立入口默认单场。"""
 from dataclasses import dataclass, field, replace
 from time import monotonic
 import re
@@ -84,6 +84,8 @@ class TrainingReceipt:
 
 
 ESTIMATE = '历练预计消耗'
+VERIFIED = '本轮核对场数'
+STOP = '历练停止原因'
 
 
 def configure(task, *, daily=False):
@@ -91,17 +93,19 @@ def configure(task, *, daily=False):
     training_options.configure(task, daily=daily)
     task.default_config.update({ALLOW: False, RATE: SINGLE})
     task.config_type[RATE] = {'type': 'drop_down', 'options': [SINGLE, DOUBLE]}
-    if daily:
-        task.default_config.update({RUNS: 3, BUDGET: 180})
-        task.config_type[RUNS] = {'min': 1, 'max': 8}
-        task.config_type[BUDGET] = {'min': 0, 'max': 480}
+    # 独立入口此前没有这两个键，旧配置由 OK 补入默认值，仍为单场。
+    task.default_config.update({RUNS: 3, BUDGET: 180} if daily else {RUNS: 1, BUDGET: 0})
+    task.config_type[RUNS] = {'min': 1, 'max': 8}
+    task.config_type[BUDGET] = {'min': 0, 'max': 480}
     if hasattr(task, 'config_description'):
         task.config_description[ALLOW] = ('选定副本后另行授权，按场数、倍率和预算上限执行。' if daily else
-                                          '每次运行只领取一次，消耗上限由所选倍率决定。')
+                                          '授权后按场数、倍率和预算上限执行，默认单场。战斗中接手不领奖，也不续战。')
         task.config_description[RATE] = '新配置默认单倍 30 精力，双倍 60 精力需手动选择。已保存的选择保持不变。'
-        if daily:
-            task.config_description[BUDGET] = ('包含首场消费。预计最多消耗按场数和预算取小：3 场预算 180 时单倍最多 90，'
-                                               '双倍最多 180。仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算。上场结算及下场入场前精力扣减相符才继续。')
+        if not daily:
+            task.config_description[RUNS] = '默认 1 场。多于 1 场时需填写总预算，上一场结算核验后才继续。'
+        task.config_description[BUDGET] = (('包含首场消费。预计最多消耗按场数和预算取小：3 场预算 180 时单倍最多 90，双倍最多 180。'
+                                            if daily else '包含首场消费。例如 3 场预算 60 时单倍最多 2 场，双倍需预算 120 才打 2 场。')
+                                           + '仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算。上场结算及下场入场前精力扣减相符才继续。')
 
 
 @dataclass(frozen=True)
@@ -113,10 +117,10 @@ class RunPolicy:
     @classmethod
     def read(cls, task, *, daily=False):
         fee = cost(task)
-        if not daily:
-            return cls(fee, 1, fee)
-        runs = task.config.get(RUNS, 3)
-        budget = task.config.get(BUDGET, 180)
+        if not daily and not authorized(task):
+            return cls(fee, 1, fee)  # 未授权不消费；场数设置不影响原有的战斗接手。
+        runs = task.config.get(RUNS, 3 if daily else 1)
+        budget = task.config.get(BUDGET, 180 if daily else 0)
         if type(runs) is not int or not 1 <= runs <= 8 or type(budget) is not int or not 0 <= budget <= 480:
             raise TrainingSkip('连续挑战场数或精力预算设置无效')
         if not budget:
@@ -1090,7 +1094,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
                 task.info_set('历练转向诊断', f'画面比对不可用（{type(exc).__name__}）')
         return view
 
-    if direct_only and original_allow and not policy.allows(0):
+    if original_allow and not policy.allows(0):
         raise TrainingSkip('本轮精力预算低于单场费用，未入场')
     if prepare:
         prepare(task, native, lease, journal, sample, guard)
@@ -1108,6 +1112,9 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
     for index in range(policy.runs):
         guard()
         journal.assert_clear()
+        if index and not (authorized(task) and cost(task) == policy.cost):
+            results.append('精力授权或倍率已变化，未开始下一场')
+            break
         if index and (not policy.allows(index) or expected < policy.cost):
             results.append('预算或剩余精力不足以领取下一场，已停止')
             break
@@ -1118,7 +1125,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
             message = execute(task, native, lease, journal, sample, guard, target=target, receipt=current,
                               direct_only=direct_only, expected_energy=expected, turn_probe=turn_probe,
                               from_restart=from_restart,
-                              retry_next=bool(direct_only and index+1 < policy.runs and policy.allows(index+1)))
+                              retry_next=bool(index+1 < policy.runs and policy.allows(index+1)))
         except TrainingSkip as error:
             if not index or current.entered or current.submitted:
                 raise
@@ -1131,5 +1138,5 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
             break
         expected = current.energy_before - policy.cost
         from_restart = current.restarted
-        task.info_set('本轮核对场数', index+1)
+        task.info_set(VERIFIED, index+1)
     return '\n'.join(results)

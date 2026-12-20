@@ -1,4 +1,4 @@
-"""一场已验证布局的历练，复用战斗入口的窗口检查与配置。"""
+"""已验证布局的历练，复用战斗入口的窗口检查与配置。默认单场，可按场数和总预算连续挑战。"""
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import training_run, combat
@@ -10,11 +10,17 @@ class TrainingTask(CombatTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动历练（最高已解锁）'
-        self.description = ('从大世界、主菜单或历练页开始。自动打最高已解锁难度一场。授权后默认单倍 30 精力，可选双倍 60 精力。'
-                            '运行开始时显示本轮预计最多消耗。战斗中接手不领奖。')
+        self.description = ('从大世界、主菜单或历练页开始。自动打最高已解锁难度，默认一场。授权后默认单倍 30 精力，可选双倍 60 精力。'
+                            '可设连续挑战场数和本轮总预算（含首场）。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。')
         self.default_config.pop(combat.SINGLE, None)
         self.default_config[combat.ATTACK] = True
         training_run.configure(self)
+
+    def _show_rounds(self, receipt, reason):
+        verified = sum(r.verified for r in receipt.rounds)
+        self.info_set(training_run.VERIFIED, f'{verified}/{receipt.planned_runs}')
+        if reason:
+            self.info_set(training_run.STOP, reason)
 
     def run(self):
         self.check_exit_policy()
@@ -28,10 +34,19 @@ class TrainingTask(CombatTask):
                 if target not in training_run.TARGETS:
                     self.info_set('结果','重案回顾目前不自动进入编队' if target == '永恒与瞬息' else '请先选择分类和副本')
                     return
+                receipt = training_run.TrainingReceipt()
                 try:
-                    result = training_run.run_training(self, native, lease, journal, prepare=prepare, target=target)
+                    result = training_run.run_training(self, native, lease, journal, prepare=prepare,
+                                                       target=target, receipt=receipt)
                 except training_run.TrainingSkip as error:
                     result = f'未继续历练，{error}'
+                except Exception as error:
+                    # 窗口失效、用户停止或回执不明：只显示进度和原因，异常照常上抛，不重试。
+                    self._show_rounds(receipt, str(error) or type(error).__name__)
+                    raise
+                verified = sum(r.verified for r in receipt.rounds)
+                self._show_rounds(receipt, None if verified >= receipt.planned_runs
+                                  else str(result).splitlines()[-1])
                 self.check_exit_policy()
                 self.info_set('结果', result)
             finally:
