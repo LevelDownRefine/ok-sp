@@ -65,15 +65,15 @@ class LauncherTask(BaseTask):
         return bool(self._find_proc(GAME_EXE))
 
     def _start_launcher(self):
-        path = (self.config.get(self.CONF_LAUNCHER_PATH) or '').strip()
-        if path and not os.path.exists(path):
-            self.log_warning(f'配置的启动器路径不存在，忽略: {path}')
-            path = ''
-        if not path:
-            path = ls.launcher_exe_path()
+        configured = (self.config.get(self.CONF_LAUNCHER_PATH) or '').strip()
+        path = ls.launcher_exe_path(configured)
         if not path:
             self.log_error('未找到官方启动器，请在任务设置里填写启动器路径（Launcher.exe）。')
             return False
+        if path != configured:
+            # 与 ok-nte 一致：解析出的路径写回配置，下次直接用。
+            self.config[self.CONF_LAUNCHER_PATH] = path
+            self.log_info(f'记录启动器路径: {path}')
         try:
             self.log_info(f'启动官方启动器: {path}')
             os.startfile(path)

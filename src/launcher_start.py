@@ -15,8 +15,6 @@ import re
 
 LAUNCHER_EXES = ['SilverPalaceLauncherCN.exe', 'Launcher.exe']
 LAUNCHER_TITLE = '白银之城'
-DEFAULT_LAUNCHER = os.path.join(
-    os.environ.get('ProgramFiles', r'C:\Program Files'), 'SilverPalaceLauncherCN', 'Launcher.exe')
 
 # "Start Game" button recognition: beige/gold, largest connected component at bottom-right.
 # Measured button median (R,G,B) = (242,227,184); its area is ~4x any other beige region.
@@ -30,8 +28,19 @@ def exe_names(exes=LAUNCHER_EXES):
     return {str(n).lower() for n in exes}
 
 
-def launcher_exe_path():
-    """按优先级解析启动器路径：注册表卸载项 -> 常见安装目录。"""
+def _is_launcher_exe(path):
+    """路径 basename 是否为启动器 exe 且实际存在。"""
+    return bool(path) and os.path.basename(path).lower() in {n.lower() for n in LAUNCHER_EXES} and os.path.exists(path)
+
+
+def launcher_exe_path(configured=''):
+    """解析启动器路径：优先用已配置路径，其次注册表卸载项。
+
+    与 ok-nte 一致，不硬编码任何安装目录；解析不到返回空字符串，
+    由调用方提示用户手工配置。
+    """
+    if _is_launcher_exe(configured):
+        return configured
     candidates = []
     try:
         import winreg
@@ -62,19 +71,17 @@ def launcher_exe_path():
                                 if vals['InstallLocation']:
                                     base = vals['InstallLocation'].strip().strip('"')
                                     candidates.append(os.path.join(base, 'Launcher.exe'))
-                                    candidates.append(os.path.dirname(base) + r'\Launcher.exe')
+                                    candidates.append(os.path.join(os.path.dirname(base), 'Launcher.exe'))
                         except OSError:
                             continue
             except OSError:
                 pass
     except ImportError:
         pass
-    candidates.append(DEFAULT_LAUNCHER)
     for path in candidates:
-        if path and os.path.exists(path):
+        if _is_launcher_exe(path):
             return path
     return ''
-
 def click_start_button(task, box):
     """用真实鼠标点击启动器按钮。Qt 启动器不响应 PostMessage 合成鼠标消息。"""
     import time
