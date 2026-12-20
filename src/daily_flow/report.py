@@ -48,6 +48,14 @@ def pending_summary(text: str) -> str | None:
         return '存在旧的地产待核验记录，请人工核对并归档 · 记录文件 estate-pending.txt'
     if '待核文件=' not in text and not ('未核验' in text and '记录文件 ' in text):
         return None
+    parts = _safe_parts(text)
+    if '无法读取' in text or '格式异常' in text:
+        parts.append('记录无法读取，原样保留')
+    head = '咖啡工坊 20 行程领奖记录未核验' if '咖啡工坊' in text else '存在未核验的操作记录'
+    return head + '，请人工核对：' + ' · '.join(parts or ['详情见记录文件'])
+
+
+def _safe_parts(text: str) -> list[str]:
     parts = []
     operation, created, record = _OPERATION.search(text), _TIME.search(text), _RECORD.search(text)
     if operation:
@@ -58,10 +66,16 @@ def pending_summary(text: str) -> str | None:
         name = re.split(r'[\\/]', record.group(1))[-1]
         if _FILE_NAME.fullmatch(name):
             parts.append('记录文件 ' + name)
-    if '无法读取' in text or '格式异常' in text:
-        parts.append('记录无法读取，原样保留')
-    head = '咖啡工坊 20 行程领奖记录未核验' if '咖啡工坊' in text else '存在未核验的操作记录'
-    return head + '，请人工核对：' + ' · '.join(parts or ['详情见记录文件'])
+    return parts
+
+
+def record_summary(record) -> str:
+    """待核验记录管理窗口的一行摘要，与 pending_summary 同一套过滤：只留操作名、时间和记录文件名。"""
+    # 文件名和操作名放在时间前，记录里伪造的「待核文件=」「操作=」不会先被匹配。
+    detail = [f'待核文件={record.file_name}',
+              f'操作={record.operation}' if record.operation else '',
+              f'时间={record.created_at}' if record.created_at else '']
+    return ' · '.join(_safe_parts(' '.join(part for part in detail if part)))
 
 
 def _clean(text: str, limit: int | None = _REASON_LIMIT) -> str:
