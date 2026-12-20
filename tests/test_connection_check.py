@@ -24,7 +24,8 @@ GOOD = cc.Templates(412, 0, 0, 'ok', True)
 def good(**changes):
     base = cc.Snapshot(windows_build=22631, process_count=1, candidates=1, minimized=False, covered=0,
                        game_level=0x3000, helper_level=0x3000, client=(1920, 1080), scale=1.25,
-                       wgc='available', capture='ok', capture_method='WGC', frame=(1920, 1080), templates=GOOD)
+                       wgc='available', capture='ok', capture_method='WGC', frame=(1920, 1080), templates=GOOD,
+                       bound='same')
     return replace(base, **changes)
 
 
@@ -46,6 +47,8 @@ class EvaluateTest(unittest.TestCase):
         'capture_empty': (dict(capture='empty', frame=None), 'capture', '没有收到画面'),
         'capture_error': (dict(capture='error', frame=None), 'capture', '截图出错'),
         'capture_error_sized': (dict(capture='error'), 'capture', '截图出错'),
+        'capture_not_wgc': (dict(capture_method='BitBlt'), 'capture', '未用 WGC 取帧'),
+        'capture_other_window': (dict(bound='different'), 'capture', '未确认绑定，请重新连接'),
         'frame_mismatch': (dict(frame=(2400, 1350)), 'match', '截图 2400×1350'),
         'templates_missing': (dict(templates=cc.Templates(412, 3, 0, 'ok', True)), 'templates', '缺少 3 张'),
         'templates_changed': (dict(templates=cc.Templates(412, 0, 2, 'ok', True)), 'templates', '2 张内容'),
@@ -203,7 +206,7 @@ def run(api, **kwargs):
 
 class CollectTest(unittest.TestCase):
     def test_probes_map_to_categories(self):
-        frame = lambda: ('ok', 'WindowsGraphicsCaptureMethod', (1920, 1080))
+        frame = lambda: ('ok', 'WindowsGraphicsCaptureMethod', (1920, 1080), HWND)
         self.assertEqual(run(FakeApi(), frame_probe=frame)[0].failures, ())
         self.assertEqual(run(FakeApi(rows=[]))[1]['window'], cc.FAIL)
         two = FakeApi()
@@ -215,7 +218,7 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(run(FakeApi(game=0x4000, own=0x3000))[1]['level'], cc.FAIL)
         self.assertEqual(run(FakeApi(wgc=False))[1]['wgc'], cc.FAIL)
         self.assertEqual(run(FakeApi(size=(1600, 1000)))[1]['client'], cc.FAIL)
-        self.assertEqual(run(FakeApi(), frame_probe=lambda: ('ok', 'BitBltCaptureMethod', (1280, 720)))[1]['match'],
+        self.assertEqual(run(FakeApi(), frame_probe=lambda: ('ok', 'WindowsGraphicsCaptureMethod', (1280, 720), HWND))[1]['match'],
                          cc.FAIL)
         self.assertEqual(run(FakeApi(), frame_probe=lambda: ('empty', None, None))[1]['capture'], cc.FAIL)
         self.assertEqual(run(FakeApi(), frame_probe=lambda: 1 / 0)[1]['capture'], cc.FAIL)
@@ -279,6 +282,41 @@ class CollectTest(unittest.TestCase):
         api.rows.insert(0, (12, 'SilverPalace', GAME_EXE, SECRET_PATH))
         self.assertEqual(run(api)[1]['window'], cc.PASS)
 
+    def test_frame_must_come_from_the_enumerated_window(self):
+        wgc = 'WindowsGraphicsCaptureMethod'
+        # 重连：帧来自旧窗口 A，枚举到的唯一窗口是 B，尺寸相同（维护者复现）。
+        report, result = run(FakeApi(), frame_probe=lambda: ('ok', wgc, (1920, 1080), HWND + 7))
+        items = {item.key: item for item in report.items}
+        self.assertEqual(result['capture'], cc.FAIL)
+        self.assertIn('未确认绑定，请重新连接', items['capture'].detail)
+        self.assertEqual(result['match'], cc.UNCHECKED)
+        self.assertIn('未确认绑定，请重新连接', items['match'].detail)
+        self.assertNotEqual(report.overall, '全部通过')
+        # 同一窗口：照常通过。
+        self.assertEqual(run(FakeApi(), frame_probe=lambda: ('ok', wgc, (1920, 1080), HWND))[0].overall, '全部通过')
+        # 身份读不到：不判尺寸一致，结论不是全部通过。
+        for probe in (lambda: ('ok', wgc, (1920, 1080), None), lambda: ('ok', wgc, (1920, 1080))):
+            report, result = run(FakeApi(), frame_probe=probe)
+            self.assertEqual((result['capture'], result['match']), (cc.SUSPECT, cc.UNCHECKED))
+            self.assertIn('未确认绑定，请重新连接', report.items[6].detail)
+            self.assertNotIn('未发现异常', report.overall)
+        # 窗口身份只在本地比较，不进入快照和摘要。
+        snapshot = cc.collect(FakeApi(), frame_probe=lambda: ('ok', wgc, (1920, 1080), HWND + 7), templates=lambda: GOOD)
+        self.assertNotIn(str(HWND + 7), repr(snapshot) + cc.summary(cc.evaluate(snapshot)))
+
+    def test_non_wgc_frame_is_never_all_pass(self):
+        for name in ('BitBltCaptureMethod', 'ForegroundBitBltCaptureMethod', 'DesktopDuplicationCaptureMethod'):
+            report, result = run(FakeApi(), frame_probe=lambda: ('ok', name, (1920, 1080), HWND))
+            self.assertEqual(result['capture'], cc.FAIL)
+            self.assertIn('实时任务不可用', report.items[6].detail)
+            self.assertTrue(report.items[6].suggestion)
+            self.assertNotEqual(report.overall, '全部通过')
+            self.assertEqual(result['match'], cc.PASS)  # 尺寸仍可比较
+        report, result = run(FakeApi(), frame_probe=lambda: ('ok', 'WindowsGraphicsCaptureHDRMethod', (1920, 1080), HWND))
+        self.assertEqual(result['capture'], cc.PASS)
+        report, result = run(FakeApi(), frame_probe=lambda: ('ok', 'SomethingElse', (1920, 1080), HWND))
+        self.assertEqual(result['capture'], cc.SUSPECT)
+
     def test_probe_errors_become_unknown_without_text(self):
         api = FakeApi(raise_on={'windows', 'wgc', 'integrity'})
         report, result = run(api, templates=lambda: 1 / 0)
@@ -292,7 +330,7 @@ class CollectTest(unittest.TestCase):
         scenarios = [dict(), dict(raise_on={'windows'}), dict(raise_on={'integrity', 'scale', 'wgc'}),
                      dict(cover=5), dict(iconic=True)]
         for kwargs in scenarios:
-            for frame in (None, lambda: ('ok', SECRET_PATH, (1921, 1080)), lambda: (_ for _ in ()).throw(
+            for frame in (None, lambda: ('ok', SECRET_PATH, (1921, 1080), HWND + 1), lambda: (_ for _ in ()).throw(
                     RuntimeError(SECRET_PATH))):
                 with self.subTest(kwargs=kwargs, frame=bool(frame)):
                     report = cc.evaluate(cc.collect(FakeApi(**kwargs), frame_probe=frame,
@@ -478,10 +516,26 @@ class TaskTest(unittest.TestCase):
         from src.tasks import ConnectionCheckTask as module
         cls.module = module
 
-    def run_task(self, next_frame):
+    @staticmethod
+    def capture(hwnd=HWND, session=0, name='WindowsGraphicsCaptureMethod'):
+        method = type(name, (), {})()
+        if hwnd is not None:
+            method.hwnd_window = SimpleNamespace(hwnd=hwnd)
+        method.capture_hwnd = session
+        return method
+
+    def make_task(self, next_frame, method=None, **flags):
+        executor = SimpleNamespace(method=method or self.capture(), exit_after_task=flags.get('executor', False),
+                                   exit_event=SimpleNamespace(is_set=lambda: flags.get('exiting', False)))
+        return SimpleNamespace(executor=executor, next_frame=next_frame, info_set=Mock(), log_info=Mock(),
+                               log_warning=Mock(), exit_after_task=flags.get('task', False),
+                               config={'Exit After Task': flags.get('config', False)})
+
+    def run_task(self, next_frame, method=None, task=None):
         shown = []
-        task = SimpleNamespace(executor=SimpleNamespace(method=type('WindowsGraphicsCaptureMethod', (), {})()),
-                               next_frame=next_frame, info_set=Mock(), log_info=Mock())
+        task = task or self.make_task(next_frame, method)
+        self.shown = shown
+        task.check_exit_policy = lambda: self.module.ConnectionCheckTask.check_exit_policy(task)
         original = cc.run_check
         with patch.object(self.module, 'run_check',
                           lambda **kw: original(FakeApi(), templates=lambda: GOOD, **kw)), \
@@ -503,6 +557,69 @@ class TaskTest(unittest.TestCase):
         self.assertIn('截图出错', text)
         self.assertNotIn('张三', text)
         self.assertIn('没有收到画面', self.run_task(lambda: None))
+
+    def test_task_binds_frame_to_enumerated_window(self):
+        import numpy as np
+        frame = lambda: np.zeros((1080, 1920, 3), np.uint8)
+        # 旧绑定 A 的帧 + 新枚举到的 B，尺寸相同：提示重连，不报一致。
+        text = self.run_task(frame, self.capture(hwnd=HWND + 7))
+        self.assertIn('未确认绑定，请重新连接', text)
+        self.assertNotIn('客户区与截图尺寸：一致', text)
+        self.assertNotIn('全部通过', text)
+        # WGC 会话目标仍是旧窗口。
+        self.assertIn('未确认绑定，请重新连接', self.run_task(frame, self.capture(session=HWND + 7)))
+        # 取帧期间 OK 切换了目标。
+        method = self.capture()
+
+        def switching():
+            method.hwnd_window = SimpleNamespace(hwnd=HWND + 7)
+            return frame()
+        self.assertIn('未确认绑定，请重新连接', self.run_task(switching, method))
+        # 取帧期间从旧窗口切到本次枚举到的窗口：这一帧仍可能来自旧窗口。
+        method = self.capture(hwnd=HWND + 7)
+
+        def arriving():
+            method.hwnd_window = SimpleNamespace(hwnd=HWND)
+            return frame()
+        self.assertIn('未确认绑定，请重新连接', self.run_task(arriving, method))
+        # 身份读不到。
+        text = self.run_task(frame, self.capture(hwnd=None))
+        self.assertIn('未确认绑定，请重新连接', text)
+        self.assertNotIn('客户区与截图尺寸：一致', text)
+        # 同一窗口：一致。
+        self.assertIn('客户区与截图尺寸：一致', self.run_task(frame, self.capture(session=HWND)))
+
+    def test_task_flags_non_wgc_backend(self):
+        import numpy as np
+        text = self.run_task(lambda: np.zeros((1080, 1920, 3), np.uint8), self.capture(name='BitBltCaptureMethod'))
+        self.assertIn('未用 WGC 取帧', text)
+        self.assertNotIn('全部通过', text)
+
+    def test_task_refuses_exit_after_task(self):
+        from ok.task.exceptions import FinishedException, TaskDisabledException
+        import numpy as np
+        for flag in ('task', 'executor', 'config'):
+            with self.subTest(flag):
+                grab = Mock(return_value=np.zeros((1080, 1920, 3), np.uint8))
+                task = self.make_task(grab, **{flag: True})
+                with self.assertRaises(TaskDisabledException):
+                    self.run_task(grab, task=task)
+                grab.assert_not_called()
+                task.log_warning.assert_called()
+        # 取帧期间才打开「完成后退出」：完成前再查一次，不显示结果。
+        task = self.make_task(None)
+
+        def late():
+            task.executor.exit_after_task = True
+            return np.zeros((1080, 1920, 3), np.uint8)
+        task.next_frame = late
+        with self.assertRaises(TaskDisabledException):
+            self.run_task(late, task=task)
+        self.assertEqual(self.shown, [])
+        grab = Mock()
+        with self.assertRaises(FinishedException):
+            self.run_task(grab, task=self.make_task(grab, exiting=True))
+        grab.assert_not_called()
 
     def test_task_stop_and_finish_propagate(self):
         from ok.task.exceptions import FinishedException, TaskDisabledException

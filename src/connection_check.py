@@ -61,6 +61,7 @@ class Snapshot:
     wgc: object = None          # available / unavailable / unknown；None 为未检查
     capture: object = None      # ok / empty / error；None 为未检查
     capture_method: object = None
+    bound: object = None        # same / different / unknown：取到的帧是否来自枚举到的同一窗口（只存结论）
     frame: object = None
     templates: object = None
     failed: frozenset = field(default_factory=frozenset)  # 探测时出错的项目名，不含异常原文
@@ -226,6 +227,15 @@ def _wgc_item(s):
     return Item('wgc', 'WGC 截图支持', UNKNOWN, '系统未给出探测结果')
 
 
+LIVE_CAPTURE = ('WGC', 'WGC HDR')  # 实时输入只接受 WindowsGraphicsCaptureMethod（含其 HDR 子类），见 estate_live
+REBIND = '关闭助手后重新打开，让 OK 重新连接到当前的游戏窗口，再运行本任务。'
+
+
+def _frame_ok(s):
+    frame = _size(s.frame)
+    return frame if s.capture == 'ok' and frame and all(frame) else None
+
+
 def _capture_item(s, ready):
     method = s.capture_method if s.capture_method in CAPTURE_NAMES.values() else None
     suffix = f'，后端 {method}' if method else ''
@@ -234,18 +244,31 @@ def _capture_item(s, ready):
                     '等待窗口里不取帧；可用 ok-sp.exe --tools 打开本地工具，点「窗口诊断（只读）」后运行「连接自检（只读）」任务')
     if not ready:
         return Item('capture', '取帧', UNCHECKED, '未找到唯一的游戏窗口')
-    frame = _size(s.frame)
-    if s.capture == 'ok' and frame and all(frame):
-        return Item('capture', '取帧', PASS, f'收到 {frame[0]}×{frame[1]} 画面{suffix}')
+    frame = _frame_ok(s)
+    if frame:
+        size = f'收到 {frame[0]}×{frame[1]} 画面{suffix}'
+        if s.bound == 'different':
+            return Item('capture', '取帧', FAIL, f'{size}；未确认绑定，请重新连接：截图目标不是本次找到的游戏窗口', REBIND)
+        if s.bound != 'same':
+            return Item('capture', '取帧', SUSPECT, f'{size}；未确认绑定，请重新连接：无法读取截图目标', REBIND)
+        if method not in LIVE_CAPTURE:
+            # 实机连接固定用 WGC，实时输入拒绝其他后端；本地工具可能退回 BitBlt。
+            return Item('capture', '取帧', FAIL if method else SUSPECT,
+                        f'{size}；未用 WGC 取帧，实时任务不可用' if method else f'{size}；后端未知，无法确认是 WGC，实时任务可能不可用',
+                        '实时任务只用 WGC 截图。请安装 Windows 更新后重启电脑，重新打开助手再检测；'
+                        '仍不是 WGC 时把本摘要发到交流群。')
+        return Item('capture', '取帧', PASS, size)
     detail = '截图出错' if s.capture == 'error' else '没有收到画面'
     return Item('capture', '取帧', FAIL, detail + suffix,
                 '确认游戏窗口未最小化，然后重启助手重新连接；仍失败时安装 Windows 更新、'
                 '关闭会拦截截图的覆盖层或录屏软件，再重新检测。')
 
 
-def _match_item(s, client_ready, capture):
-    if capture.status != PASS:
+def _match_item(s, client_ready, ready):
+    if not ready or not _frame_ok(s):
         return Item('match', '客户区与截图尺寸', UNCHECKED, '没有可比较的画面')
+    if s.bound != 'same':
+        return Item('match', '客户区与截图尺寸', UNCHECKED, '未确认绑定，请重新连接；不比较尺寸')
     client, frame = _size(s.client), _size(s.frame)
     if not client_ready or client is None:
         return Item('match', '客户区与截图尺寸', UNCHECKED, '没有可比较的客户区尺寸')
@@ -293,7 +316,7 @@ def evaluate(snapshot):
     client = _client_item(s, ready)
     capture = _capture_item(s, ready)
     items = (window, _state_item(s, ready), _level_item(s, ready), client, _scale_item(s, ready),
-             _wgc_item(s), capture, _match_item(s, client.status in (PASS, FAIL), capture), _template_item(s))
+             _wgc_item(s), capture, _match_item(s, client.status in (PASS, FAIL), ready), _template_item(s))
     return Report(items)
 
 
@@ -449,16 +472,34 @@ def collect(api=None, *, frame_probe=None, templates=check_templates):
     values['wgc'] = 'unknown' if 'wgc' in failed else 'available' if wgc is True else 'unavailable'
     if frame_probe is not None:
         result = attempt('capture', lambda: tuple(frame_probe()))
-        if result is None or len(result) != 3:
+        if result is None or len(result) not in (3, 4):
             values['capture'] = 'error'
         else:
-            status, method, frame = result
+            status, method, frame = result[:3]
+            # 截图目标只在本地与枚举到的唯一窗口比较，快照只保留结论。
+            target = result[3] if len(result) == 4 else None
+            enumerated = matches[0][0] if matches and len(matches) == 1 else None
+            values['bound'] = ('unknown' if type(target) is not int or target <= 0 or enumerated is None
+                               else 'same' if target == enumerated else 'different')
             values['capture'] = status if status in ('ok', 'empty', 'error') else 'error'
             values['capture_method'] = CAPTURE_NAMES.get(method) if isinstance(method, str) else None
             values['frame'] = _size(frame)
     values['templates'] = attempt('templates', templates)
     values['failed'] = frozenset(failed)
     return Snapshot(**values)
+
+
+def capture_target(method):
+    """与 estate_live 新任务重连时相同的捕获绑定查询：OK 当前窗口句柄，且 WGC 会话目标为 0 或同一窗口。
+    读不到或不一致时返回 None。只读属性，不调用截图方法。"""
+    try:
+        hwnd = method.hwnd_window.hwnd
+        session = getattr(method, 'capture_hwnd', 0)
+    except Exception:
+        return None
+    if type(hwnd) is not int or hwnd <= 0 or session not in (0, hwnd):
+        return None
+    return hwnd
 
 
 def run_check(api=None, **kwargs):
