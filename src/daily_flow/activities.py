@@ -143,7 +143,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     previous = last_click = None
     starting = True
     pending_hand = None
-    redeal_phase = redeal_since = None
+    redeal_phase = redeal_since = redeal_candidate = None
     redeal_reviews = 0
     advancing = None
     stage_proposed = None
@@ -172,7 +172,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
 
     def read_frame():
         guard()
-        frame = gate.accept(task.next_frame(), task.executor, client_size=native.size)
+        raw = task.next_frame()
+        frame = gate.accept(raw, task.executor, client_size=native.size)
+        if mode == 'vine':
+            # 第二帧确认按原始截图对象判断同帧（非 1080p 时归一化帧每次都是新数组）。
+            player.raw_capture = (raw, frame)
         if (frame.shape[:2] != (1080,1920) or not supported_size(native.size)
                 or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
@@ -214,6 +218,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
         hit = matcher(frame)
         if mode == 'vine':
             player.read_pass = read_pass
+            player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
         page = state['page']
         if mode == 'vine' and page in ('skip_reward','exit_win'):
@@ -362,12 +367,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                           else getattr(player, 'wait_phase', None))
             if redeal not in VINE_REDEAL_PHASES:
                 redeal = None
-            if redeal == 'second_frame' and redeal_since is None:
-                redeal_since = now
+            candidate = getattr(player, 'candidates', None)
+            if redeal == 'second_frame' and (redeal_since is None or candidate != redeal_candidate):
+                # 换了一份不同的候选就重新起算，但总不超过 18 秒等待再加确认时长。
+                redeal_since, redeal_candidate = now, candidate
             if redeal == 'counters' and now-changed < 18 and redeal_reviews < reread_limit:
-                # 新手牌已读全、只差按钮数字：在原等待期内逐档复核，不补点、不消耗重识别次数。
+                # 新手牌已读全、只差按钮数字：在原等待期内只对按钮数字逐档复核，
+                # 不放宽牌角、不补点、不消耗重识别次数；下一帧由 counter_pass 生效。
                 redeal_reviews += 1
-                read_pass = max(read_pass, redeal_reviews)
             if redeal and redeal != redeal_phase:
                 redeal_phase = redeal
                 task.info_set('牌局状态', f'等待新手牌：{VINE_REDEAL_PHASES[redeal]}，'
@@ -375,7 +382,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 waiting_animation = True
             # 首份有效读数接近期限才出现时，只再等一段固定时长取独立新帧，不重发出牌或弃牌。
             confirming = (redeal == 'second_frame' and redeal_since is not None
-                          and now-redeal_since < VINE_SECOND_FRAME_SECONDS)
+                          and now-redeal_since < VINE_SECOND_FRAME_SECONDS
+                          and now-changed < 18+VINE_SECOND_FRAME_SECONDS)
             if awaiting_vine and (now-changed < 18 or confirming):
                 if not waiting_animation:
                     task.info_set('牌局状态', '等待牌局动画结束，期间不点击')
@@ -393,7 +401,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 starting = False
                 if rereads < reread_limit:
                     rereads += 1
-                    read_pass = max(rereads, redeal_reviews if pending_hand is not None else 0)
+                    read_pass = rereads
                     task.info_set('重新识别', f"{rereads}/{reread_limit} · {state['reason']}")
                     task.sleep(.65)
                     continue
@@ -730,7 +738,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 if page == 'hand' and point[1] == 692:
                     counter = 'plays' if state['action'] == 'play' else 'discards'
                     pending_hand = (counter, state[counter])
-                    redeal_phase = redeal_since = None
+                    redeal_phase = redeal_since = redeal_candidate = None
                     redeal_reviews = 0
                 elif card or page in ('round', 'round_win', 'loss_summary', 'win_settle', 'win_summary',
                                      'skip_reward', 'exit_win', 'shop', 'result'):

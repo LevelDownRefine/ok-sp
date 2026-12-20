@@ -61,6 +61,7 @@ class Features:
         self.scene_of = scene_of
         mat = np.tile((np.arange(8, dtype=np.uint8)*30)[None, :, None], (8, 1, 3))
         self.feature_dict = defaultdict(lambda: NS(mat=mat))
+        self.log = []
 
     def check_size(self, frame):
         return True
@@ -70,6 +71,7 @@ class Features:
 
     def find_feature(self, frame, name, threshold=0, x=0, y=0, to_x=1, to_y=1, limit=2, **kw):
         box = (round(x*1920), round(y*1080), round(to_x*1920), round(to_y*1080))
+        self.log.append((name.removeprefix('sp_auto_vine_'), threshold))
         score = self.scene_of(frame).score(name.removeprefix('sp_auto_vine_'), box)
         if score is None or score < threshold:
             return []
@@ -95,17 +97,20 @@ def fixed_choice(*args):
 class Harness:
     """run_activity 真实循环 + 真实 vine.Player。弃牌后按相对时间给出画面。"""
 
-    def __init__(self, test, after, *, timeout=120, same_object=False):
+    def __init__(self, test, after, *, timeout=120, same_object=False, size=(1920, 1080), reuse=False):
         self.test, self.after = test, after
         self.clock = NS(now=0.)
         self.submitted_at = None
         self.inputs = []
         self.frames = {}
         self.same_object = same_object
+        # size：客户区尺寸，原始截图按此缩放后由 FrameGate 归一化；reuse：同一 Scene 对象复用同一原始截图对象。
+        self.size, self.reuse, self.raws = tuple(size), reuse, {}
+        self.last_scene = None
         self.window = NS(hwnd=5)
         self.executor = NS(method=NS(hwnd_window=self.window), _last_frame_time=0,
                            feature_set=Features(self.scene_of))
-        self.native = NS(hwnd_window=self.window, target=5, size=(1920, 1080), check=Mock(),
+        self.native = NS(hwnd_window=self.window, target=5, size=self.size, check=Mock(),
                          click_client=Mock(side_effect=self.click))
         self.task = NS(executor=self.executor, next_frame=self.capture, info_set=Mock(),
                        sleep=Mock(side_effect=self.sleep), vine_retry={},
@@ -118,7 +123,9 @@ class Harness:
         self.clock.now += seconds
 
     def scene_of(self, frame):
-        return self.frames[id(frame)][1]
+        # 非 1080p 时识别用的是归一化后的新数组；读帧与识别按顺序进行，取最近一次截图的画面。
+        entry = self.frames.get(id(frame))
+        return entry[1] if entry else self.last_scene
 
     def current(self):
         if self.submitted_at is None:
@@ -132,10 +139,16 @@ class Harness:
         if self.same_object and self.last is not None and self.submitted_at is not None:
             return self.last
         scene = self.current()
-        frame = scene.base.copy()
+        if self.reuse and id(scene) in self.raws:
+            frame = self.raws[id(scene)][1]
+        else:
+            import cv2
+            frame = scene.base.copy() if self.size == (1920, 1080) else cv2.resize(scene.base, self.size)
+            if self.reuse:
+                self.raws[id(scene)] = (scene, frame)
         self.frames = {k: v for k, v in list(self.frames.items())[-3:]}
         self.frames[id(frame)] = (frame, scene)
-        self.last = frame
+        self.last, self.last_scene = frame, scene
         return frame
 
     def click(self, key, point, guard):
@@ -240,7 +253,8 @@ class RedealLoopTests(unittest.TestCase):
         result = h.run()
         self.assertEqual(h.inputs, [DISCARD_CLICK])
         self.assertIn('等待第二帧确认超时', result)
-        self.assertLess(h.clock.now - h.submitted_at, 20)
+        # 每份新候选都重新起算，但封顶于 18 秒等待加 2 秒确认（容一个 .2 秒读帧间隔）。
+        self.assertLessEqual(h.clock.now - h.submitted_at, 20.25)
 
     def test_count_phase_timeout_is_reported(self):
         h = Harness(self, timeline(3, Scene(H1, (), dict(AFTER, size=.7))))
@@ -294,6 +308,82 @@ class RedealLoopTests(unittest.TestCase):
         result = h.run()
         self.assertIn('失焦', result)
         self.assertEqual(h.inputs, [DISCARD_CLICK])
+
+
+class ReviewFollowUpTests(unittest.TestCase):
+    """独立审查后的回归：原始截图身份、复核只放宽按钮数字且不高于原阈值、候选更换后的确认窗口。"""
+
+    def test_same_raw_capture_is_not_a_second_read_at_any_client_size(self):
+        for size in ((1920, 1080), (2560, 1440), (3840, 2160)):
+            for reuse in (True, False):
+                with self.subTest(size=size, same_raw=reuse):
+                    new, gap, calls = Scene(H1, (), dict(AFTER, d3=.9, size=.9)), Scene(), []
+
+                    def after(t):
+                        if t < 3:
+                            return Scene()
+                        if not reuse:
+                            return Scene(H1, (), dict(AFTER, d3=.9, size=.9))
+                        # 同一原始截图对象 A、空白、再次 A……（时间戳照常前进，FrameGate 只比相邻帧）。
+                        calls.append(t)
+                        return new if len(calls) % 2 else gap
+                    h = Harness(self, after, size=size, reuse=reuse)
+
+                    def hand(frame, hit, count=8):
+                        scene = h.last_scene
+                        return (scene.cards, scene.selected) if scene.cards and count == len(scene.cards) else None
+                    with patch.object(vine, 'read_hand', side_effect=hand):
+                        result = h.run()
+                    if reuse:
+                        # 同一原始截图不能确认弃牌回执；外层也不会点击。
+                        self.assertEqual(h.inputs, [DISCARD_CLICK])
+                        self.assertIsNotNone(h.player._submitted)
+                        self.assertIn('停止', result)
+                    else:
+                        self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
+
+    def test_in_wait_review_never_raises_a_digit_threshold_above_its_base(self):
+        # 模拟按钮数字基准阈值低于重读下限（如 #37 的 .78）：等待内复核不得反而抬高阈值。
+        real = vine._one
+        seen = []
+
+        def base78(hit, keys, prefix, region, threshold):
+            return real(hit, keys, prefix, region, .78)
+
+        def after(t):
+            if t < 3:
+                return Scene()
+            seen.append(t)
+            return Scene(H1, (), dict(AFTER, size=.9, d3=.775 if len(seen) == 1 else .785))
+        h = Harness(self, after)
+        with patch.object(vine, '_one', side_effect=base78):
+            h.run()
+        self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
+
+    def test_in_wait_review_relaxes_counter_digits_only(self):
+        def after(t):
+            return Scene(H1, (), AFTER) if t >= 17.65 else Scene()
+        h = Harness(self, after)
+        h.run()
+        self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
+        log = h.executor.feature_set.log
+        ranks = {th for key, th in log if len(key) == 2 and key[0] in 'rs' and key[1] in RANKS}
+        digits = {th for key, th in log if key == 'd3'}
+        self.assertEqual(ranks, {.825})
+        self.assertLess(min(digits), .84)
+        self.assertLessEqual(max(digits), .84)
+
+    def test_new_candidate_rearms_the_bounded_second_frame_window(self):
+        good = dict(AFTER, d3=.9)
+        for early in (False, True):
+            with self.subTest(early_flash=early):
+                def after(t):
+                    if early and 3 <= t < 3.15:
+                        return Scene(H2, (), good)
+                    return Scene(H1, (), good) if t >= 17.95 else Scene()
+                h = Harness(self, after)
+                h.run()
+                self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
 
 
 class SizeCrossCheckTests(unittest.TestCase):

@@ -18,9 +18,12 @@ KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
         'size', 'order', 'play', 'play_off', 'discard', 'rule', 'notice',
         'stage_title', 'stage_rose', 'stage_rules', 'stage_progress', 'stage_finish',
         'stage_resume', 'stage_begin', 'win_banner', 'win_clue')
-# 8/8 模板在部分归一化画面边缘漏读（离线约 .82，正常阈值 .83）。仅在 OCR 不给出其他数字、
-# 牌桌标志齐全、八张布局读全且 9/11 张布局读不出时，按已有数字重读下限交叉核对，不改全局阈值。
+# 8/8 模板在部分归一化画面边缘漏读（维护者离线测得约 .819，正常阈值 .83）。新设的下限只用于
+# size，数值与按钮数字重读下限相同但不是同一判断；仅在 OCR 不给出其他数字、牌桌标志齐全、
+# 八张布局读全且 9/11 张布局读不出时才按 8 张处理，不改全局阈值。
 SIZE_EDGE = .79
+# 已提交后等待新手牌时，外层只对按钮数字逐档复核（counter_pass），下限同原重读，且不高于原阈值。
+COUNTER_FLOOR = .79
 # Player.step 的按钮数字未读全原因；外层据此在已提交后的等待中归为「剩余次数未确认」。
 COUNTER_REASON = '出牌或弃牌剩余次数未读全'
 NEEDS = tuple('vine_' + k for k in (
@@ -183,6 +186,11 @@ class Player:
         # count 数量未确认，second_frame 等待第二帧，transition 过场；剩余次数未确认由原因字段区分。
         self.wait_phase = None
         self._receipt_frame = None
+        # 外层写入 (原始截图, 归一化帧)：非 1080p 时归一化每次生成新数组，须按原始截图判断同帧。
+        self.raw_capture = None
+        self.counter_pass = 0
+        # 每出现一份与上一份不同的新手牌候选加一，外层据此重新计算有界的第二帧确认窗口。
+        self.candidates = 0
 
     def _emit_audit(self, event, state, *, after=None, reason=None):
         audit = state.get('audit')
@@ -276,10 +284,13 @@ class Player:
             self._receipt = self._receipt_frame = None
             return False
         current = cards, discards, plays, scores
+        raw = self.raw_capture
+        capture = raw[0] if raw and frame is not None and raw[1] is frame else frame
         if current != self._receipt:
-            self._receipt, self._receipt_frame = current, frame
+            self._receipt, self._receipt_frame = current, capture
+            self.candidates += 1
             return False
-        if frame is not None and _same_capture(frame, self._receipt_frame):
+        if capture is not None and _same_capture(capture, self._receipt_frame):
             # 第二份读数须来自另一次捕获；同一缓存帧不能当作独立确认。
             return False
         self._emit_audit('receipt', old, after=scores,
@@ -302,11 +313,14 @@ class Player:
 
         def match(name, *box, threshold=.90):
             # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽。
+            base = threshold
             if self.read_pass and len(name) == 2:
                 if name[0] in 'pad' and name[1].isdigit():
                     threshold = max(.79, threshold - .02 * self.read_pass)
                 elif name[0] in 'rs' and name[1] in RANKS:
                     threshold = max(.785, threshold - .015 * self.read_pass)
+            if self.counter_pass and len(name) == 2 and name[0] in 'pad' and name[1].isdigit():
+                threshold = min(threshold, base, max(COUNTER_FLOOR, base - .02 * self.counter_pass))
             return hit('vine_'+name, *box, threshold=threshold)
 
         if match('notice', 870, 355, 1050, 469, threshold=.86):
