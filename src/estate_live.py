@@ -79,18 +79,25 @@ def bind(hwnd, title, path, pid):
 
 
 def refresh_binding(capture):
-    """只在新任务开始时跟随 OK 已重连的窗口。运行中始终使用原目标。"""
+    """只在新任务开始时跟随 OK 已重连的窗口；首次可在 WGC 就绪后懒绑定。"""
     global _selected
     from ok.util import win32_window
     from src.config import game_window
-    if _selected is None:
-        raise RuntimeError('游戏尚未绑定，未发送输入')
     hwnd, title, _, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
-    if os.path.normcase(path) != os.path.normcase(_selected.path):
+    if _selected is not None and os.path.normcase(path) != os.path.normcase(_selected.path):
         raise RuntimeError('游戏安装路径已改变，请重新打开助手确认绑定')
     if capture.hwnd_window.hwnd != hwnd or getattr(capture, 'capture_hwnd', 0) not in (0, hwnd):
-        raise RuntimeError('WGC 正在重连游戏窗口，请等画面稳定后重新启动任务')
+        raise RuntimeError('WGC 正在重连游戏窗口，请等画面稳定后重新运行任务')
     target = Window.identify(hwnd)
+    if _selected is None:
+        if (target.title != title or target.title.strip() != 'SilverPalace'
+                or target.cls != GAME_CLASS or target.pid <= 0
+                or os.path.normcase(target.path) != os.path.normcase(path)
+                or Path(target.path).name.casefold() != GAME_EXE.casefold()
+                or target.pid != win32process.GetWindowThreadProcessId(hwnd)[1]):
+            raise RuntimeError('窗口身份不匹配，未绑定游戏，未发送输入。')
+        _selected = target
+        return
     if (target.title != title or target.cls != GAME_CLASS or target.pid <= 0
             or os.path.normcase(target.path) != os.path.normcase(path)
             or target.pid != win32process.GetWindowThreadProcessId(hwnd)[1]):
@@ -122,12 +129,12 @@ def window_ready():
 
 class LiveInput(PynputInteraction):
     def __init__(self, capture, *, refresh=False):
-        if _selected is None:
-            raise RuntimeError('游戏未绑定，请打开客户端并重启助手。')
+        if _selected is None and not refresh:
+            raise RuntimeError('游戏尚未绑定，未发送输入。请打开游戏窗口后重新运行任务，助手会自动识别并绑定。')
         if LOCK.exists():
             raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):
-            raise RuntimeError('实机任务要求 WGC 截图，未发送输入。')
+            raise RuntimeError('实机任务要求 WGC 截图，游戏窗口可能尚未连接成功，未发送输入。请确认游戏窗口可见且未最小化，然后重新运行任务。')
         if refresh:
             refresh_binding(capture)
         self.identity = _selected
