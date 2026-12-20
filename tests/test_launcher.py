@@ -95,6 +95,7 @@ class LauncherTests(unittest.TestCase):
             patch.dict(main.os.environ, {"OK_SP_GAME_EXE": ""}),
             patch.object(sys, "argv", argv),
             patch.object(main.os, "chdir"),
+            patch.object(main, "ensure_task_admin") as admin,
             patch.object(main, "create_app", return_value=app),
             patch.object(launcher, "connect_task", return_value=config),
         ):
@@ -103,6 +104,8 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(
             config["onetime_tasks"], [["src.tasks.CombatTask", "CombatTask"]]
         )
+        if sys.platform == "win32":
+            admin.assert_called_once_with()
         windows.choose.assert_not_called()
         app.start.assert_called_once()
 
@@ -118,3 +121,33 @@ class LauncherTests(unittest.TestCase):
                 Mock(return_value=GAME_CLASS),
                 allow_missing=True,
             )
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows UAC")
+    def test_admin_relaunch_preserves_arguments_and_exit_code(self):
+        import ctypes
+        import main
+        import subprocess
+        from pathlib import Path
+        from win32com.shell import shell
+
+        process = Mock()
+        args = ["main.py", "--activities", "-t", "Task Name", "-e"]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(ctypes.windll.shell32, "IsUserAnAdmin", return_value=False),
+            patch.object(
+                shell, "ShellExecuteEx", return_value={"hProcess": process}
+            ) as run,
+            patch("win32event.WaitForSingleObject") as wait,
+            patch("win32process.GetExitCodeProcess", return_value=7),
+            self.assertRaises(SystemExit) as exit_result,
+        ):
+            main.ensure_task_admin()
+        self.assertEqual(exit_result.exception.code, 7)
+        self.assertEqual(run.call_args.kwargs["lpVerb"], "runas")
+        self.assertEqual(
+            run.call_args.kwargs["lpParameters"],
+            subprocess.list2cmdline([str(Path(main.__file__).resolve()), *args[1:]]),
+        )
+        wait.assert_called_once()
+        process.Close.assert_called_once()
