@@ -699,6 +699,20 @@ class TrainingRunTest(unittest.TestCase):
         self.assertEqual(result.count('已核验'), 2)
         self.assertFalse(self.journal.has_pending())
 
+    def test_standalone_retry_uses_estimate_then_checks_actual_balance_before_claim(self):
+        # 原地续战按预计余额决定；实际多扣时下一场打完也不提交领取。
+        result, receipt = self.standalone(tr.SINGLE, 3, 90, outcome='retry_charged')
+        self.assertEqual(self.moves.count('training_retry'), 1)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertIn('未提交领取', result)
+        self.assertFalse(receipt.rounds[1].submitted)
+        self.assertFalse(self.journal.has_pending())
+        # 预计余额不够下一场时不点「再来一次」。
+        result, receipt = self.standalone(tr.SINGLE, 3, 90, start=tr.replace(self.first, energy=50),
+                                          outcome='retry', energy=50)
+        self.assertEqual(self.moves.count('training_retry'), 0)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+
     def test_standalone_takeover_mid_battle_never_claims_or_continues(self):
         result, receipt = self.standalone(tr.SINGLE, 3, 90, start=tr.Scene('battle'))
         self.assertEqual(self.moves, ['combat'])
@@ -710,6 +724,7 @@ class TrainingRunTest(unittest.TestCase):
         # 扣减异常：下一场入场前读数不符，不再入场。
         result, receipt = self.standalone(tr.SINGLE, 3, 90, outcome='wrong_deduction')
         self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(self.moves.count('training_enter'), 1)  # 退回入口再进：入场前核对
         self.assertIn('扣减不符', result)
         # 余额不足：首场后剩余不够一场。
         result, receipt = self.standalone(tr.SINGLE, 3, 90, start=tr.replace(self.first, energy=50), energy=50)

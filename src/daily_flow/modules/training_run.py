@@ -75,7 +75,7 @@ class TrainingReceipt:
     exited: bool = False  # 已退出该场结算页；可回到大世界或进入已验证的新一场。
     restarted: bool = False
     energy_before: int | None = None
-    planned_runs: int = 1
+    planned_runs: int | None = 1  # 独立入口在读出策略前为 None
     later_rounds: list['TrainingReceipt'] = field(default_factory=list)
 
     @property
@@ -84,6 +84,7 @@ class TrainingReceipt:
 
 
 ESTIMATE = '历练预计消耗'
+TAKEOVER_HINT = f'若只想接手当前战斗，请关闭「{ALLOW}」'
 VERIFIED = '本轮核对场数'
 STOP = '历练停止原因'
 
@@ -105,7 +106,10 @@ def configure(task, *, daily=False):
             task.config_description[RUNS] = '默认 1 场。多于 1 场时需填写总预算，上一场结算核验后才继续。'
         task.config_description[BUDGET] = (('包含首场消费。预计最多消耗按场数和预算取小：3 场预算 180 时单倍最多 90，双倍最多 180。'
                                             if daily else '包含首场消费。例如 3 场预算 60 时单倍最多 2 场，双倍需预算 120 才打 2 场。')
-                                           + '仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算。上场结算及下场入场前精力扣减相符才继续。')
+                                           + '仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算。上一场结算核验后才继续：'
+                                           '结算页「再来一次」原地续战时按预计余额决定是否续战，下一场领奖前核对实际余额，不符则不提交；'
+                                           '退回副本入口再进时，入场前核对余额与上场扣减相符。'
+                                           + ('' if daily else '预算低于单场费用时不做任何操作，' + TAKEOVER_HINT + '。'))
 
 
 @dataclass(frozen=True)
@@ -179,7 +183,7 @@ def estimate(config, *, daily=False):
         rounds += 1
     if not rounds:
         return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget,
-                            reason='本轮精力预算低于单场费用，不入场')
+                            reason='本轮精力预算低于单场费用，不入场' + ('' if daily else '；'+TAKEOVER_HINT))
     return CostEstimate(config.get(RATE), policy.cost, policy.runs, policy.budget, rounds, rounds*policy.cost)
 
 
@@ -1013,6 +1017,8 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
     original_rate = cost(task)
     original_allow = authorized(task)
     policy = RunPolicy.read(task, daily=direct_only)
+    if receipt is not None:
+        receipt.planned_runs = policy.runs  # 入场前停止时也显示计划场数
     checked = False
 
     def guard():
@@ -1095,7 +1101,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         return view
 
     if original_allow and not policy.allows(0):
-        raise TrainingSkip('本轮精力预算低于单场费用，未入场')
+        raise TrainingSkip('本轮精力预算低于单场费用，未入场' + ('' if direct_only else '；'+TAKEOVER_HINT))
     if prepare:
         prepare(task, native, lease, journal, sample, guard)
     return run_rounds(policy, task, native, lease, journal, sample, guard, target=target,

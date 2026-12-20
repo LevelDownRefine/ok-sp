@@ -1,6 +1,7 @@
 """独立「自动历练」的场数设置、核验场数与停止原因显示。只用替身，不开界面、不发输入。"""
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests import test_training_cost_display as display
 
@@ -41,6 +42,7 @@ class StandaloneRunsTests(display.StandaloneTrainingDisplayTests):
 
     def test_full_plan_has_no_stop_reason_and_takeover_shows_reason(self):
         def done(task, *args, receipt, **kwargs):
+            receipt.planned_runs = 1  # 真实 run_training 读出策略后写入
             receipt.submitted = receipt.verified = receipt.exited = True
             return '已按单倍提交'
 
@@ -50,7 +52,11 @@ class StandaloneRunsTests(display.StandaloneTrainingDisplayTests):
         self.assertEqual(self.info()[tr.VERIFIED], '1/1')
         self.assertNotIn(tr.STOP, self.info())
         self.task.info_set.reset_mock()
-        with patch.object(tr, 'run_training', return_value='无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'):
+        def takeover(task, *args, receipt, **kwargs):
+            receipt.planned_runs = 1
+            return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
+
+        with patch.object(tr, 'run_training', side_effect=takeover):
             self.task.run()
         self.assertEqual(self.info()[tr.VERIFIED], '0/1')
         self.assertIn('未领取', self.info()[tr.STOP])
@@ -75,6 +81,50 @@ class StandaloneRunsTests(display.StandaloneTrainingDisplayTests):
         self.assertIn('总精力预算', self.info()['结果'])
         self.assertIn('总精力预算', self.info()[tr.ESTIMATE])
 
+
+    def real_run(self, budget, runs=3, prepare_error=None, **change):
+        """经真实 run_training 在任何输入前停止；prepare 只记录是否被调用。"""
+        native = SimpleNamespace(hwnd_window=SimpleNamespace(visible_monitors=[]))
+        executor = SimpleNamespace(interaction=SimpleNamespace(foreground_input=Mock(return_value=native)),
+                                   feature_set=Mock())
+        self.enterContext(patch.object(type(self.task), 'executor', property(lambda _: executor), create=True))
+        prepare = Mock(side_effect=prepare_error)
+        self.enterContext(patch.object(self.module, 'prepare', prepare))
+        self.task.config = {**self.task.default_config, tr.ALLOW: True, tr.RUNS: runs, tr.BUDGET: budget, **change}
+        self.task.run()
+        return prepare
+
+    def test_budget_below_one_round_stops_before_input_and_shows_planned_runs(self):
+        prepare = self.real_run(20)
+        prepare.assert_not_called()
+        self.assertEqual(self.info()[tr.VERIFIED], '0/3')
+        self.assertIn('低于单场费用', self.info()[tr.STOP])
+        # 授权后预算不足时连接手也不做；提示只想接手当前战斗可关闭授权。
+        self.assertIn(f'关闭「{tr.ALLOW}」', self.info()[tr.STOP])
+        self.assertIn(f'关闭「{tr.ALLOW}」', self.info()[tr.ESTIMATE])
+
+    def test_skip_during_prepare_keeps_planned_runs(self):
+        prepare = self.real_run(90, prepare_error=tr.TrainingSkip('不在可识别的历练入口'))
+        prepare.assert_called_once()
+        self.assertEqual(self.info()[tr.VERIFIED], '0/3')
+        self.assertIn('不在可识别的历练入口', self.info()[tr.STOP])
+
+    def test_invalid_policy_shows_not_started_with_reason(self):
+        prepare = self.real_run(0)
+        prepare.assert_not_called()
+        self.assertEqual(self.info()[tr.VERIFIED], '未开始')
+        self.assertIn('总精力预算', self.info()[tr.STOP])
+
+    def test_unauthorized_takeover_ignores_run_settings(self):
+        prepare = self.real_run(20, prepare_error=tr.TrainingSkip('模拟停止'), **{tr.ALLOW: False})
+        prepare.assert_called_once()  # 原单场接手流程照常进入，不领奖、不续战
+        self.assertEqual(self.info()[tr.VERIFIED], '0/1')
+
+    def test_descriptions_separate_estimated_and_actual_balance_checks(self):
+        text = self.task.config_description[tr.BUDGET]
+        self.assertIn('按预计余额', text)
+        self.assertIn('领奖前核对实际余额', text)
+        self.assertIn('入场前核对', text)
 
 if __name__ == '__main__':
     unittest.main()
