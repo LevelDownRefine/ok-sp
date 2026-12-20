@@ -129,7 +129,8 @@ def freeze(task, track):
     与活动循环冻结「领取次数」一致：运行中改设置不沿用新值，由 of()/single() 停止本轮。
     """
     config = getattr(task, 'config', None) or {}
-    task.riding_run = None if track is None else {'track': track, 'single': config.get('仅测试首圈', False)}
+    task.riding_run = None if track is None else {'track': track, 'single': config.get('仅测试首圈', False),
+                                                   'proven': None}
 
 
 def _frozen(task):
@@ -162,6 +163,33 @@ def reward_ready(task):
     """领奖边界复核：本轮赛道的领奖回执须已核验。"""
     track = of(task)
     return track is not None and EVIDENCE[track.id].reward_ready
+
+
+def prove(task, track):
+    """本场赛前第 3 页按所选赛道自身模板核实（开赛点击前）。比赛画面不显示赛道名，只有这里能作证。"""
+    run = _frozen(task)
+    if run is not None:
+        run['proven'] = track
+
+
+def unprove(task):
+    """出现其他赛道证据、重新选赛道或开始新一场时作废本场的赛道证据。"""
+    run = _frozen(task)
+    if run is not None:
+        run['proven'] = None
+
+
+def paid_ready(task):
+    """付费领奖资格：(True, None) 或 (False, 原因)。须本场核实的赛道即本轮冻结赛道且回执已核验。"""
+    track = of(task)  # 设置已变更时抛出停止
+    run = _frozen(task)
+    if run is None or track is None:
+        return False, '本轮赛道未在开始前确认，不提交付费领奖'
+    if run.get('proven') is not track:
+        return False, '本场未在赛前页核实赛道（可能从比赛中途接管），只免费完赛，不提交付费领奖'
+    if not EVIDENCE[track.id].reward_ready:
+        return False, f'{track.title}的领奖回执尚未核验，不提交付费领奖'
+    return True, None
 
 
 def missing(track, exists, nav=True):

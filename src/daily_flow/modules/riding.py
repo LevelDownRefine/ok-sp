@@ -190,6 +190,7 @@ class Player:
         self.stall_dir = 0  # 本次撞停开始时锁定的脱困方向，换边以它为准
         self.verified = None  # 本次运行中已连续两帧核对过区分证据的赛道 ID
         self.proof_seen = None  # 上一帧见到区分证据的赛道 ID（两帧确认用）
+        self.settled = False  # 本场已冲线或结算；再见比赛画面即为新一场
 
     def _lap(self, find):
         # 分子、分母各自核对。录像中先到 50%，稍后才计入第二圈。
@@ -237,6 +238,10 @@ class Player:
                 and find('time', 26, 160, 107, 214, .76)
                 and find('hoof', 756, 956, 813, 1018, .84)
                 and find('shift', 1803, 770, 1880, 825, .80)):
+            if self.settled:
+                # 新一场比赛：上一场的赛前核实不能延续，须重新经过赛前第 3 页。
+                riding_tracks.unprove(task)
+                self.settled = False
             if track is None or not EVIDENCE[track.id].race_ready:
                 # 比赛画面不显示赛道名。所选赛道的赛中识别未验证时不接管。
                 self.turn = 0
@@ -267,6 +272,13 @@ class Player:
         if find('title', 73, 25, 341, 112):
             setup = _menu(frame, find, track, verified=track is not None and self.verified == track.id)
             shown = setup.pop('same_name', None)
+            if track is None or setup['page'] == 'stuck' or setup.get('label') in ('确认' + track.name, '确认赛道详情'):
+                # 其他赛道的赛前页、改选（回到第 1/2 页）：作废本场赛道证据，待第 3 页重新核实。
+                riding_tracks.unprove(task)
+            elif setup.get('label') == '使用当前骑手和坐骑':
+                # 第 3 页按所选赛道自身模板核实（06/10 还须本次核对过同名区分证据），开赛点击前记录。
+                riding_tracks.prove(task, track)
+                self.settled = False
             if shown is False:
                 # 证据页或之前的页面没有证据（同名非奖励行、改选或详情未出现）：作废之前的核对。
                 self.verified = self.proof_seen = None
@@ -284,8 +296,10 @@ class Player:
         if single:
             return {'page': 'unknown'}
         if find('success', 866, 153, 1053, 244) and find('best', 1159, 240, 1313, 321):
+            self.settled = True
             return _result(find, self.last)
         if find('finish', 1157, 456, 1500, 621, .84):
+            self.settled = True
             return {'page': 'finish', 'label': '已冲线，等待成绩'}
         return {'page': 'unknown'}
 

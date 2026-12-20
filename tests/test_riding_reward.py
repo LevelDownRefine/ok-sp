@@ -18,6 +18,10 @@ class RidingRewardTest(TestCase):
         self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
         self.lease = SimpleNamespace(assert_valid=Mock())
         self.task = SimpleNamespace(config={'领取次数': 1, '仅测试首圈': False}, sleep=Mock())
+        # 与正常运行相同：开始前冻结 07，本场赛前第 3 页核实过 07。
+        from src.daily_flow.modules import riding_tracks
+        riding_tracks.freeze(self.task, riding_tracks.DEFAULT)
+        riding_tracks.prove(self.task, riding_tracks.DEFAULT)
         self.ready = Reward('ready', 235, (1212, 988), 25000)
         self.balance = Reward('balance', 210)
         self.paid = Reward('paid', amount=25000)
@@ -151,23 +155,139 @@ class RidingRewardTest(TestCase):
 
     def test_claim_boundary_refuses_unverified_receipt(self):
         from src.daily_flow.modules import riding_tracks
-        for name in ('四冠街金融区', '四冠街公司分部', '莫戈街桥前区', '不存在'):
+        for name in ('四冠街金融区', '四冠街公司分部', '莫戈街桥前区'):
+            # 即使本场赛前页核实过该赛道，回执未核验仍不领取。
             self.task.config[riding_tracks.OPTION] = name
+            track = riding_tracks.TRACKS[riding_tracks.OPTIONS[name]]
+            riding_tracks.freeze(self.task, track)
+            riding_tracks.prove(self.task, track)
             self.assertEqual(self.attempt([self.ready]*3 + [self.paid]*2, [self.balance]), 0)
+        self.task.config[riding_tracks.OPTION] = '不存在'
+        riding_tracks.freeze(self.task, None)
+        self.assertEqual(self.attempt([self.ready]*3 + [self.paid]*2, [self.balance]), 0)
         self.native.click_client.assert_not_called()
         self.assertFalse(self.journal.has_pending())
         # 负对照：07 仍可领取。
         self.task.config[riding_tracks.OPTION] = '白日大道教堂北区'
+        riding_tracks.freeze(self.task, riding_tracks.DEFAULT)
+        riding_tracks.prove(self.task, riding_tracks.DEFAULT)
         self.assertEqual(self.attempt([self.ready]*3 + [self.paid]*2, [self.balance]), 25)
 
     def test_track_changed_while_waiting_before_click(self):
         from src.daily_flow.modules import riding_tracks
         riding_tracks.freeze(self.task, riding_tracks.DEFAULT)
+        riding_tracks.prove(self.task, riding_tracks.DEFAULT)
 
         def change(_seconds):
             self.task.config[riding_tracks.OPTION] = '四冠街公司分部'
         self.task.sleep.side_effect = change
         with self.assertRaisesRegex(RuntimeError, '赛道设置已变更'):
             self.attempt([self.ready]*3 + [self.paid]*2, [self.balance])
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+
+
+try:
+    import numpy as _np
+except ImportError:  # 纯 Python 环境
+    _np = None
+
+
+class RidingRaceEvidenceTest(TestCase):
+    """维护者复现（#81）：付费资格须绑定本场在赛前页实际核实过的赛道。
+
+    配置始终为 07、领取次数 1；用替身帧驱动真实 Player，再接真实 claim_once。
+    比赛画面不显示赛道名，中途接管时没有赛道证据。
+    """
+    HUD = ('laps', 'time', 'hoof', 'shift', 'ms')
+    PAGE3 = ('title', 'chosen', 'final', 'ready')        # 07 赛前 3/3：自身出赛名
+    PAGE3_08 = ('title', 'chosen_08', 'final', 'ready')
+    FINISH = ('finish',)
+    RESULT = ('success', 'best', 'cost', 'skip')          # 首通结算：跳过 / 领取奖励
+
+    def setUp(self):
+        if _np is None:
+            self.skipTest('需要 OK 便携包视觉库')
+        from src.daily_flow.modules import riding_tracks
+        from src.daily_flow.modules.riding import Player
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.journal = ActionJournal(root/'pending.json', root/'estate.txt')
+        self.notes = []
+        self.task = SimpleNamespace(config={'领取次数': 1, '仅测试首圈': False,
+                                            riding_tracks.OPTION: '白日大道教堂北区'},
+                                    sleep=Mock(), info_set=lambda k, v: self.notes.append((k, v)))
+        track, reason = riding_tracks.readiness(self.task.config, lambda key: True)
+        self.assertIsNone(reason)
+        riding_tracks.freeze(self.task, track)  # 与 RidingTask.run 相同
+        self.player = Player()
+        self.native = Mock()
+        self.frame = _np.zeros((1080, 1920, 3), _np.uint8)
+        self.frame[927:976, 1575:1647] = 220
+        self.frame[1034:1041, 787:1134] = (165, 220, 144)  # 绿条满
+
+    def feed(self, *pages):
+        from src.daily_flow.modules import riding
+        views = []
+        for seen in pages:
+            def hit(name, x, y, r, b, threshold=.90, seen=seen):
+                return ((x+r)//2, (y+b)//2) if name[5:] in seen else None
+            # 赛中画面：可识别的比赛标志、速度和路标（不显示赛道名）。
+            with patch.object(riding, '_course', return_value=((30, 1), (0, 0), (-1, -1))):
+                views.append(self.player.step(self.frame, self.task, hit))
+        return views
+
+    def claim(self, count=1):
+        ready = Reward('ready', 235, (1212, 988), 25000)
+        normal = iter([ready]*3 + [Reward('paid', amount=25000)]*2)
+        quick = iter([Reward('balance', 210)])
+
+        def read(*, debit_only=False):
+            return next(quick if debit_only else normal, None)
+        return claim_once(self.task, self.native, SimpleNamespace(assert_valid=Mock()), self.journal,
+                          read, Mock(), count*25)
+
+    def test_mid_race_takeover_without_prerace_evidence_never_pays(self):
+        # 跳过赛前核对，直接从（08 的）赛中画面开始：照常免费接管比赛。
+        views = self.feed(*[self.HUD]*5, self.FINISH, self.RESULT)
+        self.assertTrue(all('keys' in v for v in views[:5]))
+        self.assertEqual(views[-1]['page'], 'result')
+        self.assertEqual(self.claim(), 0)
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+        self.assertTrue(any('赛前页核实' in str(v) for _, v in self.notes), self.notes)
+
+    def test_verified_07_claims_normally(self):
+        views = self.feed(self.PAGE3, *[self.HUD]*5, self.FINISH, self.RESULT)
+        self.assertEqual(views[0]['label'], '使用当前骑手和坐骑')
+        self.assertEqual(self.claim(), 25)
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_free_path_with_zero_claims(self):
+        self.task.config['领取次数'] = 0
+        from src.daily_flow.modules import riding_tracks
+        riding_tracks.freeze(self.task, riding_tracks.DEFAULT)
+        views = self.feed(*[self.HUD]*5, self.FINISH, self.RESULT)
+        self.assertTrue(all('keys' in v for v in views[:5]))
+        self.assertEqual(views[-1]['page'], 'result')
+        self.assertEqual(self.claim(count=0), 0)
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_new_race_after_settlement_needs_fresh_evidence(self):
+        # 核实过 07 并完赛；随后未经赛前页又开始一场（来源不明），本场不得付费。
+        self.feed(self.PAGE3, *[self.HUD]*3, self.FINISH, self.RESULT, *[self.HUD]*3, self.FINISH, self.RESULT)
+        self.assertEqual(self.claim(), 0)
+        self.native.click_client.assert_not_called()
+        self.assertFalse(self.journal.has_pending())
+
+    def test_other_track_evidence_clears_eligibility(self):
+        # 核实 07 后又出现其他赛道的赛前页：本轮停止，付费资格同时作废。
+        views = self.feed(self.PAGE3, self.PAGE3_08)
+        self.assertEqual(views[-1]['page'], 'stuck')
+        self.feed(*[self.HUD]*3, self.FINISH, self.RESULT)
+        self.assertEqual(self.claim(), 0)
         self.native.click_client.assert_not_called()
         self.assertFalse(self.journal.has_pending())

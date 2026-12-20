@@ -572,7 +572,7 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(features.sized)
         self.assertEqual(len(started), 1)
         # 本轮赛道与「仅测试首圈」在开始前冻结，中途改设置由 riding_tracks.of 停止。
-        self.assertEqual(task.riding_run, {'track': DEFAULT, 'single': False})
+        self.assertEqual(task.riding_run, {'track': DEFAULT, 'single': False, 'proven': None})
 
 
 if __name__ == '__main__':
