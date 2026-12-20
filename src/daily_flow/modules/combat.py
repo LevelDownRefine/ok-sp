@@ -180,6 +180,12 @@ def prompt_regions(features, config):
     return regions
 
 
+# 化解/闪避提示时序。均为 AI 默认值，真实可格挡时间窗待录像或实机核对。
+PROMPT_PAIR = .15   # 两次看到同一提示的最大间隔；容许中间漏检一两帧，单帧闪光不触发
+PROMPT_CLEAR = .10  # 已响应的提示至少连续消失两帧且达到该时长，才算本段结束并恢复普攻
+PROMPT_STALE = .50  # 超过该时长未见提示（如断帧、演出），旧段落作废，与旅馆断帧阈值一致
+
+
 class Decision:
     """每个确认过的亮起状态仅触发一次。过场丢失 HUD 不视作技能重新就绪。"""
     def __init__(self):
@@ -188,6 +194,8 @@ class Decision:
         self.locked_until = {}
         self.until = 0
         self.opening = True
+        # 提示 -> [最近看到的时间, 本段是否已派发, 已响应后连续消失的帧数]
+        self.prompts = {}
 
     def attempted(self, flag, now):
         if flag in SkillEvidence.FLAGS:
@@ -197,40 +205,85 @@ class Decision:
         self.previous = None
         # 中断不能作为连续暗态的证据，也不能解除已派发技能的锁定。
         self.consumed = dict.fromkeys(self.consumed, 0)
+        # 未确认的单次提示不跨越中断配对；已响应的段落保留，交由超时作废。
+        self.prompts = {k: [seen, True, 0] for k, (seen, answered, _) in self.prompts.items() if answered}
+
+    def _prompt(self, flag, state, now):
+        """返回 'fire'、'hold'（暂停其他动作等待确认或消失）或 None。"""
+        record = self.prompts.get(flag)
+        if record and now - record[0] > PROMPT_STALE:
+            del self.prompts[flag]
+            record = None
+        if state[flag]:
+            if record and (record[1] or now - record[0] <= PROMPT_PAIR):
+                fire = not record[1]
+                self.prompts[flag] = [now, True, 0]
+                return 'fire' if fire else 'hold'
+            self.prompts[flag] = [now, False, 0]
+            return 'hold'
+        if not record:
+            return None
+        if not record[1]:
+            if now - record[0] <= PROMPT_PAIR:
+                return 'hold'
+            del self.prompts[flag]
+            return None
+        record[2] += 1
+        if record[2] >= 2 and now - record[0] >= PROMPT_CLEAR:
+            del self.prompts[flag]
+            return None
+        return 'hold'
 
     def next_action(self, state, config, now):
-        if state['page'] != 'combat':
+        if state['page'] != 'combat' or all(state.get(k) for k in OPTIONAL):
+            # 化解与闪避同时出现属于矛盾画面，不能作为任一提示的证据。
             self.interrupt()
             return None
         previous, self.previous = self.previous, state
         if previous and any(state.get(k) != previous.get(k) for k in ('layout', 'timed')):
             self.consumed = dict.fromkeys(self.consumed, 0)
+            self.prompts = {k: v for k, v in self.prompts.items() if v[1]}
             return None
         for flag in tuple(self.consumed):
-            dim = flag in OPTIONAL or state.get(flag.replace('_ready', '_dim')) is True
+            dim = state.get(flag.replace('_ready', '_dim')) is True
             if state[flag] or not dim or now < self.locked_until.get(flag, 0):
                 self.consumed[flag] = 0
                 continue
             self.consumed[flag] += 1
             if self.consumed[flag] >= 3:
                 del self.consumed[flag]
+        # 提示每帧都要记录，按 OPTIONAL 顺序优先化解；关闭的选项不留证据。
+        # 两种提示同帧出现已在上面按矛盾处理，故一帧至多派发一种。
+        fire, hold = None, False
+        for flag, option in OPTIONAL.items():
+            if config.get(option) is not True:
+                self.prompts.pop(flag, None)
+                continue
+            result = self._prompt(flag, state, now)
+            if result == 'fire':
+                fire = flag
+            hold |= result is not None
         if not previous:
             return None
         # 常驻提示不能证明玩家尚未锁定。只响应用户显式要求的单次开场动作。
         if self.opening:
             self.opening = False
             if (config.get(LOCK_ONCE) is True and state.get('lock_hint') and previous.get('lock_hint')
-                    and not any(state[k] for k in OPTIONAL)):
+                    and not hold and not any(state[k] for k in OPTIONAL)):
                 self.until = now + .16
                 return 'lock'
-        for flag, option in (*OPTIONAL.items(), ('ultimate_ready', '大招 Q'), ('skill_ready', '技能 E')):
+        if fire:
+            self.until = now + .16
+            return fire
+        if hold:
+            # 提示待确认或尚未确认消失：普攻和技能都让位，run_combat 会先松开左键。
+            return None
+        for flag, option in (('ultimate_ready', '大招 Q'), ('skill_ready', '技能 E')):
             if config.get(option) is not True or not state[flag]:
                 continue
             if flag in self.consumed:
-                if flag in OPTIONAL:
-                    return None
                 continue
-            if not previous[flag] or (flag not in OPTIONAL and now < self.until):
+            if not previous[flag] or now < self.until:
                 return None
             self.consumed[flag] = 0
             self.attempted(flag, now)
