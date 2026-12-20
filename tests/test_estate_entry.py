@@ -22,6 +22,7 @@ READY = View(ESTATE, (33, 0), (1, 0), (90, 40), True, None, (10, 30), 1, False, 
 PAID = replace(READY, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
 COOL = replace(READY, amount=(0, 0), available=False, cooldown=150)
 UNKNOWN_VIEW = View()
+UNKNOWN_PAGE = UNKNOWN_VIEW.page
 CONFLICT = '可领取/冷却冲突'  # 字面量：旧代码没有此分类时测试按断言失败
 # #90 把「标题/冲突」拆成三类。
 TITLE = '标题证据缺失'
@@ -444,18 +445,28 @@ def boxes():
 class Screen:
     """模拟游戏：点击地产后按脚本给出画面（视图, 拒绝分类），脚本用完后停在最后一帧。"""
 
-    def __init__(self, estate_script, page=HOME):
+    def __init__(self, estate_script, page=HOME, start=()):
         self.view, self.reason = View(page), None
         self.script = list(estate_script)
         self.index = None
+        # 起始页序列（#92）：发出第一个输入之前按顺序给出 (视图, 入口框)，用完后停在最后一帧的页面。
+        self.start = list(start)
+        self.reads = 0
 
     def read(self, *_):
+        self.reads += 1
+        if self.start:
+            view, found = self.start.pop(0)
+            if not self.start:
+                self.view = view
+            return view, found, logs_for(TITLE if view.page == UNKNOWN_PAGE else None)
         if self.index is not None:
             self.view, self.reason = self.script[min(self.index, len(self.script) - 1)]
             self.index += 1
         return self.view, boxes(), logs_for(self.reason)
 
     def advance(self, action):
+        self.start = []
         page = self.view.page
         on_estate = self.index is not None
         if action == '地产':
@@ -531,16 +542,16 @@ class Next:
                             returned_home=True)
 
 
-class EntryModuleTests(unittest.TestCase):
+class ModuleHarness(unittest.TestCase):
     """一键日常地产模块：真实 FrameGate、ActionGateway、EstateRun 和共享循环。"""
 
     def setUp(self):
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
 
-    def make(self, script, step=.55):
+    def make(self, script, step=.55, start=()):
         clock = Clock()
-        screen = Screen(script)
+        screen = Screen(script, start=start)
         driver = Driver(screen)
         task = SimpleNamespace(info_set=Mock(), log_info=Mock(), log_warning=Mock(), sleep=Mock(),
                                recover_daily=Mock(return_value=None))
@@ -574,6 +585,9 @@ class EntryModuleTests(unittest.TestCase):
         self.assertTrue(texts)
         return texts[-1]
 
+
+
+class EntryModuleTests(ModuleHarness):
     def test_round_one_continuous_unknown_stops_round(self):
         task, driver, clock = self.make([(UNKNOWN_VIEW, TITLE)])
         report, after = self.run_daily(task, clock)
@@ -814,6 +828,110 @@ class RunnerEntryTests(unittest.TestCase):
         self.assertEqual(driver.sent, [ESC, CITY])
         self.assertIn('超时', result.error)
         self.assertNotIn('页面或目标变化', result.error)
+
+
+def no_entry():
+    return [b for b in boxes() if b.name != CITY]
+
+
+def two_entries():
+    return boxes() + [b for b in boxes() if b.name == CITY]
+
+
+START_HOME = (View(HOME), boxes())
+START_MENU = (View(MENU), boxes())
+START_UNKNOWN = (UNKNOWN_VIEW, boxes())
+MENU_NO_ENTRY = (View(MENU), no_entry())
+MENU_TWO_ENTRIES = (View(MENU), two_entries())
+START_FRAMES = 8  # 首次 2 帧 + 最多 3 轮、每轮 2 帧只读复核
+
+
+class InitialPageTests(ModuleHarness):
+    """#92：点击「城中动向」之前的起始页确认。"""
+
+    def start(self, frames, step=.55):
+        task, driver, clock = self.make([(READY, None)], step=step, start=frames)
+        screen, original = driver.screen, driver.screen.advance
+        self.started_after = None
+
+        def advance(action):
+            if self.started_after is None:
+                # 去掉共享循环确认稳定的 2 帧和发送前复读 1 帧
+                self.started_after = screen.reads - 3
+            original(action)
+        screen.advance = advance
+        result = self.run_module(task)
+        return result, driver, driver.screen
+
+    def test_short_unknown_then_home(self):
+        result, driver, _ = self.start([START_UNKNOWN, START_HOME, START_HOME])
+        self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def test_home_switching_to_menu(self):
+        result, driver, _ = self.start([START_HOME, START_MENU, START_MENU])
+        self.assertEqual(driver.sent[:2], [CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def test_menu_entry_arrives_late(self):
+        result, driver, _ = self.start([MENU_NO_ENTRY, MENU_NO_ENTRY, START_MENU, MENU_TWO_ENTRIES,
+                                        START_MENU, START_MENU])
+        self.assertEqual(driver.sent[:2], [CITY, '地产'])
+        # 入口缺失或重复的帧不能与前后帧拼成两帧确认：第 5、6 帧才满足。
+        self.assertEqual(self.started_after, 6)
+
+    def test_last_allowed_round_still_counts(self):
+        frames = [START_UNKNOWN] * (START_FRAMES - 2) + [START_HOME, START_HOME]
+        result, driver, screen = self.start(frames)
+        self.assertEqual(driver.sent[:3], [ESC, CITY, '地产'])
+
+    def test_never_confirmed_keeps_zero_input_with_gap(self):
+        cases = {
+            '起始页未知': [START_UNKNOWN] * 20,
+            '主界面与主菜单切换中': [START_HOME, START_MENU] * 10,
+            '主菜单未读到唯一城中动向入口': [MENU_NO_ENTRY] * 20,
+            '当前为城中动向': [(View(CITY), boxes())] * 20,
+            '仅一帧确认起始页': [START_UNKNOWN] * (START_FRAMES - 1) + [START_HOME] * 5,
+        }
+        for gap, frames in cases.items():
+            with self.subTest(gap=gap):
+                result, driver, screen = self.start(frames)
+                self.assertEqual(driver.sent, [])
+                self.assertEqual(result.status, ModuleStatus.FAILED)
+                self.assertFalse(result.returned_home)
+                self.assertEqual(screen.reads, START_FRAMES)
+                self.assertIn(gap.strip(), result.note)
+                self.assertIn(f'读取 {START_FRAMES} 帧', result.note)
+                self.assertIn('只读复核 3 轮', result.note)
+                self.assertIn('未发送输入', result.note)
+
+    def test_duplicate_menu_entries_never_confirm(self):
+        result, driver, _ = self.start([MENU_TWO_ENTRIES] * 20)
+        self.assertEqual(driver.sent, [])
+        self.assertIn('主菜单未读到唯一城中动向入口', result.note)
+
+    def test_focus_loss_or_takeover_during_recheck_stops_without_input(self):
+        for make_error, resumable in ((lambda: blocked('所选窗口不在前台，已停止输入。'), True),
+                                      (lambda: hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。'), False)):
+            with self.subTest(resumable=resumable):
+                INTERRUPTIONS.clear()
+                task, driver, clock = self.make([(READY, None)], start=[START_UNKNOWN] * 20)
+                calls = {'n': 0}
+
+                def check():
+                    calls['n'] += 1
+                    if calls['n'] > 3:
+                        raise make_error()
+                driver.check.side_effect = check
+                result = self.run_module(task)
+                self.assertEqual(driver.sent, [])
+                self.assertEqual(result.status, ModuleStatus.FAILED)
+                self.assertEqual(driver.screen.reads, 3)
+                # 打断后立即停止：不再继续复核，也不把打断写成起始页缺口。
+                self.assertEqual(calls['n'], 4)
+                self.assertIn('停止输入', result.note)
+                self.assertNotIn('只读复核', result.note)
+                self.assertEqual(INTERRUPTIONS.resumable(), resumable)
 
 
 class StandaloneEntryTests(unittest.TestCase):
