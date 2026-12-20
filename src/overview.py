@@ -2,6 +2,7 @@
 from html import escape
 
 from PySide6.QtCore import Qt
+from shiboken6 import isValid
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QTextEdit, QVBoxLayout)
 
@@ -13,6 +14,28 @@ from src.daily_flow.report import record_summary
 
 PENDING_LINK = 'ok-sp:pending-records'
 PENDING_ENTRY = '查看与归档待核验记录'
+_manager = None  # 唯一的管理窗口。独立顶层窗口，不随结果弹窗关闭或被新结果替换而销毁。
+
+
+def open_pending_manager(journal=None, lease_manager=None):
+    """打开或前置唯一的待核验记录窗口。已打开时只刷新并前置，不关闭正在进行的确认。"""
+    global _manager
+    if _manager is not None and isValid(_manager):
+        _manager.show()
+        _manager.raise_()
+        _manager.activateWindow()
+        return _manager
+    dialog = PendingRecordsDialog(None, journal, lease_manager)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.finished.connect(_forget_manager)
+    _manager = dialog
+    dialog.show()
+    return dialog
+
+
+def _forget_manager(_result=None):
+    global _manager
+    _manager = None
 
 
 class PendingRecordsDialog(QDialog):
@@ -23,6 +46,7 @@ class PendingRecordsDialog(QDialog):
         self.journal = journal
         self.lease_manager = lease_manager
         self.records = []
+        self.confirm_box = None
         self.setWindowTitle('待核验记录')
         self.resize(640, 420)
         layout = QVBoxLayout(self)
@@ -59,7 +83,7 @@ class PendingRecordsDialog(QDialog):
     def refresh(self):
         try:
             self.records = list_pending_records(self.journal)
-        except OSError as error:  # 读取目录失败时不显示任何可归档项。
+        except (OSError, ValueError) as error:  # 读取失败或记录对象不对时不显示任何可归档项。
             self.records = []
             self.status.setText(f'无法读取记录目录（{type(error).__name__}），记录保持原样。')
         self.list.clear()
@@ -90,16 +114,32 @@ class PendingRecordsDialog(QDialog):
         text = (f'请确认已在游戏内核对这笔记录：\n{record_summary(record)}\n\n'
                 f'归档后解除它的保护：{record.scope}\n'
                 f'原记录移入 configs/{ARCHIVE_DIR_NAME} 保留。归档不代表到账，不会领取、重跑或计入已核验。')
-        answer = QMessageBox.question(self, '确认归档这一笔记录', text,
-                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                      QMessageBox.StandardButton.No)
-        return answer == QMessageBox.StandardButton.Yes
+        # 堆上创建、不挂父窗口：任何窗口在确认期间被关闭或销毁都不会连带删除正在运行的确认框。
+        box = QMessageBox(QMessageBox.Icon.Question, '确认归档这一笔记录', text,
+                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setEscapeButton(QMessageBox.StandardButton.No)
+        box.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.confirm_box = box
+        try:
+            box.exec()
+            clicked = box.clickedButton() if isValid(box) else None
+            answer = box.standardButton(clicked) if clicked is not None else None
+        finally:
+            if isValid(self):
+                self.confirm_box = None
+            if isValid(box):
+                box.deleteLater()
+        return isValid(self) and answer == QMessageBox.StandardButton.Yes
 
     def archive_selected(self):
         record = self.selected()
         if record is None or not record.archivable:
             return
-        if not self.ask_confirm(record):
+        confirmed = self.ask_confirm(record)
+        if not isValid(self):  # 确认期间窗口已被销毁：不归档。
+            return
+        if not confirmed:
             self.status.setText('已取消，记录保持原样。')
             return
         try:
@@ -121,7 +161,6 @@ class Overview(QTextEdit):
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
                                      | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.setStyleSheet('QTextEdit {background:#ffffff;color:#203041;border:1px solid #d9e0e6;padding:5px;}')
-        self.pending_dialog = None
 
     def mouseReleaseEvent(self, event):
         href = self.anchorAt(event.position().toPoint())
@@ -130,14 +169,7 @@ class Overview(QTextEdit):
             self.open_pending_manager()
 
     def open_pending_manager(self, journal=None, lease_manager=None):
-        if self.pending_dialog is not None:
-            self.pending_dialog.close()
-        dialog = PendingRecordsDialog(self, journal, lease_manager)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.finished.connect(lambda _: setattr(self, 'pending_dialog', None))
-        self.pending_dialog = dialog
-        dialog.show()
-        return dialog
+        return open_pending_manager(journal, lease_manager)
 
     def show_observation(self, result):
         if result.page == UNKNOWN:

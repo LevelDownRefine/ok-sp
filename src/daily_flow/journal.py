@@ -249,11 +249,14 @@ ARCHIVE_DIR_NAME = 'pending-archive'
 DAILY, COFFEE, VINE_SHOP, LEGACY_ESTATE = 'daily', 'coffee', 'vine_shop', 'legacy_estate'
 _MAX_RECORD_BYTES = 64 * 1024
 _LEGACY_LINE = re.compile(r'(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) (可获得奖励|当前可领取)')
-_ID = re.compile(r'[A-Za-z0-9_.-]+')
+_ID = re.compile(r'[A-Za-z0-9_.-]{1,32}')
+_LONG_DIGITS = re.compile(r'\d{6,}')
+_CREATED = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?')
 _KIND_TEXT = {
     DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
     COFFEE: ('咖啡工坊 20 行程领奖记录', '只锁定咖啡工坊新的付费领奖；免费刷关和其他任务不受影响。'),
     VINE_SHOP: ('红藤秘弈局内商店记录', '只让红藤秘弈本局不再自动购物；确认进入新局后由红藤任务自动留档。'),
+    # 文件名沿用旧称，子会话地产和地产实机输入至今仍写这个文件。
     LEGACY_ESTATE: ('地产领取记录（estate-pending.txt）', '阻止所有新的自动输入，包括子会话地产。'),
 }
 _MODULE_CHECK = {
@@ -322,10 +325,13 @@ def _json_record_fields(kind: str, data: bytes):
         return '', '', '记录格式异常', '记录格式异常，无法核对身份，不能在助手内归档。'
     module_id, action_id, token = record.get('module_id'), record.get('action_id'), record.get('token')
     created = record.get('created_at')
+    # 模块和动作名限长、不含长数字串；时间只保留解析出的标准格式，原字符串不进入快照。
     valid = (isinstance(module_id, str) and _ID.fullmatch(module_id)
              and isinstance(action_id, str) and _ID.fullmatch(action_id)
+             and not _LONG_DIGITS.search(module_id + ':' + action_id)
              and isinstance(token, str) and token.startswith(f'{module_id}:{action_id}:')
              and isinstance(created, str) and isinstance(record.get('uncertain', ''), str))
+    created = created if isinstance(created, str) and _CREATED.fullmatch(created) else ''
     if kind == COFFEE:
         valid = valid and ActionJournal._is_coffee_reward_record(record)
     elif kind == VINE_SHOP:
@@ -345,26 +351,30 @@ def _legacy_fields(data: bytes):
     if match:
         action = 'bonus' if match.group(3) == '可获得奖励' else 'income'
         return f'estate:{action}', f'{match.group(1)}T{match.group(2)}', '已提交，未见核验回执', ''
-    # 旧版地产记录没有固定格式；内容可读即可核对身份（按完整内容摘要），不展示原文。
+    # 早期版本写的地产记录没有固定格式；内容可读即可核对身份（按完整内容摘要），不展示原文。
     return '', '', '旧版记录，内容未识别', ''
 
 
 def _snapshot(kind: str, path: Path) -> PendingRecord | None:
     """只读：不迁移、不改名、不创建任何文件。文件不存在返回 None。"""
+    return _snapshot_with_data(kind, path)[0]
+
+
+def _snapshot_with_data(kind: str, path: Path) -> tuple[PendingRecord | None, bytes | None]:
     try:
         with path.open('rb') as handle:
             data = handle.read(_MAX_RECORD_BYTES + 1)
     except FileNotFoundError:
-        return None
+        return None, None
     except OSError:
         return PendingRecord(kind, path.name, None, '', '', '记录无法读取', False,
-                             '记录无法读取（可能被占用或没有权限），不能核对，保留原记录。')
+                             '记录无法读取（可能被占用或没有权限），不能核对，保留原记录。'), None
     if len(data) > _MAX_RECORD_BYTES:
         return PendingRecord(kind, path.name, None, '', '', '记录格式异常', False,
-                             '记录文件异常过大，不能在助手内归档。')
+                             '记录文件异常过大，不能在助手内归档。'), None
     fields = _legacy_fields(data) if kind == LEGACY_ESTATE else _json_record_fields(kind, data)
     operation, created, status, refusal = fields
-    return PendingRecord(kind, path.name, _digest(data), operation, created, status, not refusal, refusal)
+    return PendingRecord(kind, path.name, _digest(data), operation, created, status, not refusal, refusal), data
 
 
 def _record_paths(journal: 'ActionJournal') -> list[tuple[str, Path]]:
@@ -378,7 +388,7 @@ def _record_paths(journal: 'ActionJournal') -> list[tuple[str, Path]]:
 
 
 def list_pending_records(journal: 'ActionJournal | None' = None) -> list[PendingRecord]:
-    """只读列出日常、咖啡、红藤商店和旧地产四类记录。不触发旧记录迁移。"""
+    """只读列出日常、咖啡、红藤商店和地产（estate-pending.txt）四类记录。不触发旧记录迁移。"""
     journal = journal or ActionJournal()
     return [record for kind, path in _record_paths(journal)
             if (record := _snapshot(kind, path)) is not None]
@@ -406,7 +416,9 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
 
     顺序：取得窗口租约（与任务互斥）→ 重读并比对内容摘要 → 先写归档结果（状态「归档中」）
     → 原样改名移入 pending-archive → 复核移入内容 → 归档结果改为「已归档」。
-    任一步失败都抛 PendingArchiveError；改名之前中断时原记录仍在原位，保护不变。
+    任一步失败都抛 PendingArchiveError，说明里写明保护是否仍有效。改名之前中断时原记录仍在原位；
+    移入后复核不符时先放回原位，放不回就用核对过的原内容在原位重建记录（失败即保持锁定），
+    只有两者都失败时才报告保护已失效。
     """
     if confirmed is not True:
         raise PendingArchiveError('未经玩家确认，不归档。')
@@ -423,10 +435,10 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
     except LeaseBusy as error:
         raise PendingArchiveError('有任务正在操作游戏窗口，请等任务结束后再归档。') from error
     try:
-        current = _snapshot(record.kind, path)
+        current, verified = _snapshot_with_data(record.kind, path)
         if current is None:
             raise PendingArchiveError('记录已不存在（可能已被核验或迁移），请刷新列表。')
-        if current.digest != record.digest or not current.archivable:
+        if current.digest != record.digest or not current.archivable or verified is None:
             raise PendingArchiveError('记录内容已变化或无法读取，未归档；请刷新后重新核对。')
         folder = path.parent / ARCHIVE_DIR_NAME
         stamp = datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
@@ -436,8 +448,8 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             'original_file': path.name,
             'archived_file': target.name,
             'kind': record.kind,
-            'operation': record.operation,
-            'created_at': record.created_at,
+            'operation': current.operation,
+            'created_at': current.created_at,
             'sha256': record.digest,
             'archived_at': _now(),
             'basis': '玩家在助手内确认已人工核对',
@@ -454,29 +466,62 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
         try:
             path.rename(target)
         except OSError as error:
-            _mark_result(result_path, result, '归档失败，原记录保留在原位')
-            raise PendingArchiveError(f'无法移动记录（{type(error).__name__}），原记录保留。') from error
+            if path.exists():
+                _mark_result(result_path, result, '归档失败，原记录保留在原位')
+                raise PendingArchiveError(f'无法移动记录（{type(error).__name__}），原记录保留在原位。') from error
+            # 改名前一刻原文件被移走（如任务线程把旧记录迁移到咖啡或红藤文件），本次没有移动任何文件。
+            _mark_result(result_path, result, '未归档：原文件已被移走（可能迁移到对应类型的记录文件），本次未移动')
+            raise PendingArchiveError('记录在归档前已被移走（可能迁移到对应类型的记录文件），本次未归档；'
+                                      '请刷新列表查看它现在的位置。') from error
         try:
             moved = _digest(target.read_bytes())
         except OSError:
             moved = None
         if moved != record.digest:
-            # 重读与改名之间被替换：尽量放回原位并保持保护，不承认这次归档。
-            restored = False
-            if not path.exists():
-                try:
-                    target.rename(path)
-                    restored = True
-                except OSError:
-                    pass
-            _mark_result(result_path, result, '已撤回：记录在归档瞬间被替换' if restored
-                         else '异常：移入的记录与核对内容不符，需人工处理')
-            raise PendingArchiveError('记录在归档瞬间发生变化，未承认本次归档；请刷新后重新核对。')
+            restored = _restore_protection(path, target, verified)
+            if restored == 'moved_back':
+                _mark_result(result_path, result, '已撤回：记录在归档瞬间被替换或无法复核，已放回原位')
+                raise PendingArchiveError('记录在归档瞬间发生变化或无法复核，已放回原位，保护仍有效；'
+                                          '请刷新后重新核对。')
+            if restored == 'rebuilt':
+                _mark_result(result_path, result, f'异常：移入内容无法复核，已用核对过的原内容在原位重建记录；'
+                                                  f'{target.name} 需人工处理')
+                raise PendingArchiveError(f'记录在归档瞬间发生变化或无法复核，已用核对过的原内容在原位重建，'
+                                          f'保护仍有效。移入 {ARCHIVE_DIR_NAME} 的 {target.name} 未经核对，'
+                                          '请勿删除，联系维护者处理后再运行任务。')
+            if restored == 'occupied':
+                _mark_result(result_path, result, f'异常：原位置已出现新记录；{target.name} 未经核对，需人工处理')
+                raise PendingArchiveError(f'记录在归档瞬间发生变化，原位置已有新记录，保护仍有效。'
+                                          f'移入 {ARCHIVE_DIR_NAME} 的 {target.name} 未经核对，请勿删除，联系维护者处理。')
+            _mark_result(result_path, result, f'严重：保护未能恢复；请把 {target.name} 移回为 {path.name}')
+            raise PendingArchiveError(f'严重：归档复核失败且无法恢复记录，{record.title}的保护已失效。'
+                                      f'请先不要运行任何任务，手动把 {ARCHIVE_DIR_NAME} 中的 {target.name} '
+                                      f'移回 configs 并改名为 {path.name}，然后联系维护者。')
         _mark_result(result_path, result, '已归档')
         return ArchiveResult(path.name, target.name, result_path.name)
     finally:
         lease.release()
 
+
+def _restore_protection(path: Path, target: Path, verified: bytes) -> str:
+    """移入后复核不符时恢复原位保护。返回 moved_back / rebuilt / occupied / lost。"""
+    if path.exists():
+        return 'occupied'
+    try:
+        target.rename(path)
+        return 'moved_back'
+    except OSError:
+        pass
+    try:
+        with path.open('xb') as handle:
+            handle.write(verified)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return 'rebuilt'
+    except FileExistsError:
+        return 'occupied'
+    except OSError:
+        return 'occupied' if path.exists() else 'lost'
 
 def _mark_result(path: Path, result: dict, status: str) -> None:
     try:

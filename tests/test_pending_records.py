@@ -4,6 +4,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -125,6 +127,22 @@ class ListingTests(Fixture):
         self.assertIn('记录文件 daily-pending.json', summary)
         self.assertIn('操作 signin:signin_claim', summary)
         self.assertNotIn('evil', summary)
+
+    def test_snapshot_keeps_only_parsed_time_and_short_clean_ids(self):
+        self.write('daily-pending.json', daily_record(created_at=f'C:\\Users\\{ACCOUNT} UID {UID}'))
+        record = self.record(DAILY)
+        self.assertEqual(record.created_at, '')
+        self.assertTrue(record.archivable)
+        result = self.archive(record)
+        meta = (self.dir / ARCHIVE_DIR_NAME / result.result_name).read_text(encoding='utf8')
+        for secret in (ACCOUNT, UID, 'Users'):
+            self.assertNotIn(secret, meta)
+        for module_id in (f'u{UID}', 'm' * 33):
+            self.write('daily-pending.json', daily_record(module_id=module_id, token=f'{module_id}:signin_claim:1'))
+            record = self.record(DAILY)
+            self.assertFalse(record.archivable, module_id)
+            self.assertEqual(record.operation, '')
+            self.assertNotIn(UID, record_summary(record))
 
     def test_abnormal_records_are_listed_but_not_archivable(self):
         cases = {
@@ -326,7 +344,7 @@ class ArchiveTests(Fixture):
             return real_rename(path, target)
 
         with patch.object(Path, 'rename', swap_then_rename):
-            with self.assertRaisesRegex(PendingArchiveError, '未承认'):
+            with self.assertRaisesRegex(PendingArchiveError, '已放回原位，保护仍有效'):
                 self.archive(record)
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), swapped)
         [result] = self.archived()
@@ -353,6 +371,199 @@ class ArchiveTests(Fixture):
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), files['daily-pending.json'])
 
 
+class ArchiveFailureTests(Fixture):
+    """复核不符且放回失败等双重故障：必须保持保护（fail closed）并明确说明。"""
+
+    def swap_and_block_put_back(self, swap=True):
+        real_rename = Path.rename
+
+        def rename(path, target):
+            if path.name == 'daily-pending.json':
+                if swap:
+                    path.write_bytes(b'{"swapped": 1}')
+                return real_rename(path, target)
+            raise PermissionError('locked')  # 放回原位失败
+        return patch.object(Path, 'rename', rename)
+
+    def meta(self, result_name=None):
+        [name] = [n for n in self.archived() if n.endswith('.result.json')]
+        return json.loads((self.dir / ARCHIVE_DIR_NAME / name).read_text(encoding='utf8'))
+
+    def test_swap_and_failed_put_back_rebuilds_verified_record(self):
+        original = self.write('daily-pending.json', daily_record())
+        record = self.record(DAILY)
+        with self.swap_and_block_put_back():
+            with self.assertRaisesRegex(PendingArchiveError, '保护仍有效'):
+                self.archive(record)
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), original)
+        self.assertTrue(self.journal.has_pending())
+        self.assertIn('异常', self.meta()['status'])
+        moved = [n for n in self.archived() if not n.endswith('.result.json')]
+        self.assertEqual((self.dir / ARCHIVE_DIR_NAME / moved[0]).read_bytes(), b'{"swapped": 1}')
+
+    def test_unreadable_moved_file_and_failed_put_back_keeps_protection(self):
+        original = self.write('daily-pending.json', daily_record())
+        record = self.record(DAILY)
+        real_read = Path.read_bytes
+
+        def read_bytes(path):
+            if ARCHIVE_DIR_NAME in path.parts:
+                raise PermissionError('scanner lock')
+            return real_read(path)
+
+        with self.swap_and_block_put_back(swap=False), patch.object(Path, 'read_bytes', read_bytes):
+            with self.assertRaisesRegex(PendingArchiveError, '保护仍有效'):
+                self.archive(record)
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), original)
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(len(list_pending_records(self.journal)), 1)
+
+    def test_total_failure_reports_lost_protection_loudly(self):
+        self.write('daily-pending.json', daily_record())
+        record = self.record(DAILY)
+        real_open = Path.open
+
+        def open_(path, mode='r', *args, **kwargs):
+            if path.name == 'daily-pending.json' and 'x' in mode:
+                raise PermissionError('read-only')
+            return real_open(path, mode, *args, **kwargs)
+
+        with self.swap_and_block_put_back(), patch.object(Path, 'open', open_):
+            with self.assertRaisesRegex(PendingArchiveError, '严重.*保护已失效.*移回') as caught:
+                self.archive(record)
+        self.assertNotIn(self.tmp.name, str(caught.exception))
+        self.assertIn('严重', self.meta()['status'])
+
+    def test_new_record_at_original_place_is_not_overwritten(self):
+        self.write('daily-pending.json', daily_record())
+        record = self.record(DAILY)
+        real_rename = Path.rename
+
+        def rename(path, target):
+            if path.name == 'daily-pending.json':
+                path.write_bytes(b'{"swapped": 1}')
+                result = real_rename(path, target)
+                path.write_bytes(b'{"newer": 1}')
+                return result
+            return real_rename(path, target)
+
+        with patch.object(Path, 'rename', rename):
+            with self.assertRaisesRegex(PendingArchiveError, '原位置已有新记录，保护仍有效'):
+                self.archive(record)
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), b'{"newer": 1}')
+
+    def test_migration_race_reports_where_record_went(self):
+        self.write('daily-pending.json', coffee_record())
+        record = self.record(DAILY)
+        real_rename = Path.rename
+
+        def rename(path, target):
+            if ARCHIVE_DIR_NAME in Path(target).parts and path.name == 'daily-pending.json':
+                self.journal.has_pending()  # 任务线程不持租约的迁移恰好发生
+            return real_rename(path, target)
+
+        with patch.object(Path, 'rename', rename):
+            with self.assertRaisesRegex(PendingArchiveError, '已被移走.*刷新列表'):
+                self.archive(record)
+        self.assertTrue((self.dir / 'daily-pending-coffee.json').exists())
+        status = self.meta()['status']
+        self.assertIn('已被移走', status)
+        self.assertNotIn('原位', status)
+        self.assertEqual([r.kind for r in list_pending_records(self.journal)], [COFFEE])
+
+    def test_default_lease_manager_is_used_when_none_given(self):
+        from src.daily_flow.actions import acquire_window_lease
+        self.write('daily-pending.json', daily_record())
+        record = self.record(DAILY)
+        lease = acquire_window_lease()
+        try:
+            with self.assertRaisesRegex(PendingArchiveError, '正在操作'):
+                archive_pending_record(record, confirmed=True, journal=self.journal)
+        finally:
+            lease.release()
+        self.assertTrue((self.dir / 'daily-pending.json').exists())
+        archive_pending_record(record, confirmed=True, journal=self.journal)
+        self.assertFalse(self.journal.has_pending())
+        acquire_window_lease().release()
+
+
+# 在子进程中运行，原生崩溃（double free / abort）表现为非零退出码而不是让整轮测试崩掉。
+_LIFETIME_PROBE = r'''
+import json, os, sys
+from pathlib import Path
+root, folder = sys.argv[1], Path(sys.argv[2])
+sys.path.insert(0, root)
+os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QVBoxLayout
+app = QApplication([])
+from src.daily_flow.actions import WindowLeaseManager
+from src.daily_flow.journal import ActionJournal
+from src.overview import Overview
+journal = ActionJournal(folder / 'daily-pending.json', folder / 'estate-pending.txt')
+leases = WindowLeaseManager()
+log = {}
+
+def result_dialog():
+    # 与 Preview.show_result 相同：结果弹窗 WA_DeleteOnClose，总览放在里面。
+    dialog = QDialog()
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    view = Overview()
+    QVBoxLayout(dialog).addWidget(view)
+    dialog.show()
+    return dialog, view
+
+def box():
+    boxes = [w for w in QApplication.topLevelWidgets() if isinstance(w, QMessageBox) and w.isVisible()]
+    return boxes[0] if boxes else None
+
+def press(key):
+    target = box()
+    log.setdefault('boxes', []).append(target is not None)
+    if target is not None:
+        widget = target.focusWidget() or target
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(widget, QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier))
+
+first, view = result_dialog()
+manager = view.open_pending_manager(journal, leases)
+# 确认框打开期间：结果弹窗被关闭并被下一条结果替换，然后按 Esc。
+QTimer.singleShot(100, first.close)
+QTimer.singleShot(150, lambda: log.update(second=result_dialog()))
+QTimer.singleShot(300, lambda: press(Qt.Key.Key_Escape))
+manager.archive_button.click()
+log['after_escape'] = (folder / 'daily-pending.json').exists()
+log['manager_alive_after_result_closed'] = manager.isVisible()
+log['same_manager'] = log['second'][1].open_pending_manager(journal, leases) is manager
+log['second'][0].close()
+QTimer.singleShot(100, lambda: box().button(QMessageBox.StandardButton.Yes).click())
+manager.archive_button.click()
+log['after_yes'] = (folder / 'daily-pending.json').exists()
+log['status_says_not_paid'] = '不代表到账' in manager.status.text()
+del log['second']
+print(json.dumps(log))
+sys.stdout.flush()
+os._exit(0)
+'''
+
+
+@unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6（Windows 运行环境自带）')
+class ManagerLifetimeSubprocessTests(Fixture):
+    def test_closing_or_replacing_result_dialog_during_confirmation_does_not_crash(self):
+        self.write('daily-pending.json', daily_record())
+        script = Path(self.tmp.name) / 'probe.py'
+        script.write_text(_LIFETIME_PROBE, encoding='utf8')
+        root = str(Path(__file__).resolve().parents[1])
+        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONFAULTHANDLER='1')
+        done = subprocess.run([sys.executable, str(script), root, str(self.dir)], capture_output=True,
+                              text=True, timeout=60, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        log = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual(log, {'boxes': [True], 'after_escape': True, 'manager_alive_after_result_closed': True,
+                               'same_manager': True, 'after_yes': False, 'status_says_not_paid': True})
+
+
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6（Windows 运行环境自带）')
 class PendingRecordsOffscreenTests(Fixture):
     @classmethod
@@ -360,6 +571,81 @@ class PendingRecordsOffscreenTests(Fixture):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
+
+    def tearDown(self):
+        from shiboken6 import isValid
+        from src import overview
+        if overview._manager is not None and isValid(overview._manager):
+            overview._manager.close()
+        overview._manager = None
+        super().tearDown()
+
+    def answer_box(self, dialog, key=None, button=None):
+        """确认框弹出后用真实按键或按钮作答，不替换 question()/ask_confirm。"""
+        from PySide6.QtCore import QEvent, Qt, QTimer
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        seen = {}
+
+        def visible_box():
+            boxes = [w for w in QApplication.topLevelWidgets() if isinstance(w, QMessageBox) and w.isVisible()]
+            return boxes[0] if boxes else None
+
+        def answer():
+            box = visible_box()
+            seen['box'] = box is not None and box is dialog.confirm_box
+            if box is None:
+                return
+            seen['default'] = box.standardButton(box.defaultButton())
+            seen['escape'] = box.standardButton(box.escapeButton())
+            seen['text'] = box.text()
+            if button is not None:
+                box.button(button).click()
+                return
+            widget = box.focusWidget() or box
+            for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                QApplication.sendEvent(widget, QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier))
+
+        def give_up():  # 作答失败时按「否」关闭，避免测试卡死在模态循环里。
+            box = visible_box()
+            if box is not None:
+                seen['gave_up'] = True
+                box.done(QMessageBox.StandardButton.No)
+
+        QTimer.singleShot(50, answer)
+        QTimer.singleShot(5000, give_up)
+        dialog.archive_button.click()
+        self.assertNotIn('gave_up', seen)
+        self.assertTrue(seen.get('box'), '没有找到由管理窗口持有的确认框')
+        self.assertEqual(seen['default'], QMessageBox.StandardButton.No)
+        self.assertEqual(seen['escape'], QMessageBox.StandardButton.No)
+        return seen
+
+    def test_real_confirmation_box_defaults_to_no_for_enter_and_escape(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QMessageBox
+        files = self.write_all()
+        dialog = self.dialog()
+        dialog.list.setCurrentRow(0)
+        before = self.tree()
+        self.answer_box(dialog, key=Qt.Key.Key_Return)
+        self.assertEqual(self.tree(), before)
+        self.assertIn('已取消', dialog.status.text())
+        self.answer_box(dialog, key=Qt.Key.Key_Escape)
+        self.assertEqual(self.tree(), before)
+        self.answer_box(dialog, button=QMessageBox.StandardButton.No)
+        self.assertEqual(self.tree(), before)
+        self.answer_box(dialog, button=QMessageBox.StandardButton.Yes)
+        self.assertFalse((self.dir / 'daily-pending.json').exists())
+        self.assertEqual((self.dir / 'daily-pending-coffee.json').read_bytes(), files['daily-pending-coffee.json'])
+
+    def test_refresh_with_scoped_journal_shows_nothing_archivable(self):
+        from src.overview import PendingRecordsDialog
+        self.write_all()
+        dialog = PendingRecordsDialog(None, self.journal.coffee_reward(), self.leases)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.list.count(), 0)
+        self.assertFalse(dialog.archive_button.isEnabled())
 
     def dialog(self):
         from src.overview import PendingRecordsDialog
@@ -388,9 +674,7 @@ class PendingRecordsOffscreenTests(Fixture):
             dialog.archive_button.click()
         self.assertIn('已取消', dialog.status.text())
         from PySide6.QtWidgets import QMessageBox
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as asked:
-            dialog.archive_button.click()
-        asked.assert_called_once()
+        self.answer_box(dialog, button=QMessageBox.StandardButton.No)
         dialog.close()
         self.assertEqual(self.tree(), before)
         self.assertEqual(self.dialog().list.count(), 4)  # 重新打开（相当于重启后）仍在
@@ -401,9 +685,9 @@ class PendingRecordsOffscreenTests(Fixture):
         row = [r.kind for r in dialog.records].index(COFFEE)
         dialog.list.setCurrentRow(row)
         from PySide6.QtWidgets import QMessageBox
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as asked:
-            dialog.archive_button.click()
-        self.assertIn('不代表到账', asked.call_args.args[2])
+        seen = self.answer_box(dialog, button=QMessageBox.StandardButton.Yes)
+        self.assertIn('不代表到账', seen['text'])
+        self.assertNotIn(self.tmp.name, seen['text'])
         self.assertIn('已归档 daily-pending-coffee.json', dialog.status.text())
         self.assertIn('不代表到账', dialog.status.text())
         self.assertNotIn(self.tmp.name, dialog.status.text())
