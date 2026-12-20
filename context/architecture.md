@@ -20,7 +20,7 @@
 
 ## 模板与发布
 
-- 所有玩法均可按 [模板贡献说明](../CONTRIBUTING.md#游戏识别模板) 提交对识别有明显帮助的游戏图片。`assets/templates/` 中的 PNG 默认被忽略，应逐张添加并同步 `assets/templates.sha256`，只有清单内经核对的识别模板进入发布包。
+- 所有玩法均可按 [模板贡献说明](../CONTRIBUTING.md#游戏识别模板) 新增、替换或补充游戏识别图。`assets/templates/` 中的 PNG 默认被忽略，请按文件名添加本次用到的图片并同步 `assets/templates.sha256`，只有清单内经核对的识别模板进入发布包。
 - `tools/verify_release.py` 校验 Release 的 PyAppify 索引和公开包，其中写死了清单的哈希；清单变动时需要同时更新。
 - `tools/build_portable.py` 构建便携包；`.github/workflows/` 负责 PyAppify 打包和 Mirror 酱发布。
 
