@@ -34,6 +34,31 @@ NEEDS = tuple('training_'+key for key in (
 TURNS = {'reward_'+direction: direction for direction in ('left', 'right', 'left_small', 'right_small', 'left_edge', 'right_edge', 'left_far', 'right_far')}
 
 
+# 近点对齐的合成测试取值，待实机校准（见任务交接）。
+NEAR_SECONDS = 28.          # 每个阶段（开始对齐、近点补位）在近点流程内的累计用时
+NEAR_LOST = 5.              # 单次丢标原地复核时长
+NEAR_WIDE_PX = 130          # 横移跨过目标后，正前方容差放宽到此值
+NEAR_GROW_PX = 20           # 横移后同侧偏差增大超过此值，不再重复该方向
+NEAR_STALL_PX = 4           # 动作后标记位移不超过此值且距离不变，记一次无进展
+NEAR_STALL_CAP = 3          # 同一键连续无进展次数
+NEAR_CROSS_CAP = 3          # 同一阶段左右跨过目标次数，达到后不再横移
+NEAR_JUMP_M = 3             # 相邻确认之间距离变化超过此值，视为读数跳变
+NEAR_REACQUIRE = (180, 140) # 同一目标须在上次确认位置附近（横、纵像素）
+NEAR_HANDOFF_CAP = 4        # 同一场近点交回转向的次数
+
+
+@dataclass
+class NearBudget:
+    """同一场近点对齐的累计计数。交回转向后再进入不重置，下一场 execute 重新创建。"""
+    stage: str = '开始对齐'
+    steps: dict = field(default_factory=lambda: {'a': 0, 'd': 0})
+    advances: int = 0
+    spent: float = 0.
+    crossings: int = 0
+    entries: int = 0
+    handoffs: int = 0
+
+
 class TrainingSkip(RuntimeError):
     """尚未进入战斗。仅在已确认的页面允许有界返回。"""
 
@@ -292,6 +317,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     reward = False
     search_pages = {'reward_world', 'reward_search_world'}
     search = SearchBudget()  # 本场战后补找共用；下一场重新调用 execute 时重算
+    near = NearBudget()  # 本场近点对齐共用；重入近点不重置，下一场重算
 
     def wait(accepted, timeout=10, *, allow_final_step=False, search_fallback=False, search_edge=None, allow_unread_search=False,
              reason='未确认历练下一步，停止操作'):
@@ -440,78 +466,163 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 
     def nearby_reward(view):
         # 只跟踪当前帧可见的同一个领奖标记。A、D 分别计数，近点独立计数。
+        # 同一场重入沿用 near 的次数与用时；锚点、阻断与丢标计时只属于本次进入。
+        near.entries += 1
+
         def movement(v):
             if v.page not in ('reward_walk','reward_adjacent') or v.reward_marker is None:
                 return None
             dx = v.reward_marker[0]-960
-            if abs(dx) < 65:
+            if abs(dx) < (NEAR_WIDE_PX if near.crossings else 65):
                 return 'w'
             if abs(dx) <= 295:
                 return 'd' if dx > 0 else 'a'
             return None
 
+        def close(a, b, limit):
+            return max(abs(p-q) for p,q in zip(a,b)) <= limit
+
+        def same_target(v):
+            # 与本次进入最近一次连续确认的位置比对；跳到别处的标记不授权移动。
+            # 自身横移会让横坐标大幅变化，此时只核对纵坐标。
+            if anchor is None:
+                return movement(v)
+            dx, dy = (abs(a-b) for a,b in zip(v.reward_marker, anchor))
+            return movement(v) if dy <= NEAR_REACQUIRE[1] and (pending or dx <= NEAR_REACQUIRE[0]) else None
+
         active_pages = {'reward_walk','reward_adjacent','reward_prompt','reward_world',
                         'reward_search_world','unknown',*TURNS}
-        stage = '开始对齐'
-        steps = {'a': 0, 'd': 0}
-        advances = 0
-        until = monotonic()+28
-        next_step = monotonic()
+        start = monotonic()
+        next_step = start
         previous = view
         last = view
         lost_since = None
-        exit_reason = "达到阶段时限"
-        while monotonic() < until:
-            check_budget()
-            journal.assert_clear()
-            fresh = sample(True)
-            last = fresh
-            if fresh.page == 'reward_prompt' and previous.page == 'reward_prompt':
-                return fresh
-            if fresh.page not in active_pages:
-                exit_reason = '战后页面已变化'
-                break
-            direction = movement(fresh)
-            if direction or fresh.page == 'reward_prompt':
-                lost_since = None
-            elif lost_since is None:
-                lost_since = monotonic()
-                task.info_set('历练导航', f'{stage}：暂未确认领奖标记，原地补读')
-            elif monotonic()-lost_since >= 5:
-                exit_reason = '连续 5 秒未重获领奖标记'
-                break
-            if (direction and direction == movement(previous)
-                    and max(abs(a-b) for a,b in zip(fresh.reward_marker,previous.reward_marker)) <= 42):
-                if (stage == '开始对齐' and fresh.reward_distance is not None
+        anchor = view.reward_marker if movement(view) else None
+        anchor_distance = view.reward_distance if anchor else None
+        nearest = None
+        pending = None      # 上一个移动：(键, 移动前标记, 移动前距离)
+        blocked = {}        # 本次进入内不再重复的键及原因
+        stalls = {'a': 0, 'd': 0, 'w': 0}
+        exit_reason = '达到阶段时限'
+        try:
+            while near.spent + monotonic() - start < NEAR_SECONDS:
+                check_budget()
+                journal.assert_clear()
+                fresh = sample(True)
+                last = fresh
+                if fresh.page == 'reward_prompt':
+                    if previous.page == 'reward_prompt':
+                        return fresh  # 交给已有交互流程，发送 F 前还会再核对一帧
+                    # 单帧提示只中断移动，不按 F，也不据此继续走。
+                    task.info_set('历练导航', f'{near.stage}：交互提示仅一帧，暂停移动复核')
+                    lost_since = None
+                    previous = fresh
+                    task.sleep(.10)
+                    continue
+                if fresh.page not in active_pages:
+                    exit_reason = '战后页面已变化'
+                    break
+                if (fresh.page in TURNS and previous.page == fresh.page
+                        and (fresh.reward_marker is None) == (previous.reward_marker is None)
+                        and (fresh.reward_marker is None or close(fresh.reward_marker, previous.reward_marker, 42))):
+                    # 连续两帧同一方向提示：目标已离开近点范围，交回对准转向与有界补找。
+                    if near.handoffs >= NEAR_HANDOFF_CAP:
+                        exit_reason = f'已交回转向 {near.handoffs} 次，目标仍反复离开近点'
+                        break
+                    near.handoffs += 1
+                    task.info_set('历练导航', f'{near.stage}：目标稳定变为 {fresh.page}，交回转向复核')
+                    return fresh
+                direction = same_target(fresh) if movement(fresh) else None
+                if direction:
+                    lost_since = None
+                elif lost_since is None:
+                    lost_since = monotonic()
+                    task.info_set('历练导航', f'{near.stage}：暂未确认同一领奖标记，原地补读')
+                elif monotonic()-lost_since >= NEAR_LOST:
+                    exit_reason = f'连续 {NEAR_LOST:.0f} 秒未重获同一领奖标记'
+                    break
+                if not (direction and direction == movement(previous)
+                        and close(fresh.reward_marker, previous.reward_marker, 42)):
+                    previous = fresh  # 丢标、歧义、换位或 F 仅出现一帧时只补读，不走。
+                    task.sleep(.10)
+                    continue
+                marker, distance = fresh.reward_marker, fresh.reward_distance
+                pair_jump = (distance is not None and previous.reward_distance is not None
+                             and abs(distance-previous.reward_distance) > NEAR_JUMP_M)
+                anchor_jump = (distance is not None and anchor_distance is not None
+                               and abs(distance-anchor_distance) > NEAR_JUMP_M)
+                if pair_jump or anchor_jump:
+                    # 读数跳变不作近点或越过的证据，本对帧不移动，以新读数重新起算。
+                    task.info_set('历练导航', f'{near.stage}：距离读数跳变 {anchor_distance}→{distance} 米，暂停复核')
+                    anchor_distance = None if pair_jump else distance
+                    nearest = None
+                    previous = fresh
+                    task.sleep(.10)
+                    continue
+                if pending is not None:
+                    key, before, before_distance = pending
+                    pending = None
+                    dx0, dx1 = before[0]-960, marker[0]-960
+                    if key in ('a','d') and direction in ('a','d') and direction != key:
+                        near.crossings += 1
+                        task.info_set('历练导航', f'{near.stage}：横移跨过目标 {near.crossings}/{NEAR_CROSS_CAP}，缩短回调')
+                    elif key in ('a','d') and direction == key and abs(dx1) > abs(dx0)+NEAR_GROW_PX:
+                        blocked[key] = f'{key} 后偏差由 {dx0:+d} 增至 {dx1:+d}'
+                    elif key == 'w' and None not in (distance, nearest) and distance > nearest:
+                        blocked[key] = f'前进后距离由 {nearest} 增至 {distance} 米，疑似越过目标'
+                    if close(marker, before, NEAR_STALL_PX) and distance == before_distance:
+                        stalls[key] += 1
+                        if stalls[key] >= NEAR_STALL_CAP:
+                            blocked[key] = f'{key} 连续 {stalls[key]} 次无进展'
+                    else:
+                        stalls[key] = 0
+                if distance is not None:
+                    nearest = distance if nearest is None else min(nearest, distance)
+                anchor, anchor_distance = marker, distance
+                if (near.stage == '开始对齐' and distance is not None
                         and previous.reward_distance is not None
-                        and max(fresh.reward_distance, previous.reward_distance) <= 5):
-                    stage = '近点补位'
-                    steps = {'a': 0, 'd': 0}
-                    until = monotonic()+28
+                        and max(distance, previous.reward_distance) <= 5):
+                    near.stage = '近点补位'
+                    near.steps = {'a': 0, 'd': 0}
+                    near.crossings = 0
+                    near.spent, start = 0., monotonic()
                     task.info_set('历练导航', '已确认距奖励点不超过 5 米，左右次数独立重新计数')
+                    direction = movement(fresh)
+                if direction in blocked:
+                    exit_reason = f'{blocked[direction]}，停止重复原方向'
+                    break
+                if direction in ('a','d') and near.crossings >= NEAR_CROSS_CAP:
+                    exit_reason = f'左右跨过目标 {near.crossings} 次，停止横移'
+                    break
+                if direction == 'w' and near.advances >= 36 or direction in near.steps and near.steps[direction] >= 5:
+                    exit_reason = f'{direction} 已达本场上限'
+                    break
                 if monotonic() >= next_step:
-                    if direction == 'w' and advances < 36:
+                    pending = (direction, marker, distance)
+                    if direction == 'w':
                         native.activity_keys(('w',), .12, check_budget)
-                        advances += 1
+                        near.advances += 1
                         next_step = monotonic()+.24
-                        if advances == 1 or advances % 5 == 0:
-                            task.info_set('历练导航', f'{stage}：对齐后向前 {advances}/36；距离 {fresh.reward_distance} 米')
-                        previous = Scene()
-                        task.sleep(.10)
-                        continue
-                    if direction in steps and steps[direction] < 5:
-                        native.activity_keys((direction,), .12, check_budget)
-                        steps[direction] += 1
-                        task.info_set('历练导航', f'{stage}：{"右" if direction == "d" else "左"}移 {steps[direction]}/5；等待 F 领取')
+                        if near.advances == 1 or near.advances % 5 == 0:
+                            task.info_set('历练导航', f'{near.stage}：对齐后向前 {near.advances}/36；距离 {distance} 米')
+                    else:
+                        # 跨过目标后只用半程回调，避免同幅度来回横移。
+                        native.activity_keys((direction,), .06 if near.crossings else .12, check_budget)
+                        near.steps[direction] += 1
+                        task.info_set('历练导航', f'{near.stage}：{"右" if direction == "d" else "左"}移 '
+                                                  f'{near.steps[direction]}/5；等待 F 领取')
                         next_step = monotonic()+2
-                        previous = Scene()
-                        task.sleep(.10)
-                        continue
-            previous = fresh  # 丢标、歧义或 F 仅出现一帧时只补读，不走。
-            task.sleep(.10)
-        raise RuntimeError(f'近点横移或前进未确认领奖：{stage}，末帧={last.page}，'
+                    previous = Scene()
+                    task.sleep(.10)
+                    continue
+                previous = fresh
+                task.sleep(.10)
+        finally:
+            near.spent += monotonic() - start
+        raise RuntimeError(f'近点横移或前进未确认领奖：{near.stage}，末帧={last.page}，'
                            f'原因={exit_reason}，标记={last.reward_marker}，距离={last.reward_distance}，'
-                           f'左={steps["a"]}/5，右={steps["d"]}/5，向前={advances}/36；未领奖')
+                           f'左={near.steps["a"]}/5，右={near.steps["d"]}/5，向前={near.advances}/36，'
+                           f'跨过={near.crossings}，进入近点={near.entries} 次，交回转向={near.handoffs} 次；未领奖')
 
     def approach(view, walk, prompt):
         routes = {walk,prompt}
@@ -532,7 +643,16 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             turned_direction = None
             if reward and (view.page in ('reward_world','reward_adjacent')
                            or (view.page == walk and view.reward_marker is not None)):
-                return nearby_reward(view)
+                view = nearby_reward(view)
+                if view.page == prompt:
+                    return view
+                # 近点交回稳定的方向提示。画内目标沿用过冲记录，换边时按已有规则减半回转；
+                # 只剩屏边提示说明已走过或偏离较多，旧转幅不再适用。
+                last_walk, turned_after_walk, recent_turn = None, False, None
+                if view.page.endswith('_edge'):
+                    last_motion = turn_cap = None
+                last_edge, edge_streak = None, 0
+                continue
             if view.page == prompt:
                 return view
             check = check_budget if reward else guard
