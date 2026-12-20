@@ -1,0 +1,281 @@
+"""时缓化解提示与普攻松键时序（#39）。模拟时钟、计时器与输入后端，不连接客户端。
+
+识别结果按场景逐帧给出，run_combat、Decision、AttackHold、send_action 与 hold_keys 均为真实代码；
+只替换取帧、视觉判定和最底层的按下/松开。按键派发不代表实机格挡成功。
+"""
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+try:
+    import numpy  # noqa: F401  combat 模块依赖 NumPy
+    from src.daily_flow.modules import combat
+except ModuleNotFoundError as error:
+    if error.name != 'numpy':
+        raise
+    combat = None
+
+DT = .04  # 合成场景的取帧间隔
+# 真实 _controller 只接受这些名字；鼠标三键走 pynput，其余走 OK 的 _key_controller。
+BUTTONS = {'left', 'right', 'middle', 'shift', 'q', 'e'}
+
+
+class Sim:
+    """单线程离散时钟。计时器到点后按时间顺序回调，代替 threading.Timer。"""
+
+    def __init__(self):
+        self.now = 0.
+        self.timers = []
+        self.events = []
+        self.down = set()
+
+    def advance(self, until):
+        while True:
+            due = [t for t in self.timers if t.live and t.at <= until]
+            if not due:
+                break
+            timer = min(due, key=lambda t: t.at)
+            timer.live = False
+            self.now = max(self.now, timer.at)
+            timer.fn(*timer.args)
+        self.now = max(self.now, until)
+
+    def timer(self, seconds, fn, args=()):
+        sim = self
+
+        class FakeTimer:
+            daemon = False
+
+            def __init__(self):
+                self.at, self.fn, self.args, self.live = sim.now + seconds, fn, args, False
+
+            def start(self):
+                self.live = True
+                sim.timers.append(self)
+
+            def cancel(self):
+                self.live = False
+        return FakeTimer()
+
+    def press(self, button):
+        assert button in BUTTONS, button
+        assert button not in self.down, f'{button} 重复按下'
+        self.down.add(button)
+        self.events.append((round(self.now, 3), 'down', button))
+
+    def release(self, button):
+        assert button in BUTTONS, button
+        self.down.discard(button)
+        self.events.append((round(self.now, 3), 'up', button))
+
+
+def frames(spec, start=0.):
+    """'A' 战斗无提示，'P' 战斗有化解提示，'U' 非战斗或矛盾画面；数字前缀表示重复帧数。"""
+    out, t = [], start
+    for token in spec.split():
+        count, kind = (int(token[:-1]), token[-1]) if len(token) > 1 else (1, token)
+        for _ in range(count):
+            out.append((round(t, 3), kind))
+            t += DT
+    return out
+
+
+def run(sequence, *, parry=True, attack=True, focus_at=None):
+    """返回 (sim, 结束信息或异常)。sequence 为 [(时间, 种类)]。"""
+    sim = Sim()
+    base = dict(page='combat', label='限时战斗', timed=True, layout=0, ultimate_ready=False,
+                skill_ready=False, skill_dim=False, ultimate_dim=False, lock_hint=False,
+                parry=False, dodge=False)
+    states = {'A': base, 'P': dict(base, parry=True), 'U': {'page': 'unknown', 'label': '未确认'}}
+    pending = iter(sequence)
+    current = [None]
+    window = SimpleNamespace(hwnd=7)
+    native = SimpleNamespace(hwnd_window=window, target=7, size=(1920, 1080), check=Mock())
+    if focus_at is not None:
+        def check():
+            if sim.now >= focus_at:
+                raise RuntimeError('失焦')
+        native.check = check
+    executor = SimpleNamespace(feature_set=Mock(), method=SimpleNamespace(hwnd_window=window),
+                               check_enabled=Mock(), _last_frame_time=1.)
+    config = {'总超时（秒）': 90, combat.ATTACK: attack, combat.OPTIONAL['parry']: parry}
+    task = SimpleNamespace(executor=executor, config=config, info_set=Mock(), sleep=Mock())
+
+    def next_frame():
+        try:
+            at, kind = next(pending)
+        except StopIteration:
+            current[0] = {'page': 'settlement', 'label': '场景结束'}
+        else:
+            sim.advance(at)  # 派发若耗时超过帧距，下一帧顺延
+            current[0] = states[kind]
+        executor._last_frame_time += 1
+        return SimpleNamespace(shape=(1080, 1920, 3))
+    task.next_frame = next_frame
+
+    def controller(native_, guard, on_attempt=None):
+        # 与真实 _controller 同样：取得句柄前后各检查一次，派发前回调 on_attempt。
+        guard()
+
+        def pair(button):
+            assert button in BUTTONS, button
+            guard()
+            if on_attempt:
+                on_attempt()
+            return SimpleNamespace(press=sim.press, release=sim.release), button
+        return pair
+
+    hold = combat.AttackHold(timer_factory=sim.timer)
+    with patch('time.monotonic', side_effect=lambda: sim.now), \
+            patch('src.daily_flow.key_runtime.monotonic', side_effect=lambda: sim.now), \
+            patch('src.daily_flow.key_runtime.sleep', side_effect=lambda s: sim.advance(sim.now+s)), \
+            patch.object(combat, 'AttackHold', return_value=hold), \
+            patch.object(combat, '_controller', side_effect=controller), \
+            patch.object(combat, 'prompt_regions', return_value={}), \
+            patch.object(combat.Player, 'step', side_effect=lambda *_: current[0]):
+        try:
+            result = combat.run_combat(task, native, SimpleNamespace(assert_valid=Mock()),
+                                       SimpleNamespace(assert_clear=Mock()))
+        except RuntimeError as error:
+            result = error
+    sim.advance(sim.now + 1)  # 剩余计时器到点也不得再按下
+    return sim, result
+
+
+def measure(sim, segments, end_of=None):
+    """按场景真值统计：漏响应、重复派发、误格挡、左键未松就按右键、提示结束到恢复左键的耗时。"""
+    rights = [t for t, kind, button in sim.events if kind == 'down' and button == 'right']
+    inside = [[t for t in rights if start <= t < end] for start, end in segments]
+    held, overlap = set(), 0
+    for _, kind, button in sim.events:
+        if kind == 'down':
+            overlap += button == 'right' and 'left' in held
+            held.add(button)
+        else:
+            held.discard(button)
+    resume = []
+    for _, end in segments:
+        later = [t for t, kind, button in sim.events if kind == 'down' and button == 'left' and t >= end]
+        resume.append(round(later[0]-end, 3) if later else None)
+    lefts = [(t, k) for t, k, button in sim.events if button == 'left']
+    gaps = [round(t2-t1, 3) for (t1, k1), (t2, k2) in zip(lefts, lefts[1:]) if (k1, k2) == ('up', 'down')]
+    return dict(latency=[round(hits[0]-start, 3) if hits else None
+                         for hits, (start, _) in zip(inside, segments)],
+                left_gap=max(gaps, default=None),
+                missed=sum(not hits for hits in inside),
+                duplicates=sum(max(0, len(hits)-1) for hits in inside),
+                false=len(rights)-sum(map(len, inside)),
+                overlap=overlap, resume=resume, still_down=sorted(sim.down))
+
+
+def order(sim, start, end):
+    names = {'left': 'L', 'right': 'R'}
+    return ' '.join(names[b]+('↓' if k == 'down' else '↑')
+                    for t, k, b in sim.events if start <= t < end and b in names)
+
+
+# 名称: (帧序列, 有效提示段 [起, 止) —— 止为首个无提示帧的时间)
+SCENARIOS = {
+    'prompt_during_attack': ('6A 4P 10A', [(.24, .4)]),
+    'detection_flicker': ('4A P A P A P A P 8A', [(.16, .44)]),
+    'miss_inside_segment': ('4A 2P A 3P 8A', [(.16, .4)]),
+    'late_miss_inside_segment': ('4A 6P A 3P 8A', [(.16, .56)]),
+    'two_prompts': ('4A 3P 4A 3P 8A', [(.16, .28), (.44, .56)]),
+    'single_flash': ('4A P 10A', []),
+    'after_cinematic': ('4A 3P 20U 3P 8A', [(.16, .28), (1.08, 1.2)]),
+}
+
+
+def stall():
+    """提示仅在长时间断帧前后各出现一帧，两侧都是旧证据。"""
+    return frames('4A P') + frames('P 8A', start=2.2), []
+
+
+def table():
+    rows = []
+    for name, case in {**SCENARIOS, 'stall': None}.items():
+        sequence, segments = stall() if case is None else (frames(case[0]), case[1])
+        sim, _ = run(sequence)
+        rows.append((name, order(sim, 0, sequence[-1][0]+1), measure(sim, segments)))
+    return rows
+
+
+@unittest.skipIf(combat is None, '需要 NumPy')
+class ParryTimingTests(unittest.TestCase):
+    def check(self, name, **expected):
+        spec, segments = SCENARIOS[name]
+        sim, _ = run(frames(spec))
+        result = measure(sim, segments)
+        self.assertEqual({k: result[k] for k in expected}, expected, sim.events)
+        self.assertEqual(result['overlap'], 0, '左键仍按住时不得派发右键')
+        self.assertEqual(result['still_down'], [])
+        return sim, result
+
+    def test_prompt_interrupts_held_attack_then_resumes(self):
+        sim, result = self.check('prompt_during_attack', missed=0, duplicates=0, false=0)
+        self.assertEqual(order(sim, .24, .4), 'L↑ R↓ R↑')
+        self.assertIsNotNone(result['resume'][0])
+        self.assertLessEqual(result['resume'][0], .16)
+
+    def test_detection_flicker_is_answered_once(self):
+        sim, result = self.check('detection_flicker', missed=0, duplicates=0, false=0)
+        # 首次看到提示后到派发前不再按回左键。
+        self.assertEqual(order(sim, .16, .44), 'L↑ R↓ R↑')
+
+    def test_one_missed_frame_inside_segment_is_not_a_new_prompt(self):
+        self.check('miss_inside_segment', missed=0, duplicates=0, false=0)
+
+    def test_attack_waits_until_answered_prompt_is_stably_gone(self):
+        sim, result = self.check('late_miss_inside_segment', missed=0, duplicates=0, false=0)
+        self.assertEqual(order(sim, .16, .56), 'L↑ R↓ R↑')
+        self.assertIsNotNone(result['resume'][0])
+
+    def test_prompt_that_reappears_after_clear_gap_is_answered_again(self):
+        self.check('two_prompts', missed=0, duplicates=0, false=0)
+
+    def test_single_flash_is_not_a_parry(self):
+        sim, result = self.check('single_flash', false=0)
+        later = [t for t, k, b in sim.events if k == 'down' and b == 'left' and t > .16]
+        self.assertTrue(later, '单帧闪光后应恢复普攻')
+        self.assertLessEqual(later[0]-.16, .2)
+
+    def test_new_prompt_after_long_interruption_is_answered(self):
+        self.check('after_cinematic', missed=0, duplicates=0, false=0)
+
+    def test_stale_evidence_across_frame_stall_does_not_parry(self):
+        sequence, _ = stall()
+        sim, _ = run(sequence)
+        rights = [e for e in sim.events if e[2] == 'right']
+        self.assertEqual(rights, [])
+        self.assertEqual(sim.down, set())
+
+    def test_disabled_options_send_no_such_input(self):
+        spec, _ = SCENARIOS['prompt_during_attack']
+        sim, _ = run(frames(spec), parry=False)
+        self.assertNotIn('right', {b for _, _, b in sim.events})
+        sim, _ = run(frames(spec), attack=False)
+        self.assertNotIn('left', {b for _, _, b in sim.events})
+        self.assertEqual([b for _, k, b in sim.events if k == 'down'], ['right'])
+
+    def test_focus_loss_during_parry_releases_both_buttons(self):
+        spec, _ = SCENARIOS['prompt_during_attack']
+        sim, result = run(frames(spec), focus_at=.29)
+        self.assertIsInstance(result, RuntimeError)
+        self.assertEqual(sim.down, set())
+        self.assertEqual(order(sim, .24, 1), 'L↑ R↓ R↑')
+
+    def test_contradictory_prompts_are_not_evidence(self):
+        d = combat.Decision()
+        config = {combat.OPTIONAL['parry']: True, combat.OPTIONAL['dodge']: True, combat.ATTACK: True}
+        base = dict(page='combat', parry=False, dodge=False, ultimate_ready=False, skill_ready=False)
+        both = dict(base, parry=True, dodge=True)
+        self.assertIsNone(d.next_action(dict(base, parry=True), config, 0))
+        self.assertIsNone(d.next_action(both, config, .04))
+        self.assertIsNone(d.next_action(dict(base, parry=True), config, .08))
+        self.assertEqual(d.next_action(dict(base, parry=True), config, .12), 'parry')
+
+
+if __name__ == '__main__':
+    for row in table():
+        print(*row, sep=' | ')
+    unittest.main()
