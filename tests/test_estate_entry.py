@@ -12,14 +12,17 @@ from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked
 from src.estate import CITY, ESTATE, HOME, MENU, View
+import src.estate_run as estate_run
 from src.estate_run import (
-    DIM, ENTRY_FRAMES, ESC, INCOME, INCOME_STATE, MILESTONE, PARTIAL, PARTIAL_FRAMES, PLAN, RATE,
+    DIM, ESC, INCOME, INCOME_STATE, MILESTONE, PARTIAL, PARTIAL_FRAMES, PLAN, RATE,
     REJECT, TAKEOVER, TITLE, EstateRun, rejection)
 
 READY = View(ESTATE, (33, 0), (1, 0), (90, 40), True, None, (10, 30), 1, False, False)
 PAID = replace(READY, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
 COOL = replace(READY, amount=(0, 0), available=False, cooldown=150)
 UNKNOWN_VIEW = View()
+CONFLICT = '可领取/冷却冲突'  # 字面量：旧代码没有此分类时测试按断言失败
+CADENCES = (.1, .15, .25, .55, 1.5)
 
 
 def logs_for(reason):
@@ -76,12 +79,66 @@ class EntryRunTests(unittest.TestCase):
         self.assertIn(TAKEOVER, report)
         self.assertTrue(self.run.incomplete_evidence)
 
-    def test_unknown_count_is_bounded_before_time_limit(self):
+    def test_unknown_stops_only_at_time_limit_for_any_cadence(self):
+        # 截图快慢不改变入页时限：未知帧只受原 10 秒约束，不按帧数提前收口。
+        for step in CADENCES:
+            with self.subTest(step=step):
+                self.setUp()
+                clicked = self.t
+                while not self.run.finished:
+                    self.frame(UNKNOWN_VIEW, DIM, step=step)
+                self.assertGreaterEqual(self.t - clicked, 10)
+                self.assertLess(self.t - clicked, 10 + step + 1e-9)
+                self.assertEqual(self.keys, [ESC, CITY, '地产'])
+
+    def test_eight_second_load_then_ready_claims_at_any_cadence(self):
+        # 与原逻辑一致：加载 8 秒后出现可领取页，照常领取。
+        for step in CADENCES[:-1]:
+            with self.subTest(step=step):
+                self.setUp()
+                clicked = self.t
+                while self.t - clicked < 8:
+                    self.frame(UNKNOWN_VIEW, TITLE, step=step)
+                self.assertFalse(self.run.finished)
+                while INCOME not in self.keys and not self.run.finished:
+                    self.frame(READY, step=step)
+                self.assertEqual(self.keys, [ESC, CITY, '地产', INCOME])
+
+    def test_full_page_on_deadline_tick_returns_without_claim(self):
+        # 完整读数恰在时限那一帧才稳定：不领取，按已确认地产页返回，说明不写“读数不全”。
+        for _ in range(10):
+            self.frame(UNKNOWN_VIEW, TITLE)
+        self.frame(READY, step=(self.run.deadline - .1) - self.t)
+        self.assertEqual(len(self.keys), 3)
+        self.frame(READY, step=.2)
+        self.assertEqual(self.keys[3:], [ESC])
+        note = self.run.notes[-1]
+        self.assertIn('入页时限已到', note)
+        self.assertNotIn('读数不全', note)
+        self.back()
+        self.assertTrue(self.run.home)
+        self.assertNotIn(INCOME, self.keys)
+
+    def test_ready_cooldown_conflict_stops_without_input(self):
+        self.assertEqual(getattr(estate_run, 'CONFLICT', None), CONFLICT)
+        self.assertNotIn(CONFLICT, getattr(estate_run, 'PAGE_CONFIRMED', ()))
         while not self.run.finished:
-            self.frame(UNKNOWN_VIEW, DIM, step=.1)
-        self.assertEqual(self.run.rejected, ENTRY_FRAMES)
+            self.frame(UNKNOWN_VIEW, CONFLICT)
         self.assertEqual(self.keys, [ESC, CITY, '地产'])
-        self.assertIn(f'{DIM}，连续 {ENTRY_FRAMES} 帧', self.run.report())
+        report = self.run.report()
+        self.assertIn(f'入页确认最后拒绝：{CONFLICT}', report)
+        self.assertIn(TAKEOVER, report)
+
+    def test_popup_during_return_stops_with_takeover(self):
+        while ESC not in self.keys[3:]:
+            self.frame(UNKNOWN_VIEW, MILESTONE)
+        while not self.run.finished:
+            self.frame(UNKNOWN_VIEW, DIM)
+        self.assertEqual(self.keys, [ESC, CITY, '地产', ESC])
+        self.assertFalse(self.run.home)
+        note = self.run.notes[-1]
+        self.assertIn(f'返回最后拒绝：{DIM}', note)
+        self.assertIn(TAKEOVER, note)
 
     def test_short_unknown_then_recovery_claims_and_records(self):
         # 短暂暗场或收益动画后恢复：照常领取并返回，诊断保留最后拒绝原因、次数和阶段。
@@ -365,6 +422,13 @@ class EntryModuleTests(unittest.TestCase):
                 self.assertEqual(after.runs, 1)
                 task.recover_daily.assert_not_called()
 
+    def test_partial_frames_show_incomplete_readings_in_ui(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        self.run_module(task)
+        shown = [c.args for c in task.info_set.call_args_list if c.args[0] in ('普通收益', '余额')]
+        self.assertTrue(shown)
+        self.assertTrue(all(value == '读数不全' for _, value in shown), shown)
+
     def test_cooldown_after_short_partial_skips(self):
         task, driver, clock = self.make([(UNKNOWN_VIEW, INCOME_STATE), (COOL, None)])
         result = self.run_module(task)
@@ -441,6 +505,73 @@ class EntryModuleTests(unittest.TestCase):
         self.assertEqual(driver.sent, [ESC, CITY, '地产'])
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertIn('重复画面对象', result.note)
+
+
+class StandaloneEntryTests(unittest.TestCase):
+    """AutoEstateTask / GameEstateTask 不调用 observe：入页时限到时的新行为（#79 共用改动）。"""
+
+    def entry(self, stop_uncertain):
+        run = EstateRun(0, stop_uncertain=stop_uncertain)
+        t, keys = 0.0, []
+        for page in (HOME, HOME, MENU, MENU, CITY, CITY):
+            t += .2
+            key = run.tick(View(page), t)
+            if key:
+                keys.append(key)
+        self.assertEqual(keys, [ESC, CITY, '地产'])
+        return run, t, keys
+
+    def drive(self, run, t, keys, page, limit=60):
+        for _ in range(limit):
+            if run.finished:
+                break
+            t += .55
+            key = run.tick(page, t)
+            if key:
+                keys.append(key)
+                break
+        return t
+
+    def walk(self, run, t, keys, pages):
+        for page in pages:
+            for _ in range(2):
+                t += .2
+                key = run.tick(View(page), t)
+                if key:
+                    keys.append(key)
+        return t
+
+    def test_stable_city_or_menu_at_time_limit_returns(self):
+        for stop_uncertain in (False, True):
+            for page, rest in ((CITY, (MENU, HOME)), (MENU, (HOME,))):
+                with self.subTest(stop_uncertain=stop_uncertain, page=page):
+                    run, t, keys = self.entry(stop_uncertain)
+                    t = self.drive(run, t, keys, View(page))
+                    self.assertEqual(keys[3:], [ESC])
+                    self.walk(run, t, keys, rest)
+                    self.assertTrue(run.home)
+                    self.assertEqual(keys[3:], [ESC] * len(rest))
+                    self.assertTrue(run.incomplete_evidence)
+                    self.assertNotIn(INCOME, keys)
+
+    def test_home_at_time_limit_counts_as_returned(self):
+        for stop_uncertain in (False, True):
+            with self.subTest(stop_uncertain=stop_uncertain):
+                run, t, keys = self.entry(stop_uncertain)
+                self.drive(run, t, keys, View(HOME))
+                self.assertTrue(run.finished and run.home)
+                self.assertEqual(keys, [ESC, CITY, '地产'])
+
+    def test_unknown_at_time_limit_stops_without_input(self):
+        for stop_uncertain in (False, True):
+            with self.subTest(stop_uncertain=stop_uncertain):
+                run, t, keys = self.entry(stop_uncertain)
+                self.drive(run, t, keys, UNKNOWN_VIEW)
+                self.assertTrue(run.finished)
+                self.assertFalse(run.home)
+                self.assertEqual(keys, [ESC, CITY, '地产'])
+                self.assertIn('未分类', run.report())
+                self.assertIn(TAKEOVER, run.report())
 
 
 class InspectRejectionTests(unittest.TestCase):
@@ -535,7 +666,9 @@ class InspectRejectionTests(unittest.TestCase):
             '收益动画': (self.image(flying=True), self.words(), DIM),
             '无可领取或冷却': (self.image(), self.words(panel=no_ready), INCOME_STATE),
             '可领取与冷却冲突': (self.image(), self.words(
-                panel=panel + [('04:59后可领取收益', 330, 120, 150, 10)]), INCOME_STATE),
+                panel=panel + [('04:59后可领取收益', 330, 120, 150, 10)]), CONFLICT),
+            '两个冷却计时': (self.image(), self.words(panel=no_ready + [
+                ('04:59后可领取收益', 330, 100, 150, 10), ('03:00后可领取收益', 330, 115, 150, 10)]), CONFLICT),
             '里程碑标题缺失': (self.image(), self.words(side=[('可获得奖励', 100, 400, 70, 20)]), MILESTONE),
             '里程碑重排': (self.image(), self.words(side=[('里程碑', 40, 260, 60, 20)]), MILESTONE),
             '计划阶段缺失': (self.image(), self.words(plan=[('1', 950, 70, 20, 30)]), PLAN),

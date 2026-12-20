@@ -6,7 +6,7 @@ from typing import Any, Callable, Iterable
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
 from src.estate import ESTATE, pair
-from src.estate_run import BONUS, ESC, INCOME, button
+from src.estate_run import BONUS, ESC, INCOME, PARTIAL, button
 
 
 @dataclass
@@ -50,7 +50,11 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
             view, boxes, _ = next_image()
             check_task_runtime(task)
             task.info_set('识别页面', view.page)
-            if view.page == ESTATE:
+            if view == PARTIAL:
+                # 已确认地产页但读数不全（#79），不显示 '? / ?' 或 None。
+                for name in ('普通收益', '余额', '里程碑可领', '冷却秒数'):
+                    task.info_set(name, '读数不全')
+            elif view.page == ESTATE:
                 task.info_set('普通收益', pair(view.amount))
                 task.info_set('余额', pair(view.balance))
                 task.info_set('里程碑可领', str(view.milestone_ready))

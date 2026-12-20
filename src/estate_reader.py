@@ -7,7 +7,7 @@ from ok import Box
 from ok.feature.FeatureSet import TemplateFormatError
 
 from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY, UNKNOWN
-from src.estate_run import REJECT, TITLE, DIM, INCOME_STATE, MILESTONE, PLAN, RATE, FRAME
+from src.estate_run import REJECT, TITLE, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
 
 # 名称、参考像素搜索区。模板可选，使用者本机保存。
 CROPS = {
@@ -137,7 +137,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         timers = [m.groups() for t in labels if (m := re.fullmatch(r'(\d{1,2}):([0-5]\d)后可领取收益', t))]
         ready = '当前可领取' in labels or 'sp_income_ready' in hits
         if len(timers) > 1 or (ready and any('后可' in s or ':' in s for s in labels)):
-            return reject(INCOME_STATE)
+            return reject(CONFLICT)
         cd = int(timers[0][0])*60 + int(timers[0][1]) if timers else None
         if not ready and cd is None:
             return reject(INCOME_STATE)

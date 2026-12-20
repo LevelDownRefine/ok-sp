@@ -6,14 +6,15 @@ BONUS = '可获得奖励'
 INCOME = '当前可领取'
 # 识别拒绝分类（#79）。estate_reader.inspect 在日志里写 REJECT + 分类，只记分类，不记原文或画面。
 REJECT = '未确认 · '
-TITLE, DIM, INCOME_STATE, MILESTONE, PLAN, RATE, FRAME = (
-    '标题/冲突', '暗场或收益动画', '可领取/冷却', '里程碑', '计划阶段', '速率证据不足', '画面比例')
-REASONS = (TITLE, DIM, INCOME_STATE, MILESTONE, PLAN, RATE, FRAME)
+TITLE, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME = (
+    '标题/冲突', '暗场或收益动画', '可领取/冷却', '可领取/冷却冲突', '里程碑', '计划阶段', '速率证据不足',
+    '画面比例')
+REASONS = (TITLE, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME)
 # 标题已确认、未变暗且无收益动画，只是局部读数不全：确认在地产页，但不得领取。
+# 可领取与冷却同时出现属于冲突，不在其中：只读等待，到时限停止输入。
 PAGE_CONFIRMED = frozenset({INCOME_STATE, MILESTONE, PLAN, RATE})
 # 已确认地产页、读数不全时的占位。inspect 的地产读数总带可领取或冷却，不会等于它。
 PARTIAL = View(ESTATE)
-ENTRY_FRAMES = 30  # 点击「地产」后最多复核的未确认新帧；总时间另受 10 秒入页时限约束
 PARTIAL_FRAMES, PARTIAL_SECONDS = 6, 4.0  # 已到地产但读数不全时的只读复核上限
 NEXT_PAGE = {ESTATE: CITY, CITY: MENU, MENU: HOME}
 TAKEOVER = '接手提示：请手动关闭弹窗或等待加载结束，返回主界面后再运行。'
@@ -83,7 +84,7 @@ class EstateRun:
         diag = self.diagnosis() or '未取得拒绝分类'
         self.incomplete_evidence = True
         if stable in NEXT_PAGE:
-            what = what or {ESTATE: '已到城市地产但读数不全', CITY: '页面未切换，仍在城中动向',
+            what = what or {ESTATE: '已到城市地产，入页时限已到', CITY: '页面未切换，仍在城中动向',
                             MENU: '页面已退回主菜单'}[stable]
             self.notes.append(f'{what}（{diag}），未领取，返回主界面。')
             self.returning = True
@@ -118,9 +119,10 @@ class EstateRun:
             self.last_reject = (self._stage(), self.reason or '未分类', self.rejected)
         else:
             self.rejected = 0
-        if now >= self.deadline or (self._entry() and self.rejected >= ENTRY_FRAMES):
+        if now >= self.deadline:
             if self._entry():
-                return self._entry_stop(stable, now)
+                # 时限那一帧才稳定的完整地产页同样不领取：按已确认页面返回，说明如实区分。
+                return self._entry_stop(stable, now, '已到城市地产但读数不全' if view == PARTIAL else '')
             if self.pending:
                 self.notes.append(self.pending + '结果不明，停止领取，不再提交。')
                 if self.stop_uncertain:
@@ -129,7 +131,12 @@ class EstateRun:
                 if stable == ESTATE and not self.returning:
                     return self._leave(now)
             self.finished = True
-            self.notes.append('未确认' + self.expected + '，已停止。')
+            if self.pending:
+                self.notes.append('未确认' + self.expected + '，已停止。')
+            else:
+                diag = self.diagnosis()
+                self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
+                                  + f'，已停止输入。{TAKEOVER}')
             return
         if self.expected == HOME and not self.returning and stable == MENU:
             self.expected = MENU
