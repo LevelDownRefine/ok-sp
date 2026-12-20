@@ -100,7 +100,9 @@ class RidingTask(_ActivityTask):
         self.default_config[riding_tracks.OPTION] = riding_tracks.DEFAULT.name
         self.config_type[riding_tracks.OPTION] = {'type': 'drop_down', 'options': list(riding_tracks.OPTIONS)}
         self.config_description[riding_tracks.OPTION] = (
-            '只列出四条奖励赛道。传送前、开赛前核对赛道；未解锁、选错或缺少该赛道的授权模板时停止。')
+            '只列出四条奖励赛道。传送前、开赛前核对赛道；未解锁、选错或缺少该赛道的授权模板时停止。'
+            '目前只有白日大道教堂北区可从大世界传送，其他赛道请从接待员附近或赛前第 1 页启动；'
+            '四冠街金融区、莫戈街桥前区的赛中识别尚未验证，核对到第 3 页后停止。')
         self.description = '从大世界、主菜单或所选赛道启动，默认白日大道教堂北区。默认两圈，满绿条加速。每次领取消耗 25 点空闲行程。'
 
     def run(self):

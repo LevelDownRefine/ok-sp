@@ -93,8 +93,12 @@ def _energy(frame):
     return round(100*end/len(filled))
 
 
-def _menu(frame, find, track=DEFAULT):
-    """赛前三页。只确认所选赛道；未解锁、其他赛道已选中或设置无效时停止。"""
+def _menu(frame, find, track=DEFAULT, verified=False):
+    """赛前三页。只确认所选赛道；未解锁、其他赛道已选中或设置无效时停止。
+
+    有区分同名赛道的额外证据时（06 在 2/3、10 在 1/3），通过的那一页返回 verified；
+    verified 为假时第 3 页不开赛，避免从第 3 页启动而漏掉该证据。
+    """
     if track is None:
         return {'page': 'stuck', 'label': '赛道设置无效，未操作'}
     ev = EVIDENCE[track.id]
@@ -110,15 +114,21 @@ def _menu(frame, find, track=DEFAULT):
         if other is not track and (own(seen.stage, *(seen.stage_box or (None,)))
                                    or own(seen.map, *MAP_BOX) or own(seen.chosen, *CHOSEN_BOX)):
             return {'page': 'stuck', 'label': f'赛前页显示{other.title}，与所选{track.title}不符，未开赛'}
+    marks = False
     if (own(ev.stage, *(ev.stage_box or (None,))) and find('select', 410, 307, 561, 369)
             and all(box and own(key, *box) for key, box in ev.extra)):
         step = find('first', 1644, 910, 1746, 995, .94)
         target = find('confirm', 1428, 916, 1605, 1001)
         label = '确认' + track.name
+        marks = bool(ev.extra)
     elif own(ev.map, *MAP_BOX):
+        # 右侧详情会滑入。额外证据未出现时视为未就绪，不确认。
+        if not all(box and own(key, *box) for key, box in ev.detail):
+            return {'page': 'unknown'}
         step = find('second', 1644, 910, 1746, 995, .94)
         target = find('confirm', 1428, 916, 1605, 1001)
         label = '确认赛道详情'
+        marks = bool(ev.detail)
     elif own(ev.chosen, *CHOSEN_BOX):
         step = find('final', 1640, 914, 1741, 997, .94)
         target = find('ready', 1421, 905, 1605, 988)
@@ -127,11 +137,18 @@ def _menu(frame, find, track=DEFAULT):
         label = '使用当前骑手和坐骑'
         if step and target and not ev.race_ready:
             return {'page': 'stuck', 'label': f'已核对{track.title}，赛中识别尚未按该赛道验证，未开赛'}
+        if step and target and (ev.extra or ev.detail) and not verified:
+            page = '1' if ev.extra else '2'
+            return {'page': 'stuck', 'label': (f'本次未在赛前第 {page} 页核对{track.title}与同名非奖励赛道的区别，'
+                                               '未开赛；请从赛前第 1 页启动')}
     else:
         return {'page': 'unknown'}
     if not (step and target):
         return {'page': 'unknown'}
-    return {'page': 'setup', 'click': target, 'label': label}
+    view = {'page': 'setup', 'click': target, 'label': label}
+    if marks:
+        view['verified'] = track.id
+    return view
 
 
 def _result(find, last):
@@ -164,6 +181,7 @@ class Player:
         self.heading = 0  # 最近一次由路标或护栏确认的转向，0 表示还没有
         self.lost = 0
         self.stall_dir = 0  # 本次撞停开始时锁定的脱困方向，换边以它为准
+        self.verified = None  # 本次运行中已在赛前页核对过区分证据的赛道 ID
 
     def _lap(self, find):
         # 分子、分母各自核对。录像中先到 50%，稍后才计入第二圈。
@@ -238,7 +256,9 @@ class Player:
             self.lap_result = {'page': 'lap_unknown', 'label': '比赛标记消失，已停止按键，请接管'}
             return self.lap_result
         if find('title', 73, 25, 341, 112):
-            setup = _menu(frame, find, track)
+            setup = _menu(frame, find, track, verified=track is not None and self.verified == track.id)
+            if 'verified' in setup:
+                self.verified = setup.pop('verified')
             if 'click' in setup:
                 # 选中赛道下方另有赛道，1/3 至 3/3 指赛前确认流程。
                 self.last = False

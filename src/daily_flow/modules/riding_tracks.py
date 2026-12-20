@@ -1,8 +1,9 @@
 """皇家骑术竞技赛的奖励赛道。
 
 身份以赛道表 ID 为准（同名的非奖励条目不可选），名称只用于界面核对。
-只记录资料包里的编号和已有模板；没有授权裁图或未见过的画面位置记为 None，
+只记录资料包里的编号和已核验的模板；没有画面证据的位置记为 None，
 运行时缺任何一项都直接停止并说明，不猜坐标。
+06、08、10 的赛前三页模板取自 #28 的脱敏演示（见 tasks/28-riding-tracks/TASK.md）。
 """
 from dataclasses import dataclass
 
@@ -57,17 +58,24 @@ class Evidence:
     stage_box: tuple
     map: str              # 赛前 2/3 右上赛道名
     chosen: str           # 赛前 3/3 右下赛道名
-    extra: tuple = ()     # 区分同名非奖励条目等额外必需证据（模板名, 区域）；区域 None 表示未知
+    extra: tuple = ()     # 赛前 1/3 区分同名非奖励条目的额外必需证据（模板名, 区域）；区域 None 表示未知
+    detail: tuple = ()    # 赛前 2/3 的额外必需证据，格式同 extra
     locked: str = ''      # 可选：未解锁提示（整屏唯一匹配），命中即停止
-    race_ready: bool = False  # 赛中识别是否已按该赛道验证；否则核对后不开赛
+    race_ready: bool = False  # 赛中识别是否已按该赛道回放验证；否则核对后不开赛
 
 
-# 同一控件在各赛道相同的区域（取自 07 的现有流程，其他赛道的文字较短，待截图确认）。
+# 同一控件在各赛道相同的区域。赛前三页已在四段演示中核对：选中行总在列表同一高度，
+# 各页赛道名左对齐，较短的名称只缩短模板宽度。导航两项仍只按 07 的画面。
 NAV_TITLE_BOX = (1360, 25, 1760, 102)
 NAV_DISTRICT_BOX = (1360, 105, 1610, 163)
+STAGE_BOX = (90, 306, 354, 367)
 MAP_BOX = (1420, 19, 1792, 101)
 CHOSEN_BOX = (1401, 694, 1682, 766)
 LOCK_BOX = (0, 0, 1920, 1080)  # 未解锁提示只用于停止，整屏唯一匹配
+# 赛前 1/3 选中行「圈数 2」中的数字。02 只有 1 圈，用数字本身区分（整块 ride_select 对数字不敏感）。
+LAPS2_BOX = (494, 316, 536, 360)
+# 赛前 2/3 右侧「奖励预览」标题。资料表中 09 没有任何奖励，06 以此与 09 区分。
+REWARD_PREVIEW_BOX = (1370, 555, 1495, 610)
 
 
 def _pending(code, **known):
@@ -87,15 +95,18 @@ EVIDENCE = {
                 nav_title='ride_nav_chosen', nav_title_box=NAV_TITLE_BOX, nav_district='ride_nav_district',
                 floating=('ride_nav_floating', 'ride_nav_floating_close'),
                 floating_box=((520, 127, 944, 348), (505, 124, 926, 322)),
-                stage='ride_stage', stage_box=(90, 306, 354, 367),
+                stage='ride_stage', stage_box=STAGE_BOX,
                 map='ride_map', chosen='ride_chosen', locked='', race_ready=True),
+    # 活动地点列表、详情地区和接待员浮标的位置仍无画面证据（演示从接待员附近开始），保持 None。
     # 现有 ride_nav_first 即「相关活动地点」右侧详情显示的四冠街金融区赛道标题。
-    # 06 与非奖励的 09 同名同圈数，需另有证据（如奖励栏）区分，页面与区域待截图确认。
+    # 06 与非奖励的 09 同名同圈数：赛前 2/3 须见到「奖励预览」。演示中没有 06 未解锁的画面。
+    # 06（蓝色护栏）、10（青绿护栏）的护栏识别在回放中大段丢失，赛中识别未通过，race_ready 保持 False。
     6: _pending('06', nav_title='ride_nav_first', nav_title_box=(1360, 25, 1749, 102),
-                extra=(('ride_reward_06', None),)),
-    8: _pending('08'),
-    # 非奖励的 02 只有 1 圈，赛前 1/3 已核对「圈数 2」，不需额外证据。
-    10: _pending('10'),
+                stage_box=STAGE_BOX, detail=(('ride_reward_preview', REWARD_PREVIEW_BOX),), locked=''),
+    # 08 的护栏与 07 同为橙黄色，赛中识别、首圈过线和结算已按 #28 演示回放核对。
+    8: _pending('08', stage_box=STAGE_BOX, race_ready=True),
+    # 非奖励的 02 只有 1 圈：赛前 1/3 须见到选中行「圈数 2」的数字 2。
+    10: _pending('10', stage_box=STAGE_BOX, extra=(('ride_stage_laps2', LAPS2_BOX),)),
 }
 
 
@@ -119,8 +130,8 @@ def of(task):
 def missing(track, exists, nav=True):
     """列出该赛道缺的模板或未知区域。exists(key) 判断不带前缀的模板是否已加载。"""
     ev = EVIDENCE[track.id]
-    keys = (ev.stage, ev.map, ev.chosen, *(k for k, _ in ev.extra))
-    boxes = [('赛前选中行位置', ev.stage_box), *((k + ' 位置', b) for k, b in ev.extra)]
+    keys = (ev.stage, ev.map, ev.chosen, *(k for k, _ in ev.extra + ev.detail))
+    boxes = [('赛前选中行位置', ev.stage_box), *((k + ' 位置', b) for k, b in ev.extra + ev.detail)]
     if nav:
         keys = (ev.nav_row, ev.nav_title, ev.nav_district, *ev.floating) + keys
         boxes[:0] = [('活动地点列表位置', ev.nav_row_box), ('接待员赛道名位置', ev.floating_box)]
@@ -132,11 +143,19 @@ def readiness(config, exists):
     track, reason = selected(config)
     if reason:
         return None, reason
-    # 07 的导航模板沿用原流程：由 riding_nav.NEEDS 在需要导航时检查，可从赛前页直接启动。
-    lost = missing(track, exists, nav=track is not DEFAULT)
+    # 导航证据只在需要从活动地点列表传送时检查：07 由 riding_nav.NEEDS 检查，
+    # 其他赛道缺位置时由 riding_nav 在列表页停止。各赛道都可从接待员附近或赛前页启动。
+    lost = missing(track, exists, nav=False)
     if lost:
         return track, f'缺少赛道 {track.code}（{track.title}）的已授权模板或位置：{"、".join(lost)}；未操作'
     return track, None
+
+
+def nav_gaps(track):
+    """从活动地点列表传送到该赛道还缺的画面位置；空表示可以导航。"""
+    ev = EVIDENCE[track.id]
+    return [name for name, box in (('活动地点列表位置', ev.nav_row_box), ('接待员赛道名位置', ev.floating_box))
+            if box is None]
 
 
 def preflight(config, features, frame):

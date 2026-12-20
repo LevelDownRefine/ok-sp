@@ -21,12 +21,15 @@ HUD = ('laps', 'time', 'hoof', 'shift')
 
 
 def complete(track, race_ready=False):
-    """测试用：假定维护者已补齐该赛道的模板和位置（与 07 同位置）。"""
+    """测试用：假定已补齐该赛道的导航位置（与 07 同位置）。"""
     base = EVIDENCE[7]
     ev = EVIDENCE[track.id]
-    return replace(ev, nav_row_box=base.nav_row_box, floating_box=base.floating_box,
-                   stage_box=base.stage_box, extra=tuple((k, (0, 0, 1920, 1080)) for k, _ in ev.extra),
-                   race_ready=race_ready)
+    return replace(ev, nav_row_box=base.nav_row_box, floating_box=base.floating_box, race_ready=race_ready)
+
+
+# 各赛道区分同名非奖励条目的额外证据（不含 ride_ 前缀），按页给出。
+PAGE1 = {6: (), 7: (), 8: (), 10: ('stage_laps2',)}
+PAGE2 = {6: ('reward_preview',), 7: (), 8: (), 10: ()}
 
 
 def task(name=None, **config):
@@ -74,23 +77,38 @@ class TrackTableTests(unittest.TestCase):
         track, reason = riding_tracks.readiness({}, lambda key: key != 'ride_map')
         self.assertIn('ride_map', reason)
 
-    def test_readiness_names_missing_templates_for_each_pending_track(self):
+    def test_readiness_names_missing_templates_for_each_track(self):
         for track in REWARD:
             if track is DEFAULT:
                 continue
-            found, reason = riding_tracks.readiness({OPTION: track.name}, ALL)
+            # 赛前三页证据已齐：可从接待员附近或赛前页启动；导航位置缺失由列表页停止。
+            self.assertEqual(riding_tracks.readiness({OPTION: track.name}, ALL), (track, None))
+            self.assertIn('活动地点列表位置', riding_tracks.missing(track, ALL))
+            self.assertEqual(riding_tracks.nav_gaps(track), ['活动地点列表位置', '接待员赛道名位置'])
+            found, reason = riding_tracks.readiness({OPTION: track.name}, lambda key: False)
             self.assertIs(found, track)
             self.assertIn(f'缺少赛道 {track.code}', reason)
-            self.assertIn('活动地点列表位置', reason)
-            found, reason = riding_tracks.readiness({OPTION: track.name}, lambda key: False)
-            self.assertIn(f'ride_map_{track.code}', reason)
-            self.assertIn(f'ride_chosen_{track.code}', reason)
-            # 负对照：补齐后不再报缺。
+            for key in (f'ride_stage_{track.code}', f'ride_map_{track.code}', f'ride_chosen_{track.code}'):
+                self.assertIn(key, reason)
             with patch.dict(EVIDENCE, {track.id: complete(track)}):
-                self.assertEqual(riding_tracks.readiness({OPTION: track.name}, ALL), (track, None))
-        self.assertIn('ride_reward_06', riding_tracks.readiness({OPTION: '四冠街金融区'}, ALL)[1])
+                self.assertEqual(riding_tracks.nav_gaps(track), [])
+        for tid, key in ((6, 'ride_reward_preview'), (10, 'ride_stage_laps2')):
+            reason = riding_tracks.readiness({OPTION: TRACKS[tid].name}, lambda k, key=key: k != key)[1]
+            self.assertIn(key, reason)
         # 06 的详情标题沿用已授权的 ride_nav_first。
         self.assertNotIn('ride_nav_title_06', riding_tracks.missing(TRACKS[6], lambda k: k == 'ride_nav_first'))
+
+    def test_recorded_evidence_boxes(self):
+        # 赛前三页位置取自 #28 演示，与 07 同一控件；非奖励同名条目各有区分证据。
+        for track in REWARD:
+            ev = EVIDENCE[track.id]
+            self.assertEqual(ev.stage_box, riding_tracks.STAGE_BOX)
+            self.assertEqual(riding_tracks.missing(track, ALL, nav=False), [])
+        self.assertEqual(EVIDENCE[6].detail, (('ride_reward_preview', riding_tracks.REWARD_PREVIEW_BOX),))
+        self.assertEqual(EVIDENCE[10].extra, (('ride_stage_laps2', riding_tracks.LAPS2_BOX),))
+        self.assertEqual([t.code for t in REWARD if EVIDENCE[t.id].race_ready], ['07', '08'])
+        self.assertEqual({t.code: EVIDENCE[t.id].locked for t in REWARD},
+                         {'06': '', '07': '', '08': 'ride_locked_08', '10': 'ride_locked_10'})
 
 
 @unittest.skipIf(np is None, '需要 OK 便携包视觉库')
@@ -119,10 +137,10 @@ class SetupPageTests(unittest.TestCase):
         with patch.dict(EVIDENCE, patched):
             for track in REWARD:
                 code = '' if track is DEFAULT else '_' + track.code
-                extra = ('reward_06',) if track.code == '06' else ()
-                view = self.menu(track, 'stage'+code, 'select', 'first', 'confirm', *extra)
+                view = self.menu(track, 'stage'+code, 'select', 'first', 'confirm', *PAGE1[track.id])
                 self.assertEqual(view['label'], '确认' + track.name)
-                self.assertEqual(self.menu(track, 'map'+code, 'second', 'confirm')['page'], 'setup')
+                self.assertEqual(self.menu(track, 'map'+code, 'second', 'confirm', *PAGE2[track.id])['page'],
+                                 'setup')
                 for other in REWARD:
                     if other is track:
                         continue
@@ -135,44 +153,76 @@ class SetupPageTests(unittest.TestCase):
                         self.assertIn(other.title, wrong['label'])
 
     def test_wrong_track_on_real_evidence(self):
-        # 只用现有模板：选 06 时出现 07 的赛前页，开赛前停止。
-        for page in ('map', 'chosen'):
-            view = self.menu(TRACKS[6], page, 'second', 'final', 'confirm', 'ready')
+        # 选 06 时出现 07 或 08 的赛前页，开赛前停止。
+        for page in ('map', 'chosen', 'map_08', 'chosen_08', 'stage_10'):
+            view = self.menu(TRACKS[6], page, 'select', 'second', 'final', 'confirm', 'ready')
             self.assertEqual(view['page'], 'stuck')
+            self.assertNotIn('click', view)
             self.assertIn('与所选四冠街金融区赛道不符', view['label'])
+
+    def test_same_name_evidence_required(self):
+        # 10 与 1 圈的 02 同名：第 1 页缺数字 2 时不确认。
+        base = ('stage_10', 'select', 'first', 'confirm')
+        self.assertEqual(self.menu(TRACKS[10], *base), {'page': 'unknown'})
+        view = self.menu(TRACKS[10], *base, 'stage_laps2')
+        self.assertEqual(view['verified'], 10)
+        # 06 与无奖励的 09 同名同圈：第 2 页缺「奖励预览」时不确认。
+        self.assertNotIn('verified', self.menu(TRACKS[6], 'stage_06', 'select', 'first', 'confirm'))
+        self.assertEqual(self.menu(TRACKS[6], 'map_06', 'second', 'confirm'), {'page': 'unknown'})
+        self.assertEqual(self.menu(TRACKS[6], 'map_06', 'second', 'confirm', 'reward_preview')['verified'], 6)
+        # 没有同名条目的 07、08 不带标记，行为不变。
+        self.assertNotIn('verified', self.menu(TRACKS[8], 'map_08', 'second', 'confirm'))
+
+    def test_page_three_needs_same_name_evidence_from_this_run(self):
+        for tid in (6, 10):
+            track = TRACKS[tid]
+            with patch.dict(EVIDENCE, {tid: complete(track, race_ready=True)}):
+                seen = (f'chosen_{track.code}', 'final', 'ready')
+                view = _menu(self.frame, lambda n, *a: (1500, 950) if n in seen else None, track)
+                self.assertEqual(view['page'], 'stuck')
+                self.assertIn('请从赛前第 1 页启动', view['label'])
+                self.assertNotIn('click', view)
+                view = _menu(self.frame, lambda n, *a: (1500, 950) if n in seen else None, track, verified=True)
+                self.assertEqual(view['label'], '使用当前骑手和坐骑')
+        # 06、10 的赛中识别尚未通过回放：即使核对过也不开赛。
+        for tid in (6, 10):
+            seen = (f'chosen_{TRACKS[tid].code}', 'final', 'ready')
+            view = _menu(self.frame, lambda n, *a: (1500, 950) if n in seen else None, TRACKS[tid], verified=True)
+            self.assertIn('赛中识别尚未按该赛道验证', view['label'])
 
     def test_missing_evidence_never_clicks(self):
         for track in REWARD:
             if track is DEFAULT:
                 continue
-            seen = [f'{k}_{track.code}' for k in ('stage', 'reward')] + ['select', 'first', 'confirm']
-            self.assertEqual(self.menu(track, *seen), {'page': 'unknown'})
-        # 06 与 09 同名：缺少区分证据时不确认第 1 页。
-        with patch.dict(EVIDENCE, {6: complete(TRACKS[6])}):
-            self.assertEqual(self.menu(TRACKS[6], 'stage_06', 'select', 'first', 'confirm')['page'], 'unknown')
-            self.assertEqual(self.menu(TRACKS[6], 'stage_06', 'select', 'first', 'confirm',
-                                       'reward_06')['page'], 'setup')
+            for need in (('select', 'first', 'confirm', 'stage_laps2'), ('second', 'confirm', 'reward_preview'),
+                         ('final', 'ready')):
+                # 按钮和区分证据都在，但所选赛道自己的赛道名未命中：不点击。
+                self.assertEqual(self.menu(track, *need), {'page': 'unknown'})
+        with patch.dict(EVIDENCE, {10: replace(EVIDENCE[10], extra=(('ride_stage_laps2', None),))}):
+            self.assertEqual(self.menu(TRACKS[10], 'stage_10', 'select', 'first', 'confirm', 'stage_laps2'),
+                             {'page': 'unknown'})
 
     def test_locked_track_stops_with_reason(self):
-        for track in REWARD:
-            if track is DEFAULT:
-                continue
-            with patch.dict(EVIDENCE, {track.id: complete(track)}):
-                code = '_' + track.code
-                view = self.menu(track, 'locked'+code, 'stage'+code, 'select', 'first', 'confirm', 'reward_06')
-                self.assertEqual(view['page'], 'stuck')
-                self.assertIn('未解锁', view['label'])
-                self.assertNotIn('click', view)
-                self.assertEqual(self.menu(track, 'stage'+code, 'select', 'first', 'confirm',
-                                           'reward_06')['page'], 'setup')
+        for track in (TRACKS[8], TRACKS[10]):
+            code = '_' + track.code
+            view = self.menu(track, 'locked'+code, 'stage'+code, 'select', 'first', 'confirm', *PAGE1[track.id])
+            self.assertEqual(view['page'], 'stuck')
+            self.assertIn('未解锁', view['label'])
+            self.assertNotIn('click', view)
+            self.assertEqual(self.menu(track, 'stage'+code, 'select', 'first', 'confirm',
+                                       *PAGE1[track.id])['page'], 'setup')
+        # 其他赛道的未解锁提示（如选 08 时列表中 10 未解锁）不影响所选赛道。
+        self.assertEqual(self.menu(TRACKS[8], 'locked_10', 'stage_08', 'select', 'first', 'confirm')['page'],
+                         'setup')
 
     def test_unverified_race_stops_before_start(self):
-        with patch.dict(EVIDENCE, {8: complete(TRACKS[8])}):
-            view = self.menu(TRACKS[8], 'chosen_08', 'final', 'ready')
+        for tid in (6, 10):
+            view = self.menu(TRACKS[tid], f'chosen_{TRACKS[tid].code}', 'final', 'ready')
             self.assertEqual(view['page'], 'stuck')
             self.assertNotIn('click', view)
-        with patch.dict(EVIDENCE, {8: complete(TRACKS[8], race_ready=True)}):
-            self.assertEqual(self.menu(TRACKS[8], 'chosen_08', 'final', 'ready')['page'], 'setup')
+        self.assertEqual(self.menu(TRACKS[8], 'chosen_08', 'final', 'ready')['page'], 'setup')
+        with patch.dict(EVIDENCE, {8: complete(TRACKS[8])}):
+            self.assertEqual(self.menu(TRACKS[8], 'chosen_08', 'final', 'ready')['page'], 'stuck')
 
     def test_invalid_setting_stops(self):
         self.assertEqual(self.menu(None, 'stage', 'select', 'first', 'confirm')['page'], 'stuck')
@@ -191,10 +241,27 @@ class PlayerTrackTests(unittest.TestCase):
     def test_race_only_for_verified_track(self):
         self.assertIn('keys', self.step(Player(), task('白日大道教堂北区'), *HUD))
         self.assertIn('keys', self.step(Player(), task(), *HUD))
-        for name in ('四冠街金融区', '四冠街公司分部', '莫戈街桥前区', '不存在'):
+        self.assertIn('keys', self.step(Player(), task('四冠街公司分部'), *HUD))
+        for name in ('四冠街金融区', '莫戈街桥前区', '不存在'):
             view = self.step(Player(), task(name), *HUD)
             self.assertEqual(view['page'], 'stuck')
             self.assertNotIn('keys', view)
+
+    def test_player_remembers_same_name_evidence(self):
+        for tid, pages in ((10, (('stage_10', 'select', 'first', 'confirm', 'stage_laps2'),)),
+                           (6, (('map_06', 'second', 'confirm', 'reward_preview'),))):
+            track = TRACKS[tid]
+            final = ('title', f'chosen_{track.code}', 'final', 'ready')
+            with patch.dict(EVIDENCE, {tid: complete(track, race_ready=True)}):
+                player = Player()
+                self.assertEqual(self.step(player, task(track.name), *final)['page'], 'stuck')
+                for seen in pages:
+                    view = self.step(player, task(track.name), 'title', *seen)
+                    self.assertEqual(view['page'], 'setup')
+                    self.assertNotIn('verified', view)
+                self.assertEqual(self.step(player, task(track.name), *final)['label'], '使用当前骑手和坐骑')
+                # 换了设置的赛道不能沿用。
+                self.assertEqual(self.step(Player(), task(track.name), *final)['page'], 'stuck')
 
     def test_player_uses_setting(self):
         seen = ('title', 'map', 'second', 'confirm')
@@ -231,7 +298,8 @@ class NavigationTrackTests(unittest.TestCase):
         # 默认 07 的证据齐全，但选的是 08：不能传送到 07。
         self.hits.update({'ride_nav_target': (239, 330), 'ride_nav_chosen': (1572, 62),
                           'ride_nav_district': (1480, 134)})
-        self.assertIsNone(self.nav(task(target.name)))
+        with self.assertRaisesRegex(RuntimeError, '未传送'):
+            self.nav(task(target.name))
         with patch.dict(EVIDENCE, {8: complete(target)}):
             self.assertIsNone(self.nav(task(target.name)))
             self.hits['ride_nav_target_08'] = (239, 330)
@@ -243,10 +311,20 @@ class NavigationTrackTests(unittest.TestCase):
             self.hits['ride_nav_district_08'] = (1480, 134)
             self.assertEqual(self.nav(task(target.name)), ('travel', (1617, 989)))
 
+    def test_unknown_list_position_stops_before_any_click(self):
+        for track in REWARD:
+            if track is DEFAULT:
+                continue
+            self.hits[f'ride_nav_target_{track.code}'] = (239, 330)
+            with self.assertRaisesRegex(RuntimeError, '活动地点列表位置.*未传送'):
+                self.nav(task(track.name))
+        # 07 的列表位置已知，不因此停止。
+        self.hits.update({'ride_nav_target': (239, 330), 'ride_nav_first': (1539, 62)})
+        self.assertEqual(self.nav(task()), ('course', (239, 330)))
+
     def test_06_detail_title_uses_existing_template(self):
         self.hits.update({'ride_nav_first': (1539, 62), 'ride_nav_target_06': (239, 330),
                           'ride_nav_district_06': (1480, 134)})
-        self.assertIsNone(self.nav(task('四冠街金融区')))  # 列表位置未知
         with patch.dict(EVIDENCE, {6: complete(TRACKS[6])}):
             self.assertEqual(self.nav(task('四冠街金融区')), ('travel', (1617, 989)))
             self.hits['ride_nav_chosen'] = (1572, 62)
