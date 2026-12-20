@@ -237,6 +237,8 @@ class PendingRecordsDialog(QDialog):
                                             lease_manager=self.lease_manager)
         except PendingArchiveError as error:
             message = '未归档：' + str(error)
+        except OSError as error:  # 兜底：归档函数已把文件错误转为 PendingArchiveError，这里只防界面崩溃
+            message = f'未归档：出现文件错误（{type(error).__name__}），保护以原位记录和保护标记为准；请刷新后核对。'
         else:
             message = (f'已归档 {result.file_name}，原记录保存为 {ARCHIVE_DIR_NAME}/{result.archived_name}。'
                        '这不代表到账。')
