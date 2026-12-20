@@ -12,7 +12,7 @@ def scene(kind, progress=None, tier=None):
 
 
 class HotelFlowTests(unittest.TestCase):
-    def simulate(self, scenes, *, count=5, lose_on_move=False, config=None):
+    def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, screenshot=None):
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
         actions = []
@@ -23,6 +23,8 @@ class HotelFlowTests(unittest.TestCase):
             sleep=lambda n: now.__setitem__(0, now[0]+n),
             check_exit_policy=lambda: None, info_set=Mock(),
         )
+        if screenshot is not None:
+            task.screenshot = screenshot
         def check():
             if lose_on_move and now[0] > .8:
                 raise RuntimeError('lost focus')
@@ -104,6 +106,18 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions,['left_small','w'])
         _, actions = self.simulate([turn]*4+[door]+[scene('paid')]*2, count=1)
         self.assertEqual(actions,['left_small'])
+
+    def test_stop_hands_raw_frame_to_task_screenshot(self):
+        """ok-script 保存时会经 screenshot_processor 遮挡；这里预先遮挡会遮两次。"""
+        paid = scene('paid')
+        shot = Mock()
+        msg, _ = self.simulate([paid], screenshot=shot)
+        self.assertIn('停止', msg)
+        shot.assert_called_once()
+        self.assertEqual(shot.call_args.kwargs['name'], '旅馆待接手')
+        # 交出的是本流程读到的帧对象本身（测试帧为元组，预先遮挡会改成数组或报错）。
+        self.assertIn(shot.call_args.kwargs['frame'], (paid, scene('unknown')))
+        self.assertIs(type(shot.call_args.kwargs['frame']), tuple)
 
     def test_walking_budget_resets_only_in_new_room(self):
         msg, actions = self.simulate([scene('door',(1,10),'I')]*3)

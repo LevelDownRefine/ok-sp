@@ -193,8 +193,24 @@ class BarPrivacyTests(unittest.TestCase):
         # ok-script 的 to_pil_image 与模板截图都传入 frame.copy()。
         self.assertEqual(visible_marks(processor(frame.copy())), 0)
         self.assertIsNone(private_screenshot(None))
-        # 已遮挡的副本再次经过处理器（任务保存时先遮挡、ok-script 再处理一次）仍无漏出。
+        # 已遮挡的副本再次经过处理器仍无漏出（只看隐私；保留内容见 test_ok_script_save_path_masks_once_and_keeps_center 与诊断调用点测试）。
         self.assertEqual(visible_marks(processor(private_screenshot(frame))), 0)
+
+    def test_ok_script_save_path_masks_once_and_keeps_center(self):
+        """Codex 用例：3840×2160 居中 1920×1080 画面按 ok-script 路径只处理一次。
+
+        原始帧交给 task.screenshot，ok-script 的 Screenshot.to_pil_image 调用
+        processor(frame.copy()) 一次；身份区 0 漏出，画面中心 (1920, 1080) 保留。
+        已遮挡的副本再处理会把遮罩当成暗带、外包变大，所以诊断调用点只交原始帧。"""
+        from src.config import build_config
+        processor = build_config('test.exe')['screenshot_processor']
+        area = (960, 540, 1920, 1080)
+        frame = marked((3840, 2160), area, seed=12)
+        raw = frame.copy()
+        out = processor(frame.copy())
+        self.assertEqual(visible_marks(out), 0)
+        self.assertTrue(np.array_equal(out[1080, 1920], raw[1080, 1920]))
+        self.assertTrue(np.array_equal(frame, raw))
 
     def test_gray_frames(self):
         frame = marked((1920, 1200), (0, 60, 1920, 1080), 11)[..., 0].copy()

@@ -8,7 +8,6 @@ from src.daily_flow.modules import combat, hotel_cards, hotel_difficulty, hotel_
 from src.daily_flow.modules.hotel_progress import HotelProgress
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.template_match import Feature, unique_hit
-from src.vision import private_screenshot
 
 ROOM_WALK_SECONDS = 8.
 WALK_SECONDS = 6.
@@ -160,7 +159,8 @@ def run_hotel(task, native, lease, journal):
         save = getattr(task, 'screenshot', None)
         if callable(save):
             guard()
-            save(name='旅馆待接手', frame=private_screenshot(frame))
+            # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
+            save(name='旅馆待接手', frame=frame)
         return message
 
     def propose(frame, hit, raw, reason):
