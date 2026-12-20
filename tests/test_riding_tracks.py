@@ -282,9 +282,6 @@ class NavigationTrackTests(unittest.TestCase):
         self.assertIsNone(self.nav(reader))  # 未补位置时不前进
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class FreshFeatureSet:
     """模拟 OK 3.0.26 的 FeatureSet：未经 check_size(frame) 时一律找不到模板。"""
@@ -342,15 +339,21 @@ class PreflightTests(unittest.TestCase):
             self.default_config, self.config_type, self.config_description = {}, {}, {}
 
         started = []
+        features = FreshFeatureSet(self.default_names())
+        executor = type('Executor', (), {'feature_set': features})()
+        # 真实 ok-script 的 BaseTask.executor 是只读属性，用局部属性替身而不是赋值。
+        self.enterContext(patch.object(module.RidingTask, 'executor', property(lambda _: executor), create=True))
         with patch.object(module.BaseTask, '__init__', base_init), patch.object(module, 'icon', return_value=None), \
                 patch.object(module._ActivityTask, 'run', lambda self: started.append(self.templates)):
             task = module.RidingTask()
             task.config = {**task.default_config, '领取次数': 0}
-            features = FreshFeatureSet(self.default_names())
-            task.executor = type('Executor', (), {'feature_set': features})()
             task.next_frame = lambda: object()
             task.info_set = lambda *args: None
             task.log_info = lambda *args, **kwargs: None
             task.run()
         self.assertTrue(features.sized)
         self.assertEqual(len(started), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
