@@ -76,3 +76,82 @@ class FrameGate:
             return viewport.normalize(frame, anchor)
         from src.resolution import normalize_frame
         return normalize_frame(frame)
+
+
+class ContentAreaTracker:
+    """有效画面（黑边）稳定性判断（#48）。
+
+    每帧用 src.resolution.detect_content_area 取候选区域；同一客户区下连续
+    stable_frames 个新帧得到相同区域才采用，返回 Viewport。单帧暗场、无法判断、
+    区域或客户区尺寸变化都会立即作废已采用的区域并让 epoch 加一，此前取得的目标
+    （记下当时的 epoch）随之失效，须重新取得连续稳定帧。返回 None 时不得输入，
+    原因见 reason。本类只判断区域，是否允许输入仍由 Viewport.input_reason 决定。
+    """
+
+    STABLE_FRAMES = 3
+
+    def __init__(self, stable_frames=STABLE_FRAMES):
+        if type(stable_frames) is not int or stable_frames < 2:
+            raise ValueError('stable_frames 至少为 2，单帧不能决定有效画面')
+        self.stable_frames = stable_frames
+        self.viewport = None
+        self.epoch = 0
+        self.reason = '尚未取得画面'
+        self._candidate = None
+        self._count = 0
+        self._frame = None
+        self._time = None
+
+    def _drop(self, reason):
+        if self.viewport is not None:
+            self.viewport = None
+            self.epoch += 1
+        self.reason = reason
+
+    def observe(self, frame: Any, executor: Any = None):
+        """处理一帧新画面，返回已稳定的 Viewport 或 None。重复或过期画面不计数。"""
+        stamp = getattr(executor, '_last_frame_time', None)
+        if stamp is not None:
+            if not isinstance(stamp, (int, float)) or stamp <= 0 or (
+                    self._time is not None and stamp <= self._time):
+                self.reason = '重复或过期画面，不计入有效画面判断'
+                return None
+            self._time = stamp
+        elif frame is None or frame is self._frame:
+            self.reason = '未取得新画面，不计入有效画面判断'
+            return None
+        self._frame = frame
+        from src.resolution import Viewport, detect_content_area
+        area, reason = detect_content_area(frame)
+        client = tuple(int(n) for n in getattr(frame, 'shape', ())[:2][::-1])
+        if area is not None:
+            try:
+                Viewport(client, area)
+            except RuntimeError as e:
+                area, reason = None, str(e)
+        if area is None:
+            self._candidate, self._count = None, 0
+            self._drop(reason)
+            return None
+        key = (client, area)
+        if key == self._candidate:
+            self._count += 1
+        else:
+            self._candidate, self._count = key, 1
+        waiting = f'有效画面 {area} 已连续 {self._count}/{self.stable_frames} 帧，等待稳定'
+        if self.viewport is not None and (self.viewport.client, self.viewport.area) != key:
+            old = self.viewport
+            self._drop(f'有效画面由 {old.area}@{old.client} 变为 {area}@{client}，旧目标作废；{waiting}')
+        elif self._count < self.stable_frames:
+            self.reason = waiting
+        if self._count < self.stable_frames:
+            return None
+        if self.viewport is None:
+            self.viewport = Viewport(client, area)
+            self.epoch += 1
+        self.reason = None
+        return self.viewport
+
+    def valid(self, epoch) -> bool:
+        """在 epoch 时取得的目标是否仍可使用。"""
+        return self.viewport is not None and epoch == self.epoch
