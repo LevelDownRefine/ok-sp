@@ -107,6 +107,10 @@ class Harness:
         # size：客户区尺寸，原始截图按此缩放后由 FrameGate 归一化；reuse：同一 Scene 对象复用同一原始截图对象。
         self.size, self.reuse, self.raws = tuple(size), reuse, {}
         self.last_scene = None
+        # 截图前调用，可模拟截图本身耗时（推进假时钟）。
+        self.on_capture = None
+        # 点击前调用，可模拟指针移动耗时。
+        self.before_click = None
         self.window = NS(hwnd=5)
         self.executor = NS(method=NS(hwnd_window=self.window), _last_frame_time=0,
                            feature_set=Features(self.scene_of))
@@ -136,6 +140,8 @@ class Harness:
 
     def capture(self):
         self.executor._last_frame_time += 1
+        if self.on_capture:
+            self.on_capture(self)
         if self.same_object and self.last is not None and self.submitted_at is not None:
             return self.last
         scene = self.current()
@@ -152,6 +158,8 @@ class Harness:
         return frame
 
     def click(self, key, point, guard):
+        if self.before_click:
+            self.before_click(self)
         guard()
         self.inputs.append((key, point))
         if self.submitted_at is None:
@@ -168,6 +176,9 @@ class Harness:
                 acquire_window_lease() as lease:
             return run_activity(self.task, self.native, lease, NS(assert_clear=Mock()), 'vine',
                                 self.make_player, ())
+
+    def rereads_seen(self):
+        return sum(1 for c in self.task.info_set.call_args_list if c.args[0] == '重新识别')
 
     def statuses(self):
         return [c.args[1] for c in self.task.info_set.call_args_list if c.args[0] == '牌局状态']
@@ -384,6 +395,113 @@ class ReviewFollowUpTests(unittest.TestCase):
                 h = Harness(self, after)
                 h.run()
                 self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
+
+
+class LateConfirmationTests(unittest.TestCase):
+    """维护者复核：新手牌确认总期限（提交后 18 秒 + 2 秒）不能因识别成功而失效。"""
+
+    def late_run(self, first_candidate_at, confirm_at=None):
+        """17.7 秒起不同候选逐帧交替（每份都重新起算确认窗口），first_candidate_at 起才是稳定的新手牌；
+        confirm_at 给出时，首份稳定候选之后的下一次截图拖到该时刻才返回。"""
+        good = dict(AFTER, d3=.9)
+        others, served = [], []
+
+        def after(t):
+            if t < 17.7:
+                return Scene()
+            if t < first_candidate_at:
+                others.append(t)
+                return Scene(H2 if len(others) % 2 else H0[3:]+('6R', '5B', '2G'), (), good)
+            served.append(t)
+            return Scene(H1, (), good)
+        h = Harness(self, after)
+
+        def slow(h):
+            if confirm_at is not None and len(served) == 1 and h.clock.now - h.submitted_at < confirm_at:
+                h.clock.now = h.submitted_at + confirm_at
+        h.on_capture = slow
+        return h, h.run(), served
+
+    def test_confirmation_arriving_after_deadline_is_not_accepted(self):
+        h, result, served = self.late_run(19.8, confirm_at=20.2)
+        self.assertGreaterEqual(len(served), 2, result)
+        self.assertGreaterEqual(served[0], 19.8)
+        self.assertGreaterEqual(served[1], 20.2)
+        self.assertEqual(h.inputs, [DISCARD_CLICK])
+        self.assertIn('停止', result)
+
+    def test_confirmation_inside_deadline_still_continues(self):
+        h, result, served = self.late_run(19.0)
+        self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
+        self.assertLess(served[-1], 20)
+
+    def test_click_guard_rechecks_deadline_after_pointer_move(self):
+        def after(t):
+            return Scene(H1, (), dict(AFTER, d3=.9)) if t >= 19.0 else (Scene() if t < 17.7 else Scene(H2, (), dict(AFTER, d3=.9)))
+        h = Harness(self, after)
+
+        def slow(h):
+            if h.submitted_at is not None and h.clock.now - h.submitted_at < 20.05:
+                h.clock.now = h.submitted_at + 20.05
+        h.before_click = lambda h: h.submitted_at is not None and slow(h)
+        with self.assertRaisesRegex(RuntimeError, '超过提交后 20 秒'):
+            h.run()
+        self.assertEqual(h.inputs, [DISCARD_CLICK])
+
+    def test_generic_reread_cannot_accept_a_late_frame(self):
+        # 数字持续读不出，从原等待落入通用重读；重读中首次读全，下一次截图 20.2 秒才返回。
+        for late in (True, False):
+            with self.subTest(late=late):
+                readable = []
+
+                def after(t):
+                    if t < 3:
+                        return Scene()
+                    if t >= 19.3:
+                        readable.append(t)
+                        return Scene(H1, (), dict(AFTER, d3=.9))
+                    return Scene(H1, (), AFTER_NO_D)
+                h = Harness(self, after)
+
+                def slow(h):
+                    if late and len(readable) == 1 and h.clock.now - h.submitted_at < 20.2:
+                        h.clock.now = h.submitted_at + 20.2
+                h.on_capture = slow
+                result = h.run()
+                self.assertGreater(len(readable), 1)
+                self.assertGreater(h.rereads_seen(), 0)
+                if late:
+                    self.assertEqual(h.inputs, [DISCARD_CLICK])
+                    self.assertIn('停止', result)
+                else:
+                    self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
+
+    def test_generic_reread_stops_at_deadline_even_with_rereads_left(self):
+        # 数字一直读不出，且重识别次数设为 5：过了提交后 20 秒不再继续重读。
+        h = Harness(self, lambda t: Scene() if t < 3 else Scene(H1, (), AFTER_NO_D))
+        h.task.vine_retry = {'红藤重新识别次数': 5}
+        result = h.run()
+        self.assertEqual(h.inputs, [DISCARD_CLICK])
+        self.assertIn('超过提交后 20 秒', result)
+        self.assertLess(h.clock.now - h.submitted_at, 20.7)
+
+    def test_reached_counter_review_does_not_blur_a_clear_counter(self):
+        # 等待中复核已到第 3 档后，清晰的 d3 .90 与错误的 d2 .80 仍按原阈值唯一读出 3。
+        # 原阈值固定为主线的 .84，使本用例不随 #37 的阈值调整改变含义。
+        real = vine._one
+        checker = SizeCrossCheckTests()
+
+        def read(marks):
+            player = vine.Player()
+            player.counter_pass = 3
+            with patch.object(vine, '_one', side_effect=lambda hit, keys, prefix, region, threshold:
+                              real(hit, keys, prefix, region, .84)):
+                return checker.step(Scene(H1, (), marks), player)
+        state = read(dict(AFTER, d3=.9, d2=.8))
+        self.assertEqual((state.get('page'), state.get('discards')), ('hand', 3))
+        # 原阈值读不出时仍可用复核档位；两档都含多个数字时拒绝。
+        self.assertEqual(read(AFTER).get('discards'), 3)
+        self.assertEqual(read(dict(AFTER, d3=.81, d2=.80)).get('reason'), '出牌或弃牌剩余次数未读全')
 
 
 class SizeCrossCheckTests(unittest.TestCase):

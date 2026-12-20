@@ -22,7 +22,8 @@ KEYS = ('title', 'rose', 'challenge', 'start', 'goal', 'blank', 'shop', 'next',
 # size，数值与按钮数字重读下限相同但不是同一判断；仅在 OCR 不给出其他数字、牌桌标志齐全、
 # 八张布局读全且 9/11 张布局读不出时才按 8 张处理，不改全局阈值。
 SIZE_EDGE = .79
-# 已提交后等待新手牌时，外层只对按钮数字逐档复核（counter_pass），下限同原重读，且不高于原阈值。
+# 已提交后等待新手牌时，外层只对按钮数字逐档复核（counter_pass），下限同原重读，且不高于原阈值；
+# 每帧先按原阈值读，读不出唯一数字才用复核档位。
 COUNTER_FLOOR = .79
 # Player.step 的按钮数字未读全原因；外层据此在已提交后的等待中归为「剩余次数未确认」。
 COUNTER_REASON = '出牌或弃牌剩余次数未读全'
@@ -32,12 +33,18 @@ NEEDS = tuple('vine_' + k for k in (
 
 
 def _one(hit, keys, prefix, region, threshold):
-    found = [v for v in keys if hit(prefix+str(v), *region, threshold=threshold)]
-    # 未选牌的最后一次出牌。旧模板有光标重叠，另用同格无遮挡的“1”复核。
-    # 新旧模板命中同一数字只计一次；与 2～4 同时命中仍拒绝该帧。
-    if prefix == 'p' and 1 not in found and hit('p1_clear', 1235, 673, 1265, 710, threshold=.94):
-        found.append(1)
-    return found[0] if len(found) == 1 else None
+    def read(**relax):
+        found = [v for v in keys if hit(prefix+str(v), *region, threshold=threshold, **relax)]
+        # 未选牌的最后一次出牌。旧模板有光标重叠，另用同格无遮挡的“1”复核。
+        # 新旧模板命中同一数字只计一次；与 2～4 同时命中仍拒绝该帧。
+        if prefix == 'p' and 1 not in found and hit('p1_clear', 1235, 673, 1265, 710, threshold=.94):
+            found.append(1)
+        return found[0] if len(found) == 1 else None
+    value = read()
+    # 已提交后的等待复核档位只在原阈值读不出唯一数字时再试，不能把原阈值下唯一的读数变成冲突。
+    if value is None and getattr(hit, 'counter_relax', False):
+        value = read(relax=True)
+    return value
 
 
 def _text(frame, task, box):
@@ -311,7 +318,7 @@ class Player:
         if frame is None or frame.shape[:2] != (1080, 1920):
             return unknown
 
-        def match(name, *box, threshold=.90):
+        def match(name, *box, threshold=.90, relax=False):
             # 已通过牌桌多处标志后才会读到牌角和计数。仅在重新识别时逐档放宽。
             base = threshold
             if self.read_pass and len(name) == 2:
@@ -319,9 +326,10 @@ class Player:
                     threshold = max(.79, threshold - .02 * self.read_pass)
                 elif name[0] in 'rs' and name[1] in RANKS:
                     threshold = max(.785, threshold - .015 * self.read_pass)
-            if self.counter_pass and len(name) == 2 and name[0] in 'pad' and name[1].isdigit():
+            if relax and self.counter_pass and len(name) == 2 and name[0] in 'pad' and name[1].isdigit():
                 threshold = min(threshold, base, max(COUNTER_FLOOR, base - .02 * self.counter_pass))
             return hit('vine_'+name, *box, threshold=threshold)
+        match.counter_relax = bool(self.counter_pass)
 
         if match('notice', 870, 355, 1050, 469, threshold=.86):
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}

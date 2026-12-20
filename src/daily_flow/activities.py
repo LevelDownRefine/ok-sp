@@ -33,6 +33,9 @@ VINE_REDEAL_PHASES = {'count': '手牌数量未确认', 'counters': '剩余次�
 # 首份有效新手牌读数出现后，等第二张独立新帧的固定时长。只从首次候选起算，不重置、不叠加，
 # 仍受任务总超时、失焦和接管约束。
 VINE_SECOND_FRAME_SECONDS = 2.0
+# 新手牌确认的总期限（自提交起算，窗口恢复时随原等待一起重算）。超过后不接受新手牌、不再点击，
+# 不论当帧是否识别成功。
+VINE_REDEAL_DEADLINE = 18 + VINE_SECOND_FRAME_SECONDS
 
 
 def point_allowed(mode, page, point):
@@ -183,6 +186,14 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             h,w=frame.shape[:2]
             raise RuntimeError(f'活动截图 {w}×{h}，客户区 {native.size}。需要受支持的16:9尺寸，窗口重连后请重启任务。')
         return frame
+
+    def redeal_late(now):
+        return mode == 'vine' and pending_hand is not None and now-changed >= VINE_REDEAL_DEADLINE
+
+    def redeal_stop():
+        phase = VINE_REDEAL_PHASES.get(redeal_phase or 'transition')
+        return (f'新手牌确认超过提交后 {VINE_REDEAL_DEADLINE:g} 秒（{phase}，复核 {redeal_reviews} 次），'
+                f'未接受迟到画面，停止操作')
 
     def matcher(frame):
         def hit(name, x, y, r, b, threshold=.90):
@@ -399,7 +410,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     continue
                 # 桌面标志仍在，但一张牌或次数不清。重新读整帧，不沿用残缺状态。
                 starting = False
-                if rereads < reread_limit:
+                if rereads < reread_limit and not redeal_late(now):
                     rereads += 1
                     read_pass = rereads
                     task.info_set('重新识别', f"{rereads}/{reread_limit} · {state['reason']}")
@@ -412,6 +423,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                         guard()
                         # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
                         save(name='红藤未识别', frame=frame)
+                    if partial_hand and rereads < reread_limit and redeal_late(now):
+                        return redeal_stop()
                     if hand_timeout:
                         if redeal in ('count', 'second_frame'):
                             late = '超时' if redeal == 'second_frame' else ''
@@ -448,6 +461,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             hand_count = state.get('hand_size', len(state.get('cards', ())))
             if hand_count in (8, 9, 11):
                 task.vine_hand_count = hand_count
+        if mode == 'vine' and page == 'hand' and pending_hand and redeal_late(now):
+            return redeal_stop()
         if mode == 'vine' and page == 'hand' and pending_hand:
             # 结算动画中已选牌会先落下。只有对应次数扣减才是本手提交回执。
             counter, before = pending_hand
@@ -649,6 +664,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                       or (mode == 'vine' and page in ('hand', 'result', 'stage', 'challenge'))):
                     def still_on_page():
                         guard()
+                        if page == 'hand' and redeal_late(monotonic()):
+                            # 指针移动或落位复核期间越过新手牌确认期限，也不点击。
+                            raise RuntimeError(redeal_stop())
                         if loss_retry and task.config.get(RETRY_OPTION, 0) != loss_limit:
                             raise RuntimeError('失败重挑战次数已变更，未重开')
                         if getattr(native, 'point', None) is None:
