@@ -240,11 +240,13 @@ class Decision:
             self.interrupt()
             return None
         previous, self.previous = self.previous, state
-        if previous and any(state.get(k) != previous.get(k) for k in ('layout', 'timed')):
+        changed = previous and any(state.get(k) != previous.get(k) for k in ('layout', 'timed'))
+        if changed:
+            # 旧布局的未确认提示不拼到新布局；本帧作为新布局的首个样本，下一帧一致才响应。
+            # 已派发的同段提示保留，避免切换后重复响应。
             self.consumed = dict.fromkeys(self.consumed, 0)
             self.prompts = {k: v for k, v in self.prompts.items() if v[1]}
-            return None
-        for flag in tuple(self.consumed):
+        for flag in () if changed else tuple(self.consumed):
             dim = state.get(flag.replace('_ready', '_dim')) is True
             if state[flag] or not dim or now < self.locked_until.get(flag, 0):
                 self.consumed[flag] = 0
@@ -263,7 +265,7 @@ class Decision:
             if result == 'fire':
                 fire = flag
             hold |= result is not None
-        if not previous:
+        if changed or not previous:
             return None
         # 常驻提示不能证明玩家尚未锁定。只响应用户显式要求的单次开场动作。
         if self.opening:

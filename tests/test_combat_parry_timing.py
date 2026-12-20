@@ -275,6 +275,51 @@ class ParryTimingTests(unittest.TestCase):
         self.assertEqual(d.next_action(dict(base, parry=True), config, .12), 'parry')
 
 
+@unittest.skipIf(combat is None, '需要 NumPy')
+class ParryLayoutSwitchTests(unittest.TestCase):
+    """HUD 布局 0/60 切换时，旧布局证据不拼接，切换帧作为新布局首个样本。"""
+
+    def actions(self, frames_):
+        d = combat.Decision()
+        config = {combat.OPTIONAL['parry']: True, combat.ATTACK: True}
+        base = dict(page='combat', timed=True, parry=False, dodge=False,
+                    ultimate_ready=False, skill_ready=False)
+        return [(t, d.next_action(dict(base, layout=layout, parry=parry), config, t))
+                for t, layout, parry in frames_]
+
+    def parries(self, frames_):
+        return [t for t, action in self.actions(frames_) if action == 'parry']
+
+    def test_two_frame_prompt_on_switch_is_answered_in_both_directions(self):
+        for start, other in ((0, 60), (60, 0)):
+            with self.subTest(start=start, other=other):
+                steady = [(0, start, False), (.04, start, True), (.08, start, True),
+                          (.12, start, False), (.4, start, False)]
+                self.assertEqual(self.parries(steady), [.08])
+                switched = [(0, start, False), (.04, other, True), (.08, other, True),
+                            (.12, other, False), (.4, other, False)]
+                actions = self.actions(switched)
+                self.assertEqual([t for t, a in actions if a == 'parry'], [.08])
+                self.assertEqual(actions[-1], (.4, 'attack'))
+
+    def test_flash_only_on_switch_frame_is_not_a_parry(self):
+        for start, other in ((0, 60), (60, 0)):
+            with self.subTest(start=start, other=other):
+                frames_ = [(0, start, False), (.04, other, True), (.08, other, False),
+                           (.12, other, False), (.16, other, False), (.4, other, False)]
+                self.assertEqual(self.parries(frames_), [])
+
+    def test_prompt_persisting_across_switch_is_answered_once(self):
+        # 旧布局只看到一次：不与切换帧拼接，切换后下一帧一致才响应。
+        pending = [(0, 0, False), (.04, 0, True), (.08, 60, True), (.12, 60, True),
+                   (.16, 60, True), (.2, 60, False), (.24, 60, False), (.28, 60, False)]
+        self.assertEqual(self.parries(pending), [.12])
+        # 已在旧布局派发：切换后同段提示不重复响应。
+        answered = [(0, 0, False), (.04, 0, True), (.08, 0, True), (.12, 60, True),
+                    (.16, 60, True), (.2, 60, True), (.24, 60, False), (.28, 60, False)]
+        self.assertEqual(self.parries(answered), [.08])
+
+
 if __name__ == '__main__':
     for row in table():
         print(*row, sep=' | ')
