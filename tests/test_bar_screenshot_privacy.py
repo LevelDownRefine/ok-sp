@@ -1,0 +1,256 @@
+"""#48 截图隐私：带黑边或无法确认有效画面时，保存和预览副本仍遮住三处身份区。
+
+只用合成画面：在有效画面的三处身份区画满标记色，检查处理后的副本中一个标记像素都不剩；
+普通 16:9 帧与原来按整帧比例遮挡的结果逐字节相同；原始捕获帧不被改写。
+"""
+import importlib.util
+import unittest
+
+try:
+    import numpy as np
+except ModuleNotFoundError:
+    np = None
+
+from src.resolution import BASE, Viewport
+from src.vision import IDENTITY_BOXES, private_screenshot
+
+MARK = (255, 0, 255)  # 内容纹理的蓝、红通道不会同时为 255、绿为 0，能唯一识别标记
+
+
+def content(w, h, seed=0, low=30, high=230):
+    """块状随机纹理，最暗像素也亮于黑边阈值，模拟有效画面（与黑边检测测试同法）。"""
+    rng = np.random.default_rng(seed)
+    small = rng.integers(low, high, (18, 32, 3), dtype=np.uint8)
+    return small[np.arange(h) * 18 // h][:, np.arange(w) * 32 // w].copy()
+
+
+def marked(client, area, seed=0, channels=3, dark=False, fill=1.0):
+    """客户区 client 中 area 为画面、其余为带噪声的黑边，三处身份区画上标记。
+
+    dark=True 时有效画面为接近全黑的暗场；fill<1 时标记只画成稀疏的“文字”笔画。
+    """
+    w, h = client
+    rng = np.random.default_rng(seed + 1000)
+    frame = rng.integers(0, 9, (h, w, 3), dtype=np.uint8)
+    x, y, aw, ah = area
+    frame[y:y + ah, x:x + aw] = content(aw, ah, seed, *((0, 18) if dark else ()))
+    view = Viewport(client, area)
+    for box in IDENTITY_BOXES:
+        l, t, r, b = view.client_box(box)
+        region = frame[t:b, l:r]
+        if fill >= 1:
+            region[...] = MARK
+        else:
+            step = max(1, round(1 / fill))
+            region[::step, ::step] = MARK
+    if channels == 4:
+        frame = np.concatenate([frame, np.full((h, w, 1), 255, np.uint8)], axis=2)
+    return frame
+
+
+def visible_marks(frame):
+    return int(np.all(frame[..., :3] == MARK, axis=-1).sum())
+
+
+def legacy_private_screenshot(frame):
+    """origin/main（#48 第 1 阶段）的 private_screenshot 原文，作为 16:9 等价基准。"""
+    if frame is None:
+        return None
+    masked = frame.copy()
+    height, width = masked.shape[:2]
+    for l, t, r, b in ((0, 995, 530, 1080), (0, 0, 824, 336), (1430, 0, 1920, 117)):
+        block = masked[t*height//1080:(b*height+1079)//1080,
+                       l*width//1920:(r*width+1919)//1920]
+        block[...] = 0
+        if masked.ndim == 3 and masked.shape[2] == 4:
+            block[:, :, 3] = 255
+    return masked
+
+
+# 名称 / 客户区 / 有效画面（最后一项为 16:9 客户区内四周留边）
+BAR_CASES = (
+    ('上下黑边 1920×1200', (1920, 1200), (0, 60, 1920, 1080)),
+    ('左右黑边 2560×1080', (2560, 1080), (320, 0, 1920, 1080)),
+    ('四周黑边 2560×1600', (2560, 1600), (320, 260, 1920, 1080)),
+    ('上下奇数黑边 1680×1050', (1680, 1050), (0, 52, 1680, 945)),
+    ('四周黑边 16:9 2560×1440', (2560, 1440), (320, 180, 1920, 1080)),
+)
+
+
+@unittest.skipIf(np is None, '需要 NumPy')
+class BarPrivacyTests(unittest.TestCase):
+    def check(self, frame, name):
+        raw = frame.copy()
+        out = private_screenshot(frame)
+        self.assertTrue(np.array_equal(frame, raw), f'{name}：原始捕获帧被改写')
+        self.assertEqual(out.shape, frame.shape)
+        self.assertEqual(visible_marks(out), 0, f'{name}：身份区标记漏出')
+        if out.shape[-1] == 4:
+            self.assertTrue(np.all(out[..., 3] == 255))
+        return out
+
+    def test_bars_mask_identity_regions_of_content_area(self):
+        for name, client, area in BAR_CASES:
+            for channels in (3, 4):
+                with self.subTest(case=name, channels=channels):
+                    frame = marked(client, area, seed=len(name), channels=channels)
+                    self.assertGreater(visible_marks(frame), 0)
+                    out = self.check(frame, name)
+                    # 有效画面中央不属于身份区，仍保留供诊断。
+                    x, y, aw, ah = area
+                    cx, cy = x + aw // 2, y + ah // 2
+                    self.assertTrue(np.array_equal(out[cy, cx], frame[cy, cx]))
+
+    def test_original_whole_frame_mask_leaked_these_frames(self):
+        """反向对照：原实现按整帧比例遮挡时，左下 UID 区的标记会漏出。"""
+        leaks = {}
+        for name, client, area in BAR_CASES:
+            frame = marked(client, area, seed=len(name))
+            l, t, r, b = Viewport(client, area).client_box(IDENTITY_BOXES[0])
+            only_uid = frame.copy()
+            only_uid[..., :3][np.all(frame[..., :3] == MARK, axis=-1)] = (90, 90, 90)
+            only_uid[t:b, l:r] = frame[t:b, l:r]
+            leaks[name] = visible_marks(legacy_private_screenshot(only_uid))
+        self.assertEqual(leaks['上下黑边 1920×1200'], 26500)
+        self.assertEqual(leaks['左右黑边 2560×1080'], 12155)
+        self.assertTrue(all(leaks.values()), leaks)
+
+    def test_layout_change_between_frames(self):
+        """ok-script 逐帧调用处理器；布局突变后的下一帧不能沿用上一帧的区域。"""
+        sequence = [((1920, 1200), (0, 60, 1920, 1080)),
+                    ((1920, 1200), (0, 0, 1920, 1200)),       # 切到无黑边的 16:10 全幅
+                    ((1920, 1200), (0, 60, 1920, 1080)),
+                    ((2560, 1600), (320, 260, 1920, 1080)),   # 换窗口尺寸
+                    ((2560, 1600), (0, 160, 2560, 1440)),     # 同客户区内黑边宽度改变
+                    ((1920, 1080), (0, 0, 1920, 1080))]
+        for i, (client, area) in enumerate(sequence):
+            with self.subTest(step=i, client=client, area=area):
+                self.check(marked(client, area, seed=i), f'第 {i} 帧')
+
+    def test_uncertain_frames_are_not_shown_unmasked(self):
+        """有效画面无法确认（暗场、字幕、一侧暗内容、全黑）时不显示漏遮的原图。"""
+        cases = {}
+        # 黑边 + 暗场：身份区文字是画面里少数亮像素，单帧检测报告“过暗”。
+        cases['上下黑边+暗场'] = marked((1920, 1200), (0, 60, 1920, 1080), 1, dark=True, fill=.25)
+        cases['左右黑边+暗场'] = marked((2560, 1080), (320, 0, 1920, 1080), 2, dark=True, fill=.25)
+        cases['四周黑边+暗场'] = marked((2560, 1600), (320, 260, 1920, 1080), 3, dark=True, fill=.25)
+        # 下方黑边中的字幕让两侧暗带不对称。
+        f = marked((1920, 1200), (0, 60, 1920, 1080), 4)
+        f[1160:1180, 700:1220] = 235
+        cases['黑边内字幕'] = f
+        # 有效画面右缘一段暗内容让左右暗带不对称（右上身份区里的标记避开这段）。
+        f = marked((2560, 1080), (320, 0, 1920, 1080), 5)
+        f[:, 2140:2240] = 6
+        cases['一侧暗内容'] = f
+        # 黑边加暗场且身份区标记很稀疏。
+        cases['稀疏标记+暗场'] = marked((1920, 1200), (0, 60, 1920, 1080), 6, dark=True, fill=.1)
+        for name, frame in cases.items():
+            with self.subTest(case=name):
+                self.assertGreater(visible_marks(frame), 0)
+                self.check(frame, name)
+        for shape in ((1200, 1920, 3), (1080, 1920, 4), (1080, 2560, 3)):
+            with self.subTest(case='整帧全黑', shape=shape):
+                frame = np.full(shape, 12, np.uint8)
+                out = private_screenshot(frame)
+                self.assertEqual(int(out[..., :3].max()), 0, '无法判断时整帧遮住')
+                self.assertTrue(np.all(frame == 12))
+
+    def test_plain_16_9_matches_previous_output_byte_for_byte(self):
+        sizes = ((1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160),
+                 (1365, 768), (1921, 1080))
+        for w, h in sizes:
+            for channels in (3, 4):
+                for seed, kind in enumerate(('content', 'dark', 'gray')):
+                    with self.subTest(size=(w, h), channels=channels, kind=kind):
+                        if kind == 'content':
+                            frame = content(w, h, seed=w + h)
+                        elif kind == 'dark':  # 暗场但四边没有暗带：不可能有黑边，按原样遮挡
+                            frame = content(w, h, seed=w, low=0, high=18)
+                            frame[[0, -1]] = 200
+                            frame[:, [0, -1]] = 200
+                        else:
+                            frame = np.full((h, w, 3), 211, np.uint8)
+                        if channels == 4:
+                            frame = np.concatenate([frame, np.full((h, w, 1), 128, np.uint8)], axis=2)
+                        out = private_screenshot(frame)
+                        expected = legacy_private_screenshot(frame)
+                        self.assertEqual(out.dtype, expected.dtype)
+                        self.assertEqual(out.tobytes(), expected.tobytes())
+
+    def test_normalized_recognition_frame_is_unchanged(self):
+        """识别坐标帧（已缩放成 1920×1080）仍按原规则遮挡。"""
+        frame = marked((1920, 1200), (0, 60, 1920, 1080), 9)
+        normalized = Viewport((1920, 1200), (0, 60, 1920, 1080)).normalize(frame)
+        out = private_screenshot(normalized)
+        self.assertEqual(out.tobytes(), legacy_private_screenshot(normalized).tobytes())
+        self.assertEqual(visible_marks(out), 0)
+
+    def test_ok_script_processor_and_none(self):
+        from src.config import build_config
+        processor = build_config('test.exe')['screenshot_processor']
+        self.assertIs(processor, private_screenshot)
+        frame = marked((2560, 1080), (320, 0, 1920, 1080), 10)
+        # ok-script 的 to_pil_image 与模板截图都传入 frame.copy()。
+        self.assertEqual(visible_marks(processor(frame.copy())), 0)
+        self.assertIsNone(private_screenshot(None))
+        # 已遮挡的副本再次经过处理器（任务保存时先遮挡、ok-script 再处理一次）仍无漏出。
+        self.assertEqual(visible_marks(processor(private_screenshot(frame))), 0)
+
+    def test_gray_frames(self):
+        frame = marked((1920, 1200), (0, 60, 1920, 1080), 11)[..., 0].copy()
+        out = private_screenshot(frame)
+        self.assertEqual(out.shape, frame.shape)
+        l, t, r, b = Viewport((1920, 1200), (0, 60, 1920, 1080)).client_box(IDENTITY_BOXES[0])
+        self.assertEqual(int(out[t:b, l:r].max()), 0)
+
+
+@unittest.skipUnless(np is not None and importlib.util.find_spec('PySide6') and importlib.util.find_spec('ok'),
+                     '离屏界面测试需要 PySide6 和 ok-script（Windows 运行环境自带）')
+class PreviewOffscreenTests(unittest.TestCase):
+    def test_preview_window_shows_masked_copy(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        import sys
+        import types
+        from unittest.mock import patch
+        from PySide6.QtGui import QPixmap
+        from PySide6.QtWidgets import QApplication, QWidget
+        app = QApplication.instance() or QApplication([])
+        try:
+            from ok.ui.qt.debug.diagnosis_page import ScreenshotView
+        except ImportError:  # 该模块导入 ctypes.windll，非 Windows 上换成同接口的替身
+            class ScreenshotView(QWidget):
+                def set_image(self, path, image=None):  # 与 ok-script 3.0.26 相同：保存为 QPixmap
+                    self.path = path
+                    self._pixmap = QPixmap.fromImage(image) if image is not None and not image.isNull() else None
+            stub = types.ModuleType('ok.ui.qt.debug.diagnosis_page')
+            stub.ScreenshotView = ScreenshotView
+            self.enterContext(patch.dict(sys.modules, {'ok.ui.qt.debug.diagnosis_page': stub}))
+            sys.modules.pop('src.preview', None)
+        from src.preview import Preview
+        preview = Preview(None)
+        preview.window = QWidget()
+        for client, area in (((1920, 1200), (0, 60, 1920, 1080)), ((2560, 1080), (320, 0, 1920, 1080))):
+            with self.subTest(client=client):
+                frame = marked(client, area, seed=client[0])
+                raw = frame.copy()
+                preview.show_result(frame, '')
+                app.processEvents()
+                view = preview.dialog.findChild(ScreenshotView)
+                image = view._pixmap.toImage().convertToFormat(view._pixmap.toImage().Format.Format_RGB888)
+                shown = np.frombuffer(image.constBits(), np.uint8).reshape(
+                    image.height(), image.bytesPerLine())[:, :image.width() * 3].reshape(
+                    image.height(), image.width(), 3)[..., ::-1]  # RGB → BGR
+                self.assertEqual(shown.shape[:2], frame.shape[:2])
+                self.assertEqual(visible_marks(shown), 0)
+                self.assertTrue(np.array_equal(frame, raw))
+        # 按顺序销毁对话框和父窗口，避免后续离屏测试处理到已释放的控件。
+        from PySide6.QtCore import QEvent
+        preview.dialog.close()
+        preview.window.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+
+
+if __name__ == '__main__':
+    unittest.main()
