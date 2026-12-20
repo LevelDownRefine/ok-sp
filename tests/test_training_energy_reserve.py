@@ -319,6 +319,36 @@ class ReserveRunTests(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertIn('1 场 · 预计最多消耗 30 精力', shown[0])
 
+    def test_effective_count_matches_verified_receipts_when_stopped_by_exception(self):
+        # 维护者复现：单倍、3 场、预算 90、预留 45、余额 240。领奖已核验、未退出结算页时窗口失效。
+        # 「历练有效场数」与独立入口「本轮核对场数」都按 receipt.verified 计，应为 1，不重复计数。
+        cases = (
+            ('verified_not_exited', lambda r: r.verified and not r.exited, 1, 1, False),
+            # 点击前失效：未点击；点击后、核验前失效：回执不明。两者都保留待核记录，计 0。
+            ('submitted_not_clicked', lambda r: r.submitted and not r.verified, 0, 0, True),
+            ('clicked_not_verified', lambda r: 'training_confirm' in self.moves and not r.verified, 0, 1, True),
+            ('after_exit', lambda r: r.exited, 1, 1, False),
+        )
+        for name, when, count, clicks, pending in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.task.config.update({tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 90,
+                                         tr.RESERVE: 45})
+                receipt = tr.TrainingReceipt()
+
+                def guard():
+                    if any(when(r) for r in receipt.rounds):
+                        raise RuntimeError('历练窗口或客户区变化')
+                with self.assertRaisesRegex(RuntimeError, '窗口'):
+                    self.play(tr.Scene('list', (872, 458), 240), None, energy=240, direct_only=False,
+                              receipt=receipt, guard=guard, policy=tr.RunPolicy.read(self.task))
+                self.assertEqual(self.moves.count('training_confirm'), clicks)
+                self.assertEqual(sum(r.verified for r in receipt.rounds), count)
+                shown = [c.args[1] for c in self.task.info_set.call_args_list if c.args[0] == tr.EFFECTIVE]
+                self.assertIn('3 场 · 预计最多消耗 90 精力', shown[0])
+                self.assertEqual(shown[-1], f'已核验 {count} 场后停止（入场时预计最多 3 场），原因见停止原因或结果')
+                self.assertEqual(self.journal.has_pending(), pending)
+
     def test_restart_path_uses_estimate_only_to_stop(self):
         # 防御性检查：run_rounds 在预留大于 0 时不传 retry_next，生产路径到不了这里；
         # 保留给直接调用 execute 的代码（如 #63）。原地续战的起点只有预计余额：不领奖，原因标明未核实。

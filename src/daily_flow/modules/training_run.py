@@ -1178,7 +1178,8 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
     results = []
     expected = None
     from_restart = False
-    shown = [None, 0]  # 最近一次「历练有效场数」给出的场数、已核验场数
+    shown = [None]  # 最近一次「历练有效场数」给出的场数
+    played = []  # 本轮各场回执；已核验按 receipt.verified 计，与独立入口「本轮核对场数」一致
 
     def show_effective(balance, confirmed, paid):
         count = paid + policy.remaining(paid, balance)
@@ -1203,6 +1204,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
             current = receipt if index == 0 and receipt is not None else TrainingReceipt()
             if index and receipt is not None:
                 receipt.later_rounds.append(current)
+            played.append(current)
             on_entry = (lambda balance, confirmed, paid=index: show_effective(balance, confirmed, paid)) if policy.reserve else None
             try:
                 message = execute(task, native, lease, journal, sample, guard, target=target, receipt=current,
@@ -1217,8 +1219,6 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                 results.append(f'第 {index+1} 场未入场：{error}')
                 break
             done = current.submitted and current.verified and current.exited and current.energy_before is not None
-            if done:
-                shown[1] = index+1
             if policy.runs == 1:
                 return message
             results.append(f'第 {index+1} 场：{message}')
@@ -1229,6 +1229,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
             task.info_set(VERIFIED, index+1)
         return '\n'.join(results)
     finally:
-        if shown[0] is not None and shown[1] < shown[0]:
+        verified = sum(r.verified for r in played)  # 领奖回执已核验即计入，不论是否已退出结算页
+        if shown[0] is not None and verified < shown[0]:
             # 提前停止（含异常）时不保留旧的有效场数。
-            task.info_set(EFFECTIVE, f'已核验 {shown[1]} 场后停止（入场时预计最多 {shown[0]} 场），原因见停止原因或结果')
+            task.info_set(EFFECTIVE, f'已核验 {verified} 场后停止（入场时预计最多 {shown[0]} 场），原因见停止原因或结果')
