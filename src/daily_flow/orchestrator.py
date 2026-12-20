@@ -76,7 +76,8 @@ class DailyOrchestrator:
         """弹窗或失焦打断本步骤时，只读等待窗口恢复，再从本步骤继续。
 
         已发出的领取或结算留有待核记录时不继续；F10、用户按键或移动鼠标不继续。
-        返回 (结果, 是否因窗口持续未恢复而停止)。
+        返回 (结果, 是否停止整轮)。手动停止、继续次数用尽和等待失败都停止整轮：
+        调用方不再走通用恢复，也不执行后续模块。普通失败保持原有处理。
         """
         wait = getattr(self.task, 'wait_window_ready', None)
         resumes = 0
@@ -84,13 +85,17 @@ class DailyOrchestrator:
             INTERRUPTIONS.clear()
             result = self._run_once(module, lease, keep_menu)
             reason = INTERRUPTIONS.blocked
+            if INTERRUPTIONS.hard_stop is not None:
+                # 本轮已发生的手动停止信号不能被之后的检查替代，即使 F10 已松开。
+                report.notes.append(f'「{module.title}」：{INTERRUPTIONS.hard_stop}，停止整轮自动输入。')
+                return result, True
             if (not INTERRUPTIONS.resumable() or result.status in _DONE
                     or result.status is ModuleStatus.UNCERTAIN or not callable(wait)
                     or self.actions.journal.has_pending() or self.actions.expired()):
                 return result, False
             if resumes >= MAX_RESUMES:
-                report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，停止自动输入。')
-                return result, False
+                report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，停止整轮自动输入。')
+                return result, True
             resumes += 1
             if hasattr(self.task, 'info_set'):
                 self.task.info_set('窗口打断', f'「{module.title}」：{reason}，等待窗口恢复')
@@ -175,7 +180,7 @@ class DailyOrchestrator:
                 keep_menu = (getattr(module, 'supports_menu', False) is True
                              and getattr(following, 'supports_menu', False) is True
                              and self._evidence(following) in AUTO_EVIDENCE)
-                result, waited_out = self._run_resumable(module, lease, keep_menu, report)
+                result, stop_round = self._run_resumable(module, lease, keep_menu, report)
 
                 if result.returned_menu and not (keep_menu and result.status in (
                         ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK)):
@@ -183,7 +188,7 @@ class DailyOrchestrator:
                     result.returned_home = False
                 can_follow = next((m for m in enabled[index+1:] if self._evidence(m) in AUTO_EVIDENCE), None)
                 recover = getattr(self.task, 'recover_daily', None)
-                if (can_follow is not None and callable(recover) and not waited_out
+                if (can_follow is not None and callable(recover) and not stop_round
                         and result.status in (ModuleStatus.FAILED, ModuleStatus.PARTIAL,
                                               ModuleStatus.UNCONFIRMED, ModuleStatus.NOT_RETURNED,
                                               ModuleStatus.NOT_AUTHORIZED, ModuleStatus.NOT_IMPLEMENTED)
@@ -214,8 +219,8 @@ class DailyOrchestrator:
                     stopped = True
                     report.notes.append(
                         f'{result.display_name()} 未确认返回主界面，停止后续自动模块。')
-                elif waited_out:
-                    # 窗口未恢复或等待中按了 F10：即使本项已回到主界面，也不继续后续模块。
+                elif stop_round:
+                    # 手动停止、继续次数用尽或窗口未恢复：即使本项已回到主界面，也不继续后续模块。
                     stopped = True
 
             if self.actions.journal.has_pending():

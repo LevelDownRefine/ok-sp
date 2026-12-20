@@ -199,6 +199,50 @@ class ReviewFindingTests(OrchestratorCase):
         self.assertEqual((report.action_count, report.verified_count), (2, 2))
 
 
+class StopWholeRoundTests(OrchestratorCase):
+    """维护者在 PR #19 复核中指出：手动停止和继续次数用尽后不能进入下一项。"""
+
+    def run_with_recovery(self, modules, recovery='home'):
+        drivers = [m.driver for m in modules]
+        task = SimpleNamespace(wait_window_ready=lambda lease, gateway: True, info_set=self.info.__setitem__,
+                               recover_daily=lambda *args: self.recovered.append(args) or recovery)
+        return DailyOrchestrator(task, modules, self.gateway, config={'自动执行授权': True},
+                                 lease_manager=WindowLeaseManager()).run()
+
+    def test_manual_stop_skips_recovery_and_following_steps(self):
+        first, following = Step('first', ['f10']), Step('next', ['ok'])
+        report = self.run_with_recovery([first, following])
+        self.assertEqual((first.calls, following.calls), (1, 0))
+        self.assertEqual(self.recovered, [])
+        self.assertTrue(any('F10' in note for note in report.notes))
+
+    def test_exhausted_resumes_skip_following_steps(self):
+        first = Step('first', ['popup_home'] * (MAX_RESUMES + 1))
+        following = Step('next', ['ok'])
+        report = self.run_daily([first, following])
+        self.assertEqual((first.calls, following.calls), (MAX_RESUMES + 1, 0))
+        self.assertEqual(len(self.waits), MAX_RESUMES)
+        self.assertEqual(self.recovered, [])
+        self.assertEqual(report.modules[1].status, ModuleStatus.PENDING)
+
+    def test_exhausted_resumes_skip_recovery_even_if_it_would_succeed(self):
+        first = Step('first', ['popup'] * (MAX_RESUMES + 1))
+        following = Step('next', ['ok'])
+        self.run_with_recovery([first, following])
+        self.assertEqual((first.calls, following.calls), (MAX_RESUMES + 1, 0))
+        self.assertEqual(self.recovered, [])
+
+    def test_plain_failure_keeps_original_recovery(self):
+        class Broken(Step):
+            def run(self, task, lease, gateway):
+                self.calls += 1
+                raise RuntimeError('模板缺失')
+        first, following = Broken('first', []), Step('next', ['ok'])
+        self.run_with_recovery([first, following])
+        self.assertEqual((first.calls, following.calls), (1, 1))
+        self.assertEqual(len(self.recovered), 1)
+
+
 class WaitUntilReadyTests(unittest.TestCase):
     def run_wait(self, states, timeout=10.):
         now = [0.]
