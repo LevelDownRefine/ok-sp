@@ -13,10 +13,17 @@ short-lived key issued by the launcher.
 import os
 import re
 
-LAUNCHER_EXES = ('SilverPalaceLauncherCN.exe', 'Launcher.exe')
-GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
+LAUNCHER_EXES = ['SilverPalaceLauncherCN.exe', 'Launcher.exe']
 LAUNCHER_TITLE = '白银之城'
-DEFAULT_LAUNCHER = r'C:\Program Files\SilverPalaceLauncherCN\Launcher.exe'
+DEFAULT_LAUNCHER = os.path.join(
+    os.environ.get('ProgramFiles', r'C:\Program Files'), 'SilverPalaceLauncherCN', 'Launcher.exe')
+
+# "Start Game" button recognition: beige/gold, largest connected component at bottom-right.
+# Measured button median (R,G,B) = (242,227,184); its area is ~4x any other beige region.
+START_BTN_COLOR = {'r': (235, 255), 'g': (215, 250), 'b': (170, 220)}
+START_BTN_ROI = (0.6, 0.7)  # bottom-right only, avoid beige pixels in the artwork
+MIN_BTN_AREA = 300
+START_BTN_RB_DIFF = (30, 80)  # R-B channel difference range
 
 
 def exe_names(exes=LAUNCHER_EXES):
@@ -169,18 +176,19 @@ def find_start_button_by_color(frame):
         frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
     if frame.shape[2] == 4:
         frame = frame[:, :, :3]
-    ox, oy = int(w * 0.6), int(h * 0.7)  # 只看右下，避开插画里的零碎米黄
+    ox, oy = int(w * START_BTN_ROI[0]), int(h * START_BTN_ROI[1])
     b = frame[oy:h, ox:w, 0].astype(int)
     g = frame[oy:h, ox:w, 1].astype(int)
     r = frame[oy:h, ox:w, 2].astype(int)  # cv2 读进来是 BGR
-    mask = ((r >= 235) & (r <= 255) & (g >= 215) & (g <= 250) &
-            (b >= 170) & (b <= 220) & ((r - b) >= 30) & ((r - b) <= 80))
+    cr, cg, cb = START_BTN_COLOR["r"], START_BTN_COLOR["g"], START_BTN_COLOR["b"]
+    mask = ((r >= cr[0]) & (r <= cr[1]) & (g >= cg[0]) & (g <= cg[1]) &
+            (b >= cb[0]) & (b <= cb[1]) & ((r - b) >= START_BTN_RB_DIFF[0]) & ((r - b) <= START_BTN_RB_DIFF[1]))
     mask = mask.astype(np.uint8) * 255
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
     best = None
     for i in range(1, n):
         area = int(stats[i, cv2.CC_STAT_AREA])
-        if area < 300:
+        if area < MIN_BTN_AREA:
             continue
         x = int(stats[i, 0]) + ox
         y = int(stats[i, 1]) + oy
