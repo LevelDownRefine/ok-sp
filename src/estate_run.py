@@ -21,7 +21,7 @@ PARTIAL_FRAMES, PARTIAL_SECONDS = 6, 4.0  # 已到地产但读数不全时的只
 # 时长为任务卡建议值，尚无实机结论；另受一键日常总时限约束。
 ENTRY_SECONDS, EXTRA_ROUNDS, ROUND_SECONDS = 10, 3, 5.0
 ENTRY_TOTAL = ENTRY_SECONDS + EXTRA_ROUNDS * ROUND_SECONDS
-# 末帧为互斥标志时不追加复核：到 10 秒即停止输入。
+# 互斥标志连续两帧以上（稳定冲突）时不追加复核：到 10 秒即停止输入。单帧过渡不算。
 STOP_REASONS = frozenset({MARKER, CONFLICT})
 NEXT_PAGE = {ESTATE: CITY, CITY: MENU, MENU: HOME}
 TAKEOVER = '接手提示：请手动关闭弹窗或等待加载结束，返回主界面后再运行。'
@@ -148,7 +148,7 @@ class EstateRun:
             self.rejected = self.same = 0
         while (now >= self.deadline and self._entry() and self.rounds < EXTRA_ROUNDS
                 and now < self.entry_end and stable not in (HOME, MENU)
-                and not (view.page == UNKNOWN and self.reason in STOP_REASONS)):
+                and not (view.page == UNKNOWN and self.reason in STOP_REASONS and self.same >= 2)):
             # 只读追加复核：不重置总期限，不再点地产；本帧若已稳定则照常处理。帧间隔超过一轮时连续顺延。
             self.rounds += 1
             self.deadline = min(self.deadline + ROUND_SECONDS, self.entry_end)
@@ -167,10 +167,15 @@ class EstateRun:
             if self.pending:
                 self.notes.append('未确认' + self.expected + '，已停止。')
             else:
-                diag = self.diagnosis()
+                # 只引用本阶段的拒绝记录，不把入页阶段的诊断写进返回阶段的说明。
+                current = self.last_reject is not None and self.last_reject[0] == self._stage()
+                diag = self.diagnosis() if current else ''
                 self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
                                   + f'，已停止输入。{TAKEOVER}')
             return
+        if self._entry() and self.rounds and stable in (HOME, MENU):
+            # 追加复核中已稳定回到主界面或主菜单：立即处理，不等本轮结束。
+            return self._entry_stop(stable, now)
         if self.expected == HOME and not self.returning and stable == MENU:
             self.expected = MENU
         if self.income_status_only and self.pending == INCOME:

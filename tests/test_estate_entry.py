@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
+from src.daily_flow.estate_runner import run_estate_cycle
 from src.daily_flow.journal import NoPendingJournal
 from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -377,6 +378,51 @@ class EntryRunTests(unittest.TestCase):
                 self.assertEqual(self.keys[3:], keys)
                 self.assertLess(self.t - self.clicked, ENTRY_SECONDS + .55 + 1e-9)
 
+    # ---- 独立审查后续（#90）----
+
+    def test_single_conflict_frame_on_boundary_does_not_end_wait(self):
+        # 10 秒那一帧恰好是过渡中的互斥标志：不当作稳定冲突，12 秒加载完成照常处理。
+        self.frame(UNKNOWN_VIEW, TITLE, step=ENTRY_SECONDS - .2)
+        self.frame(UNKNOWN_VIEW, MARKER, step=.3)
+        self.assertFalse(self.run.finished)
+        while self.t - self.clicked < 12:
+            self.frame(UNKNOWN_VIEW, TITLE)
+        while INCOME not in self.keys and not self.run.finished:
+            self.frame(READY)
+        self.assertEqual(self.keys, [ESC, CITY, '地产', INCOME])
+
+    def test_stable_conflict_on_boundary_stops(self):
+        self.frame(UNKNOWN_VIEW, TITLE, step=ENTRY_SECONDS - .5)
+        self.frame(UNKNOWN_VIEW, MARKER, step=.3)
+        self.frame(UNKNOWN_VIEW, MARKER, step=.3)
+        self.assertTrue(self.run.finished)
+        self.assertEqual(self.keys, [ESC, CITY, '地产'])
+        self.assertIn(TAKEOVER, self.run.report())
+
+    def test_home_or_menu_mid_round_acts_when_stable(self):
+        for page, keys in ((MENU, [ESC]), (HOME, [])):
+            with self.subTest(page=page):
+                self.setUp()
+                while self.t - self.clicked < 11:
+                    self.frame(UNKNOWN_VIEW, TITLE)
+                stable_at = None
+                while not self.run.finished and len(self.keys) == 3:
+                    self.frame(View(page))
+                    stable_at = stable_at or self.t + .55
+                self.assertEqual(self.keys[3:], keys)
+                self.assertLessEqual(self.t, stable_at + 1e-9)
+                self.assertLess(self.t - self.clicked, 13)
+
+    def test_return_stage_stop_does_not_reuse_entry_diagnosis(self):
+        while ESC not in self.keys[3:]:
+            self.frame(UNKNOWN_VIEW, MILESTONE)
+        while not self.run.finished:
+            self.frame(View(MENU))  # Esc 后停在意外的主菜单：返回阶段没有拒绝帧
+        note = self.run.notes[-1]
+        self.assertIn('未确认城中动向', note)
+        self.assertNotIn('入页确认最后拒绝', note)
+        self.assertIn(TAKEOVER, note)
+
     def test_rejection_parser_only_accepts_known_categories(self):
         self.assertEqual(rejection(['模板命中 · 城市地产', REJECT + PLAN]), PLAN)
         self.assertIsNone(rejection([REJECT + '玩家甲']))
@@ -704,6 +750,52 @@ class EntryModuleTests(unittest.TestCase):
         self.assertEqual(driver.sent, [ESC, CITY, '地产'])
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertIn('重复画面对象', result.note)
+
+
+class RunnerEntryTests(unittest.TestCase):
+    """共享执行循环 run_estate_cycle：独立入口与一键日常都经过这里（#90 审查后续）。"""
+
+    def cycle(self, script, slow_fresh=0.0, step=.55):
+        clock = Clock()
+        screen = Screen(script)
+        driver = Driver(screen)
+        flow = EstateRun(clock(), stop_uncertain=True)  # GameEstateTask 的设置
+        self.enterContext(patch('src.daily_flow.estate_runner.monotonic', clock))
+
+        def next_image():
+            clock.t += step
+            if slow_fresh and flow.expected == ESTATE and '地产' not in driver.sent:
+                clock.t += slow_fresh  # 点击前复读很慢
+            return screen.read()
+        task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock())
+        gateway = ActionGateway(task, NoPendingJournal())
+        gateway.clock = clock
+        lease = WindowLeaseManager().acquire()
+        try:
+            result = run_estate_cycle(task, flow, driver, next_image, gateway=gateway, lease=lease,
+                                      live=True, scope='test')
+        finally:
+            lease.release()
+        return result, driver, flow
+
+    def test_standalone_flow_gets_reader_categories(self):
+        result, driver, flow = self.cycle([(UNKNOWN_VIEW, MARKER)])
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertIn(MARKER, result.report)
+        self.assertNotIn('未分类', result.report)
+        self.assertIn('累计 1', flow.diagnosis())  # 稳定冲突在 10 秒停止，不等 25 秒
+
+    def test_standalone_partial_page_returns_without_claim(self):
+        result, driver, flow = self.cycle([(UNKNOWN_VIEW, PLAN)])
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', ESC, ESC, ESC])
+        self.assertTrue(result.home)
+        self.assertIn('读数不全', result.report)
+
+    def test_slow_fresh_read_reports_timeout(self):
+        result, driver, flow = self.cycle([(READY, None)], slow_fresh=11)
+        self.assertEqual(driver.sent, [ESC, CITY])
+        self.assertIn('超时', result.error)
+        self.assertNotIn('页面或目标变化', result.error)
 
 
 class StandaloneEntryTests(unittest.TestCase):

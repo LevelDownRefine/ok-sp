@@ -29,9 +29,8 @@ class EstateModule:
     evidence_level = EvidenceLevel.LIVE_PARTIAL
 
     @staticmethod
-    def _next_image(task, driver, flow=None):
+    def _next_image(task, driver):
         gate = FrameGate()
-        observe = getattr(flow, 'observe', None)
 
         def next_image():
             driver.check()
@@ -42,11 +41,8 @@ class EstateModule:
                     or task.executor.method.hwnd_window is not driver.hwnd_window
                     or driver.hwnd_window.hwnd != driver.target):
                 raise RuntimeError('截图或绑定发生变化。')
-            view, boxes, logs = _read_estate(task, frame, .75)
-            if observe is not None:
-                # 记下本帧拒绝分类（只含分类）；标题已确认但读数不全时按地产页复核，不领取。
-                view = observe(view, logs)
-            return view, boxes, logs
+            # 拒绝分类由共享执行循环 run_estate_cycle 记录（#90）。
+            return _read_estate(task, frame, .75)
         return next_image
 
     @staticmethod
@@ -119,7 +115,7 @@ class EstateModule:
             if journal is not None:
                 journal.assert_clear()
             driver = task.executor.interaction.estate_input()
-            next_image = self._next_image(task, driver, flow)
+            next_image = self._next_image(task, driver)
             start = self._initial_page(task, next_image, lease)
             if start is None:
                 return ModuleResult(

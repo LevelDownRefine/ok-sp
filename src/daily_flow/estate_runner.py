@@ -38,6 +38,14 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                      allowed_actions: Iterable[str] | None = None,
                      error_types: tuple[type[BaseException], ...] = (RuntimeError, OSError)) -> EstateCycleResult:
     allowed = None if allowed_actions is None else frozenset(allowed_actions)
+    observe = getattr(flow, 'observe', None)
+    read_page = next_image
+
+    def next_image():
+        # 一键日常与独立入口共用：记下本帧拒绝分类，标题已确认但读数不全时换成 PARTIAL（#90）。
+        view, boxes, logs = read_page()
+        return (observe(view, logs) if callable(observe) else view), boxes, logs
+
     action_count = verified_actions = mutating_dispatched = action_seq = 0
     locked_actions: list[str] = []
     error = ''
@@ -88,7 +96,7 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                     if live:
                         current, fresh, _ = next_image()
                         if monotonic() > flow.deadline:
-                            raise RuntimeError('点击前页面或目标变化，本次未点击。')
+                            raise RuntimeError('点击前复读超时（超过本步时限），本次未发送。')
                         if action == ESC:
                             if current.page != view.page:
                                 raise RuntimeError('返回前页面变化，本次未发送。')
