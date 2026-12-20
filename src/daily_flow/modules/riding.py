@@ -9,6 +9,13 @@ NEEDS = tuple('ride_' + key for key in (
 ))
 LAP_NEEDS = ('ride_lap00', 'ride_lap01', 'ride_lap_total', 'ride_half')
 
+# 跑偏与撞停恢复（帧数）。只用已确认过的方向转向，不倒退、不用重置键。
+LOST_START = 6     # 连续这么多帧既无路标也无护栏，开始按最近确认的方向找回
+LOST_LIMIT = 60    # 仍找不回则停止按键并报因
+STALL_START = 4    # 速度归零这么多帧后，沿记忆方向转向脱困
+STALL_FLIP = 14    # 仍未起步则换另一侧
+STALL_LIMIT = 24   # 有方向记忆时的撞停上限；没有方向记忆时沿用 12 帧
+
 
 def _arrow(mask):
     # 赛道箭头尖端上下两臂的斜率相反。按方向累计对角线像素差，横向护栏会抵消。
@@ -132,6 +139,9 @@ class Player:
         self.crossing = False
         self.missed_lap = 0
         self.lap_result = None
+        self.heading = 0  # 最近一次由路标或护栏确认的转向，0 表示还没有
+        self.lost = 0
+        self.stall_dir = 0  # 本次撞停开始时锁定的脱困方向，换边以它为准
 
     def _lap(self, find):
         # 分子、分母各自核对。录像中先到 50%，稍后才计入第二圈。
@@ -187,6 +197,8 @@ class Player:
             return self._ride(frame, find)
         self.turn = 0
         self.stopped = 0
+        self.lost = 0
+        self.stall_dir = 0
         self.boosting = False
         if single and (self.first_frames or self.crossing):
             self.missed_lap += 1
@@ -201,6 +213,8 @@ class Player:
             if 'click' in setup:
                 # 选中赛道下方另有赛道，1/3 至 3/3 指赛前确认流程。
                 self.last = False
+                self.heading = 0
+                self.stall_dir = 0
             return setup
         if single:
             return {'page': 'unknown'}
@@ -230,17 +244,39 @@ class Player:
             turn, label = -1, '避开右护栏'
         if not strong and turn and turn == -self.turn:
             turn, label = 0, '回正'
-        self.turn = turn
+        if turn:
+            self.heading = turn
         zero = find('zero', 802, 964, 870, 1009, .93)
+        # 跑偏或漏标：既无路标也无护栏。只按最近确认的方向找回，找不回就停。
+        recovering = False
+        if sign[0] >= 10 or left >= 0 or right >= 0:
+            self.lost = 0
+        else:
+            self.lost += 1
+            if self.lost >= LOST_LIMIT:
+                return {'page': 'stuck', 'label': f'连续 {self.lost} 帧看不到路标和护栏，找不回路线，已停止按键'}
+            if self.lost >= LOST_START and self.heading:
+                turn, label, recovering = self.heading, '跑偏找回', True
+        self.stopped = self.stopped + 1 if zero else 0
+        if not self.stopped:
+            self.stall_dir = 0  # 速度恢复，结束本次脱困
+        # 撞停：有方向记忆时先沿该方向转向脱困，过半仍未起步换另一侧。
+        # 脱困开始时锁定方向，撞停期间新出现的路标不改变本次换边。
+        if self.stopped >= STALL_START and self.heading and not self.stall_dir:
+            self.stall_dir = self.heading
+        if self.stopped >= (STALL_LIMIT if self.stall_dir else 12):
+            return {'page': 'stuck', 'label': ('速度持续为零，转向脱困后仍未起步，已停止按键' if self.stall_dir
+                                               else '速度持续为零，请人工接管')}
+        if self.stall_dir:
+            turn = self.stall_dir if self.stopped < STALL_FLIP else -self.stall_dir
+            label, recovering = '撞停脱困', True
+        self.turn = turn
         energy = _energy(frame)
         # 满条再起按，消耗期间保持，余量低、碰停或读数丢失时立即松开。
-        # 转向只更换方向键，不打断已经开始的加速。
-        self.boosting = bool(energy is not None and not zero
+        # 转向只更换方向键，不打断已经开始的加速。找回路线期间不加速。
+        self.boosting = bool(energy is not None and not zero and not recovering
                              and (energy >= 99 or (self.boosting and energy > 8))
                              and find('ms', 859, 966, 931, 1018, .83))
-        self.stopped = self.stopped + 1 if zero else 0
-        if self.stopped >= 12:
-            return {'page': 'stuck', 'label': '速度持续为零，请人工接管'}
         keys = ['w']
         if turn:
             keys.append('a' if turn < 0 else 'd')
