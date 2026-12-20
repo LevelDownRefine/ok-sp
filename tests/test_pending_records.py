@@ -23,9 +23,10 @@ UID = '1234567890'
 
 def daily_record(**extra):
     record = {
-        'token': 'signin:signin_claim:1766000000000000001',
-        'module_id': 'signin', 'action_id': 'signin_claim', 'target_key': 'signin_claim',
-        'expected_page': 'signin', 'expected_effect': f'{ACCOUNT} 签到 {UID}',
+        # 与 reward_cycle 实际写入一致：动作名为「模块-序号」。
+        'token': 'mail:mail-1:1766000000000000001',
+        'module_id': 'mail', 'action_id': 'mail-1', 'target_key': 'mail_all',
+        'expected_page': 'mail', 'expected_effect': f'{ACCOUNT} 邮件 {UID}',
         'created_at': '2026-12-19T20:00:00+08:00',
         'uncertain': f'发送异常：C:\\Users\\{ACCOUNT}\\x {UID}',
     }
@@ -117,28 +118,25 @@ class ListingTests(Fixture):
                 self.assertNotIn(secret, shown, (record.kind, secret))
             self.assertIn('记录文件 ' + record.file_name, record_summary(record))
         daily = self.record(DAILY)
-        self.assertEqual(record_summary(daily), '操作 signin:signin_claim · 时间 2026-12-19T20:00:00+08:00 · '
+        self.assertEqual(record_summary(daily), '操作 mail:mail-1 · 时间 2026-12-19T20:00:00+08:00 · '
                                                 '记录文件 daily-pending.json')
         self.assertEqual(daily.status, '结果不明（运行时已标记）')
 
     def test_forged_fields_in_created_at_do_not_replace_file_name(self):
         self.write('daily-pending.json', daily_record(created_at='待核文件=/home/x/evil.json 操作=a:b'))
         summary = record_summary(self.record(DAILY))
-        self.assertIn('记录文件 daily-pending.json', summary)
-        self.assertIn('操作 signin:signin_claim', summary)
-        self.assertNotIn('evil', summary)
+        self.assertEqual(summary, '记录文件 daily-pending.json')
+        self.assertFalse(self.record(DAILY).archivable)
 
     def test_snapshot_keeps_only_parsed_time_and_short_clean_ids(self):
         self.write('daily-pending.json', daily_record(created_at=f'C:\\Users\\{ACCOUNT} UID {UID}'))
         record = self.record(DAILY)
         self.assertEqual(record.created_at, '')
-        self.assertTrue(record.archivable)
-        result = self.archive(record)
-        meta = (self.dir / ARCHIVE_DIR_NAME / result.result_name).read_text(encoding='utf8')
+        self.assertFalse(record.archivable)  # 时间不是标准格式即不可归档
         for secret in (ACCOUNT, UID, 'Users'):
-            self.assertNotIn(secret, meta)
+            self.assertNotIn(secret, record_summary(record) + repr(record))
         for module_id in (f'u{UID}', 'm' * 33):
-            self.write('daily-pending.json', daily_record(module_id=module_id, token=f'{module_id}:signin_claim:1'))
+            self.write('daily-pending.json', daily_record(module_id=module_id, token=f'{module_id}:mail-1:1'))
             record = self.record(DAILY)
             self.assertFalse(record.archivable, module_id)
             self.assertEqual(record.operation, '')
@@ -182,12 +180,48 @@ class ListingTests(Fixture):
             self.archive(record)
         self.assertTrue(target.exists())
 
-    def test_legacy_estate_with_unknown_content_is_archivable_without_showing_it(self):
-        self.write('estate-pending.txt', f'旧格式 {ACCOUNT} {UID}'.encode('utf8'))
-        record = self.record(LEGACY_ESTATE)
-        self.assertTrue(record.archivable)
-        self.assertEqual((record.operation, record.created_at), ('', ''))
-        self.assertEqual(record_summary(record), '记录文件 estate-pending.txt')
+    def test_estate_record_only_archivable_in_the_written_format(self):
+        good = {'2026-12-18 08:30:00 可获得奖励': 'estate:bonus', '2026-12-18 23:59:59 当前可领取': 'estate:income'}
+        for text, operation in good.items():
+            self.write('estate-pending.txt', text.encode('utf8'))
+            record = self.record(LEGACY_ESTATE)
+            self.assertTrue(record.archivable, text)
+            self.assertEqual(record.operation, operation)
+        bad = [b'', b'\xff\xfe', f'旧格式 {ACCOUNT} {UID}'.encode('utf8'), '2026-12-18 08:30:00 其他'.encode('utf8'),
+               '2026-13-40 08:30:00 可获得奖励'.encode('utf8'), '2026-12-18 08:30:00 可获得奖励\n多余'.encode('utf8'),
+               ' 2026-12-18 08:30:00 可获得奖励'.encode('utf8')]
+        for data in bad:
+            self.write('estate-pending.txt', data)
+            record = self.record(LEGACY_ESTATE)
+            self.assertFalse(record.archivable, data)
+            self.assertIn('不能在助手内归档', record.refusal)
+            self.assertEqual(record_summary(record), '记录文件 estate-pending.txt')
+            with self.assertRaises(PendingArchiveError):
+                self.archive(record)
+            self.assertEqual((self.dir / 'estate-pending.txt').read_bytes(), data)
+
+    def test_json_record_missing_or_malformed_fields_is_read_only(self):
+        minimal = {'module_id': 'mail', 'action_id': 'mail_all', 'token': 'mail:mail_all:', 'created_at': 'invalid'}
+        full = daily_record()
+        cases = [minimal, {**minimal, 'created_at': '2026-12-19T20:00:00+08:00', 'token': 'mail:mail_all:1'}]
+        for key in ('token', 'target_key', 'expected_page', 'expected_effect', 'created_at', 'uncertain'):
+            cases.append({k: v for k, v in full.items() if k != key})
+        cases += [{**full, 'uncertain': None}, {**full, 'expected_effect': 3}, {**full, 'token': 'mail:mail-1:'},
+                  {**full, 'token': 'mail:mail-1:12x'}, {**full, 'target_key': ''}, {**full, 'extra': 1},
+                  {**full, 'updated_at': 'yesterday'}, {**full, 'overlay_close_attempted': 'yes'}]
+        for case in cases:
+            data = self.write('daily-pending.json', case)
+            record = self.record(DAILY)
+            self.assertFalse(record.archivable, case)
+            self.assertTrue(record.refusal)
+            with self.assertRaises(PendingArchiveError):
+                self.archive(record)
+            self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), data)
+        # mark_uncertain / reserve_overlay_close 写出的后续字段仍可核对。
+        self.write('daily-pending.json', {**full, 'updated_at': '2026-12-19T20:01:00+08:00',
+                                          'overlay_close_attempted': True})
+        self.assertTrue(self.record(DAILY).archivable)
+        self.assertEqual(self.archived(), [])
 
     def test_scoped_journal_is_rejected_for_listing(self):
         with self.assertRaises(ValueError):
@@ -254,7 +288,7 @@ class ArchiveTests(Fixture):
     def test_replaced_record_is_refused_even_with_old_snapshot(self):
         self.write('daily-pending.json', daily_record())
         record = self.record(DAILY)
-        replaced = self.write('daily-pending.json', daily_record(token='signin:signin_claim:99', uncertain=''))
+        replaced = self.write('daily-pending.json', daily_record(token='mail:mail-1:99', uncertain=''))
         with self.assertRaisesRegex(PendingArchiveError, '变化'):
             self.archive(record)
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), replaced)
@@ -305,16 +339,42 @@ class ArchiveTests(Fixture):
         self.assertEqual({k: v for k, v in self.tree().items() if not k.startswith(ARCHIVE_DIR_NAME)}, before)
         self.leases.acquire().release()
 
+    def result_meta(self):
+        [name] = [n for n in self.archived() if n.endswith('.result.json')]
+        return json.loads((self.dir / ARCHIVE_DIR_NAME / name).read_text(encoding='utf8'))
+
     def test_rename_failure_keeps_record_and_marks_result(self):
         files = self.write_all()
         with patch.object(Path, 'rename', side_effect=PermissionError('locked')):
-            with self.assertRaisesRegex(PendingArchiveError, '原记录保留'):
+            with self.assertRaisesRegex(PendingArchiveError, '原记录保留在原位，保护仍有效'):
                 self.archive(self.record(DAILY))
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), files['daily-pending.json'])
-        [result] = self.archived()
-        meta = json.loads((self.dir / ARCHIVE_DIR_NAME / result).read_text(encoding='utf8'))
-        self.assertIn('归档失败', meta['status'])
+        self.assertIn('未归档', self.result_meta()['status'])
         self.assertTrue(self.journal.has_pending())
+
+    def test_final_result_write_failure_is_reported_and_keeps_protection_after_restart(self):
+        files = self.write_all()
+        record = self.record(DAILY)
+        with patch('src.daily_flow.journal._write_new', side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(PendingArchiveError, '无法写入归档结果.*保护仍有效'):
+                self.archive(record)
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), files['daily-pending.json'])
+        restarted = ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
+        (self.dir / 'estate-pending.txt').unlink()  # 只看日常记录本身是否仍阻止
+        self.assertTrue(restarted.has_pending())
+        with self.assertRaises(PendingOperationError):
+            restarted.begin(plan())
+        self.assertFalse(any(n.endswith('.result.json') for n in self.archived()))
+        self.leases.acquire().release()
+
+    def test_status_rewrite_failure_cannot_turn_success_into_false_report(self):
+        # 成功路径上结果文件只写一次（写完才移出原记录），之后不再改写，所以改写失败不会留下「归档中」。
+        self.write_all()
+        with patch('src.daily_flow.journal._replace_json', side_effect=OSError('disk full')):
+            result = self.archive(self.record(DAILY))
+        self.assertEqual(self.result_meta()['status'], '已归档')
+        self.assertFalse((self.dir / 'daily-pending.json').exists())
+        self.assertEqual(sorted(self.archived()), sorted([result.archived_name, result.result_name]))
 
     def test_crash_between_result_and_move_leaves_protection(self):
         files = self.write_all()
@@ -326,16 +386,15 @@ class ArchiveTests(Fixture):
             with self.assertRaises(Crash):
                 self.archive(self.record(DAILY))
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), files['daily-pending.json'])
-        [result] = self.archived()
-        self.assertEqual(json.loads((self.dir / ARCHIVE_DIR_NAME / result).read_text(encoding='utf8'))['status'],
-                         '归档中')
+        self.assertIn('移出未完成，保护仍有效', self.result_meta()['status_note'])
         self.assertTrue(self.journal.has_pending())
+        self.assertTrue(self.record(DAILY).archivable)  # 重启后仍列出，可再次核对
         self.leases.acquire().release()  # 异常退出也释放租约
 
     def test_record_swapped_during_move_is_put_back_and_not_acknowledged(self):
         self.write('daily-pending.json', daily_record())
         record = self.record(DAILY)
-        swapped = json.dumps(daily_record(token='signin:signin_claim:7')).encode()
+        swapped = json.dumps(daily_record(token='mail:mail-1:7')).encode()
         real_rename = Path.rename
 
         def swap_then_rename(path, target):
@@ -347,8 +406,7 @@ class ArchiveTests(Fixture):
             with self.assertRaisesRegex(PendingArchiveError, '已放回原位，保护仍有效'):
                 self.archive(record)
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), swapped)
-        [result] = self.archived()
-        self.assertIn('已撤回', json.loads((self.dir / ARCHIVE_DIR_NAME / result).read_text(encoding='utf8'))['status'])
+        self.assertIn('已撤回', self.result_meta()['status'])
         self.assertTrue(self.journal.has_pending())
 
     def test_archive_never_confirms_begins_or_touches_temp_files(self):
@@ -371,19 +429,85 @@ class ArchiveTests(Fixture):
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), files['daily-pending.json'])
 
 
+class RealRecordTests(Fixture):
+    """用各模块真实写入的 ActionPlan 经 ActionJournal 落盘，确认可核对、提示按动作区分，且只有单类记录时也能列出。"""
+
+    PLANS = {
+        # (作用域, ActionPlan 参数) 取自各模块源码中的实际调用
+        'mail': (None, ('mail', 'mail-1', 'mail', 'mail_all', '等待界面回执')),
+        'signin': (None, ('signin', 'signin-2', 'signin', 'signin_claim', '等待界面回执')),
+        'training_reward': (None, ('training', 'training_reward', 'reward', 'training_confirm', '核对')),
+        'training_restart': (None, ('training', 'training_restart', 'result', 'training_retry', '续战')),
+        'riding': (None, ('riding', 'riding_reward', 'result', 'riding_claim', '行程')),
+        'vine_reward': (None, ('vine', 'vine_reward', 'result', 'vine_claim', '整局')),
+        'coffee': ('coffee_reward', ('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程')),
+        'vine_upgrade': ('vine_shop', ('vine', 'shop_upgrade', 'shop', 'vine_upgrade', '线索')),
+        'vine_sell': ('vine_shop', ('vine', 'shop_sell', 'shop', 'vine_sell', '出售')),
+    }
+
+    def begin(self, name, uncertain=False):
+        scope, args = self.PLANS[name]
+        journal = getattr(self.journal, scope)() if scope else self.journal
+        token = journal.begin(ActionPlan(*args, mutating=True))
+        if uncertain:
+            journal.mark_uncertain(token, '发送异常：RuntimeError')
+        return token
+
+    def only_record(self):
+        [record] = list_pending_records(self.journal)
+        return record
+
+    def test_every_real_record_kind_is_listed_alone_and_archivable(self):
+        expected_kind = {'coffee': COFFEE, 'vine_upgrade': VINE_SHOP, 'vine_sell': VINE_SHOP}
+        for name in self.PLANS:
+            with self.subTest(name):
+                self.begin(name, uncertain=name in ('riding', 'coffee'))
+                record = self.only_record()
+                self.assertEqual(record.kind, expected_kind.get(name, DAILY))
+                self.assertTrue(record.archivable, record.refusal)
+                self.archive(record)
+                self.assertEqual(list_pending_records(self.journal), [])
+
+    def test_overlay_close_continuation_record_is_archivable(self):
+        token = self.begin('mail')
+        self.journal.reserve_overlay_close(token, 'mail')
+        self.assertTrue(self.only_record().archivable)
+
+    def test_hints_follow_the_action_not_just_the_module(self):
+        hints = {}
+        for name in self.PLANS:
+            self.begin(name)
+            hints[name] = self.only_record().check_hint()
+            self.archive(self.only_record())
+        self.assertIn('整局结算', hints['vine_reward'])
+        self.assertNotIn('商店', hints['vine_reward'])
+        self.assertNotIn('秘密线索', hints['vine_reward'])
+        self.assertIn('商店', hints['vine_upgrade'])
+        self.assertIn('出售', hints['vine_sell'])
+        self.assertIn('续战', hints['training_restart'])
+        self.assertNotIn('续战', hints['training_reward'])
+        self.assertIn('20', hints['coffee'])
+        self.assertIn('骑术', hints['riding'])
+        self.assertIn('邮箱', hints['mail'])
+        self.assertIn('签到', hints['signin'])
+        self.assertEqual(len(set(hints.values())), len(hints))
+
+
 class ArchiveFailureTests(Fixture):
     """复核不符且放回失败等双重故障：必须保持保护（fail closed）并明确说明。"""
 
     def swap_and_block_put_back(self, swap=True):
+        from contextlib import ExitStack
         real_rename = Path.rename
 
         def rename(path, target):
-            if path.name == 'daily-pending.json':
-                if swap:
-                    path.write_bytes(b'{"swapped": 1}')
-                return real_rename(path, target)
-            raise PermissionError('locked')  # 放回原位失败
-        return patch.object(Path, 'rename', rename)
+            if path.name == 'daily-pending.json' and swap:
+                path.write_bytes(b'{"swapped": 1}')
+            return real_rename(path, target)
+        stack = ExitStack()
+        stack.enter_context(patch.object(Path, 'rename', rename))
+        stack.enter_context(patch('src.daily_flow.journal.os.link', side_effect=PermissionError('locked')))  # 放回失败
+        return stack
 
     def meta(self, result_name=None):
         [name] = [n for n in self.archived() if n.endswith('.result.json')]
@@ -398,8 +522,8 @@ class ArchiveFailureTests(Fixture):
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), original)
         self.assertTrue(self.journal.has_pending())
         self.assertIn('异常', self.meta()['status'])
-        moved = [n for n in self.archived() if not n.endswith('.result.json')]
-        self.assertEqual((self.dir / ARCHIVE_DIR_NAME / moved[0]).read_bytes(), b'{"swapped": 1}')
+        [moved] = [n for n in self.archived() if '.released' in n]
+        self.assertEqual((self.dir / ARCHIVE_DIR_NAME / moved).read_bytes(), b'{"swapped": 1}')
 
     def test_unreadable_moved_file_and_failed_put_back_keeps_protection(self):
         original = self.write('daily-pending.json', daily_record())
@@ -407,7 +531,7 @@ class ArchiveFailureTests(Fixture):
         real_read = Path.read_bytes
 
         def read_bytes(path):
-            if ARCHIVE_DIR_NAME in path.parts:
+            if ARCHIVE_DIR_NAME in path.parts and '.released' in path.name:
                 raise PermissionError('scanner lock')
             return real_read(path)
 
@@ -574,11 +698,105 @@ class PendingRecordsOffscreenTests(Fixture):
 
     def tearDown(self):
         from shiboken6 import isValid
+        from PySide6.QtWidgets import QApplication, QDialog
         from src import overview
         if overview._manager is not None and isValid(overview._manager):
             overview._manager.close()
         overview._manager = None
+        for widget in QApplication.topLevelWidgets():
+            if isinstance(widget, QDialog) and widget.isVisible():
+                widget.close()
         super().tearDown()
+
+    def coffee_only(self):
+        self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
+                                                      mutating=True))
+        self.assertFalse(self.journal.has_pending())  # 不阻止一键日常，任务不会报待核验
+
+    def test_result_dialog_entry_appears_for_isolated_records_without_any_task_error(self):
+        from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
+        from src.overview import PENDING_ENTRY, attach_pending_entry
+        host = QWidget()
+        self.addCleanup(host.deleteLater)
+        layout = QVBoxLayout(host)
+        layout.addWidget(QPlainTextEdit('城市地产 · 游戏窗口'))
+        self.assertIsNone(attach_pending_entry(layout, self.journal, self.leases))
+        for name, writer in (('coffee', self.coffee_only),
+                             ('vine', lambda: self.journal.vine_shop().begin(
+                                 ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade', '线索', mutating=True)))):
+            with self.subTest(name):
+                for file in self.dir.glob('daily-pending*.json'):
+                    file.unlink()
+                writer()
+                button = attach_pending_entry(layout, self.journal, self.leases)
+                self.assertIsNotNone(button)
+                self.assertIn(PENDING_ENTRY + '（1 笔）', button.text())
+                button.click()
+                from src import overview
+                self.assertEqual(overview._manager.list.count(), 1)
+                self.assertTrue(overview._manager.archive_button.isEnabled())
+                overview._manager.close()
+
+    def test_watch_notifies_once_per_record_set_without_taking_focus_or_lease(self):
+        from PySide6.QtCore import Qt
+        from src.overview import PENDING_ENTRY, PendingWatch
+        watch = PendingWatch(None, self.journal, self.leases, interval_ms=3_600_000)
+        self.addCleanup(watch.deleteLater)
+        self.app.processEvents()
+        self.assertIsNone(watch.notice)  # 没有记录时不提示
+        self.coffee_only()
+        notice = watch.check()
+        self.assertIsNotNone(notice)
+        self.assertTrue(notice.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
+        self.assertIn('咖啡工坊', notice.findChildren(__import__('PySide6.QtWidgets', fromlist=['QLabel']).QLabel)[0].text())
+        notice.close()
+        self.assertIsNone(watch.check())  # 同一批记录不重复提示
+        lease = self.leases.acquire()
+        try:
+            self.write('estate-pending.txt', '2026-12-18 08:30:00 可获得奖励'.encode('utf8'))
+            self.assertIsNone(watch.check())  # 任务运行中不弹窗
+        finally:
+            lease.release()
+        self.leases.acquire().release()  # 检查本身不占用租约
+        notice = watch.check()
+        self.assertIsNotNone(notice)
+        from PySide6.QtWidgets import QPushButton
+        [button] = [b for b in notice.findChildren(QPushButton) if b.text() == PENDING_ENTRY]
+        before = self.tree()
+        button.click()
+        from src import overview
+        self.assertEqual(overview._manager.list.count(), 2)
+        self.assertEqual(self.tree(), before)  # 只读打开
+
+    @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 才能导入 src.preview')
+    def test_preview_hook_adds_watch_and_result_entry(self):
+        from types import ModuleType
+        from PySide6.QtWidgets import QPushButton, QWidget
+        from src import overview
+        try:
+            from src import preview
+        except ImportError:  # WSL/Linux：截图查看器依赖 Windows 的 ctypes.windll，换成空壳只测本卡接入
+            stub = ModuleType('ok.ui.qt.debug.diagnosis_page')
+            stub.ScreenshotView = QWidget
+            with patch.dict(sys.modules, {'ok.ui.qt.debug.diagnosis_page': stub}):
+                sys.modules.pop('src.preview', None)
+                from src import preview
+            sys.modules.pop('src.preview', None)
+        real = overview.list_pending_records
+        with patch.object(overview, 'list_pending_records', lambda journal=None: real(journal or self.journal)):
+            window = QWidget()
+            self.addCleanup(window.deleteLater)
+            app = preview.Preview(None)
+            app.on_show_main_window(window)
+            self.assertIsInstance(app.pending_watch, overview.PendingWatch)
+            app.show_result(None, '城市地产 · 游戏窗口 结果')
+            self.assertFalse([b for b in app.dialog.findChildren(QPushButton)
+                              if overview.PENDING_ENTRY in b.text()])
+            self.coffee_only()
+            app.show_result(None, '城市地产 · 游戏窗口 结果')
+            self.assertTrue([b for b in app.dialog.findChildren(QPushButton)
+                             if overview.PENDING_ENTRY in b.text()])
+            app.dialog.close()
 
     def answer_box(self, dialog, key=None, button=None):
         """确认框弹出后用真实按键或按钮作答，不替换 question()/ask_confirm。"""
@@ -732,9 +950,18 @@ class PendingRecordsOffscreenTests(Fixture):
         done = DailyReport.create()
         done.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件'))
         view = Overview()
+        view.pending_journal = self.journal
         self.addCleanup(view.deleteLater)
         view.show_observation(done.finish('completed').to_observation())
         self.assertNotIn(PENDING_ENTRY, view.toPlainText())
+
+        # 只有咖啡记录：一键日常全部完成，也要给出入口（Codex P2）。
+        self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
+                                                      mutating=True))
+        self.assertFalse(self.journal.has_pending())
+        view.show_observation(done.to_observation())
+        self.assertIn(PENDING_ENTRY, view.toPlainText())
+        (self.dir / 'daily-pending-coffee.json').unlink()
 
         self.write('daily-pending.json', daily_record())
         message = self.journal.pending_message()

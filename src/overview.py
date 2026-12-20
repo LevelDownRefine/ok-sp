@@ -1,7 +1,7 @@
 """在线窗口和离线检查共用的只读 Qt 总览，以及待核验记录的查看和逐笔归档窗口。"""
 from html import escape
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, QTimer
 from shiboken6 import isValid
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QTextEdit, QVBoxLayout)
@@ -21,6 +21,8 @@ def open_pending_manager(journal=None, lease_manager=None):
     """打开或前置唯一的待核验记录窗口。已打开时只刷新并前置，不关闭正在进行的确认。"""
     global _manager
     if _manager is not None and isValid(_manager):
+        if _manager.confirm_box is None:
+            _manager.refresh()
         _manager.show()
         _manager.raise_()
         _manager.activateWindow()
@@ -36,6 +38,94 @@ def open_pending_manager(journal=None, lease_manager=None):
 def _forget_manager(_result=None):
     global _manager
     _manager = None
+
+
+def pending_count(journal=None) -> int:
+    """只读统计四类待核验记录。读取出错时返回 0，不影响结果显示。"""
+    try:
+        return len(list_pending_records(journal))
+    except (OSError, ValueError):
+        return 0
+
+
+def add_pending_entry(layout, journal=None, lease_manager=None):
+    """有待核验记录时在结果窗口底部加入口按钮（只读打开管理窗口）。没有记录时不加，返回 None。"""
+    count = pending_count(journal)
+    if not count:
+        return None
+    button = QPushButton(f'{PENDING_ENTRY}（{count} 笔）')
+    button.clicked.connect(lambda: open_pending_manager(journal, lease_manager))
+    layout.addWidget(button)
+    return button
+
+
+def attach_pending_entry(layout, journal=None, lease_manager=None):
+    """结果窗口的入口：布局里的总览已显示链接时不重复添加。"""
+    for index in range(layout.count()):
+        widget = layout.itemAt(index).widget()
+        if isinstance(widget, Overview) and PENDING_ENTRY in widget.toPlainText():
+            return None
+    return add_pending_entry(layout, journal, lease_manager)
+
+
+class PendingWatch(QObject):
+    """启动时和之后定时只读检查待核验记录；出现新的记录集合时弹出不抢焦点的提示。
+
+    只在没有任务持有窗口租约时提示，避免运行中弹窗遮挡游戏。提示关闭后同一批记录不再重复提示。
+    咖啡和红藤商店记录不阻止一键日常，任务也不会报错，所以要靠这里给出入口。
+    """
+
+    def __init__(self, parent=None, journal=None, lease_manager=None, interval_ms=15000):
+        super().__init__(parent)
+        self.journal = journal
+        self.lease_manager = lease_manager
+        self.seen = frozenset()
+        self.notice = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.check)
+        self.timer.start(interval_ms)
+        QTimer.singleShot(0, self.check)
+
+    def lease_busy(self) -> bool:
+        from src.daily_flow.actions import default_lease_manager
+        manager = self.lease_manager or default_lease_manager()
+        # 只读查看，不去取租约，避免恰好与任务启动争抢。
+        return getattr(manager, '_owner', None) is not None
+
+    def check(self):
+        if self.lease_busy():
+            return None
+        try:
+            records = list_pending_records(self.journal)
+        except (OSError, ValueError):
+            return None
+        key = frozenset((record.file_name, record.digest) for record in records)
+        if key == self.seen:
+            return None
+        self.seen = key
+        if not records:
+            return None
+        return self.show_notice(records)
+
+    def show_notice(self, records):
+        if self.notice is not None and isValid(self.notice):
+            self.notice.close()
+        notice = QDialog()
+        notice.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        notice.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        notice.setWindowTitle('待核验记录')
+        layout = QVBoxLayout(notice)
+        names = '、'.join(dict.fromkeys(record.title for record in records))
+        label = QLabel(f'有 {len(records)} 笔待核验记录（{names}），会阻止对应的自动领取。'
+                       '请先在游戏内核对结果，再决定是否归档。')
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        button = QPushButton(PENDING_ENTRY)
+        button.clicked.connect(lambda: (open_pending_manager(self.journal, self.lease_manager), notice.close()))
+        layout.addWidget(button)
+        self.notice = notice
+        notice.show()
+        return notice
 
 
 class PendingRecordsDialog(QDialog):
@@ -161,6 +251,7 @@ class Overview(QTextEdit):
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
                                      | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.setStyleSheet('QTextEdit {background:#ffffff;color:#203041;border:1px solid #d9e0e6;padding:5px;}')
+        self.pending_journal = None  # 测试用；默认读取 configs 下的记录
 
     def mouseReleaseEvent(self, event):
         href = self.anchorAt(event.position().toPoint())
@@ -169,7 +260,7 @@ class Overview(QTextEdit):
             self.open_pending_manager()
 
     def open_pending_manager(self, journal=None, lease_manager=None):
-        return open_pending_manager(journal, lease_manager)
+        return open_pending_manager(journal or self.pending_journal, lease_manager)
 
     def show_observation(self, result):
         if result.page == UNKNOWN:
@@ -187,7 +278,8 @@ class Overview(QTextEdit):
                 lines.append(f'<p><b>{escape(row.name)}</b>　'
                              f'<span style="color:{color}">{escape(state)}</span>'
                              f'<br>{escape(row.evidence)}</p>')
-            if any(row.value == 'uncertain' for row in result.items):
+            if (any(row.value == 'uncertain' for row in result.items)
+                    or pending_count(self.pending_journal)):
                 lines.append(f'<hr><p><a href="{PENDING_LINK}">{PENDING_ENTRY}</a>　'
                              '<small>先在游戏内核对结果；归档只移走记录，不代表到账。</small></p>')
             self.setHtml(''.join(lines))
