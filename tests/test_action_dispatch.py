@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan
@@ -66,7 +67,7 @@ class HookJournal(ActionJournal):
         raise AssertionError('派发失败不得调用表示到账的确认接口')
 
 
-class DispatchPendingTests(unittest.TestCase):
+class DispatchCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -91,6 +92,8 @@ class DispatchPendingTests(unittest.TestCase):
     def read_record(self):
         return json.loads(self.journal.path.read_text(encoding='utf8'))
 
+
+class DispatchPendingTests(DispatchCase):
     # ---- 旧代码会留下记录的失败用例 ----
 
     def test_timeout_after_begin_withdraws_own_record(self):
@@ -261,6 +264,90 @@ class DispatchPendingTests(unittest.TestCase):
         self.assertEqual(self.read_record()['token'], token)
 
 
+class WithdrawWarningTests(DispatchCase):
+    """撤销失败或被拒绝时：原异常透传、记录保留、只写脱敏警告（维护者在 #30 的要求）。"""
+
+    def late(self, token):
+        self.tokens.append(token)
+        self.clock[0] = 2.0
+
+    def setUp(self):
+        super().setUp()
+        self.tokens = []
+        self.journal.after_begin = self.late
+
+    def assert_sanitized(self, message):
+        self.assertNotIn(self.tokens[0], message)
+        self.assertNotIn(str(self.dir), message)
+        self.assertNotIn('CLAIM', message)
+        self.assertNotIn('领取奖励', message)
+
+    def test_storage_error_keeps_original_exception_record_and_warns(self):
+        with patch.object(HookJournal, 'withdraw_unsent', side_effect=PermissionError(13, '拒绝访问', str(self.dir))), \
+                self.assertLogs('src.daily_flow.actions', 'WARNING') as logs, \
+                self.assertRaisesRegex(RuntimeError, '动作超时，禁止新的输入。'):
+            self.dispatch()
+        self.assertEqual(self.driver.calls, [])
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn('存储异常（PermissionError）', logs.output[0])
+        self.assert_sanitized(logs.output[0])
+
+    def test_replaced_record_warns_validation_mismatch(self):
+        other = {'token': 'other:x:1', 'module_id': 'other', 'action_id': 'x', 'target_key': 'X',
+                 'expected_page': 'HOME', 'expected_effect': '', 'created_at': '', 'uncertain': ''}
+
+        def replace(token):
+            self.late(token)
+            self.journal.path.write_text(json.dumps(other), encoding='utf8')
+
+        self.journal.after_begin = replace
+        with self.assertLogs('src.daily_flow.actions', 'WARNING') as logs, \
+                self.assertRaisesRegex(RuntimeError, '动作超时'):
+            self.dispatch()
+        self.assertEqual(self.read_record(), other)
+        self.assertIn('校验不符', logs.output[0])
+        self.assert_sanitized(logs.output[0])
+
+    def test_incomplete_record_is_kept(self):
+        def strip(token):
+            self.late(token)
+            record = self.read_record()
+            del record['expected_effect']
+            self.journal.path.write_text(json.dumps(record), encoding='utf8')
+
+        self.journal.after_begin = strip
+        with self.assertLogs('src.daily_flow.actions', 'WARNING') as logs, self.assertRaises(RuntimeError):
+            self.dispatch()
+        self.assertTrue(self.journal.has_pending())
+        self.assertNotIn('expected_effect', self.read_record())
+        self.assertIn('校验不符', logs.output[0])
+
+    def test_task_logger_is_used_and_its_failure_cannot_replace_the_exception(self):
+        seen = []
+        self.task.log_warning = lambda text, screenshot=True: seen.append((text, screenshot))
+        with patch.object(HookJournal, 'withdraw_unsent', return_value=False), self.assertRaises(RuntimeError):
+            self.dispatch()
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0][1])
+        self.assertIn('校验不符', seen[0][0])
+
+        def broken(*args, **kwargs):
+            raise OSError('日志写入失败')
+        self.task.log_warning = broken
+        self.clock[0] = 0.0
+        self.journal.path.unlink()
+        with patch.object(HookJournal, 'withdraw_unsent', side_effect=OSError('磁盘')), \
+                self.assertRaisesRegex(RuntimeError, '动作超时，禁止新的输入。'):
+            self.dispatch()
+        self.assertTrue(self.journal.has_pending())
+
+    def test_successful_withdraw_writes_no_warning(self):
+        with self.assertNoLogs('src.daily_flow.actions', 'WARNING'), self.assertRaises(RuntimeError):
+            self.dispatch()
+        self.assertFalse(self.journal.has_pending())
+
+
 class WithdrawUnsentTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -294,6 +381,26 @@ class WithdrawUnsentTests(unittest.TestCase):
         self.journal.path.write_text('{broken', encoding='utf8')
         self.assertFalse(self.journal.withdraw_unsent(token))
         self.assertEqual(self.journal.path.read_text(encoding='utf8'), '{broken')
+
+    def test_incomplete_or_extra_fields_are_kept(self):
+        token = self.journal.begin(self.plan)
+        record = json.loads(self.journal.path.read_text(encoding='utf8'))
+        for changed in ({k: v for k, v in record.items() if k != 'created_at'},
+                        {**record, 'updated_at': 'x'}):
+            with self.subTest(keys=sorted(changed)):
+                self.journal.path.write_text(json.dumps(changed), encoding='utf8')
+                self.assertFalse(self.journal.withdraw_unsent(token))
+                self.assertEqual(json.loads(self.journal.path.read_text(encoding='utf8')), changed)
+
+    def test_storage_errors_raise_and_keep_the_record(self):
+        token = self.journal.begin(self.plan)
+        for method in ('read_text', 'unlink'):
+            with self.subTest(method=method), \
+                    patch.object(type(self.journal.path), method, side_effect=PermissionError(13, '拒绝访问')):
+                with self.assertRaises(OSError):
+                    self.journal.withdraw_unsent(token)
+            self.assertTrue(self.journal.path.exists())
+        self.assertTrue(self.journal.withdraw_unsent(token))
 
     def test_never_touches_legacy_estate_record(self):
         token = self.journal.begin(self.plan)

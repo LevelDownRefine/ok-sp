@@ -1,4 +1,5 @@
 """唯一输入入口与单飞窗口租约。"""
+import logging
 from threading import Lock
 from time import monotonic
 from typing import Any, Callable, Protocol, Sequence
@@ -111,6 +112,32 @@ class ActionGateway:
     def expired(self) -> bool:
         return self.deadline is not None and self.clock() >= self.deadline
 
+    def _warn(self, text: str) -> None:
+        # 日志失败不能覆盖原异常。
+        try:
+            log = getattr(self.task, 'log_warning', None)
+            if callable(log):
+                log(text, screenshot=False)
+            else:
+                logging.getLogger(__name__).warning(text)
+        except Exception:
+            pass
+
+    def _withdraw_unsent(self, token: str) -> None:
+        """撤销本次未发出的记录。失败时只写脱敏警告，不记 token、路径或记录正文。"""
+        withdraw = getattr(self.journal, 'withdraw_unsent', None)
+        if not callable(withdraw):
+            return
+        try:
+            if withdraw(token):
+                return
+            reason = '校验不符'
+        except OSError as error:
+            reason = f'存储异常（{type(error).__name__}）'
+        except Exception as error:
+            reason = f'撤销异常（{type(error).__name__}）'
+        self._warn(f'本次未发出的待核记录未撤销：{reason}，已保留，请人工核对。')
+
     def dispatch(self, plan: ActionPlan, lease: WindowLease, *, driver: InputDriver,
                  observe_fresh: Callable[[], tuple[Any, Sequence[Any]]],
                  target_ok: Callable[[Any, Sequence[Any]], bool],
@@ -156,13 +183,9 @@ class ActionGateway:
             if self.expired() or self.clock() >= action_deadline:
                 raise RuntimeError('动作超时，禁止新的输入。')
         except BaseException:
-            # 尚未进入驱动：只撤销本次写入的记录，撤销不成就保留；原异常照常抛出。
-            withdraw = getattr(self.journal, 'withdraw_unsent', None) if token else None
-            if callable(withdraw):
-                try:
-                    withdraw(token)
-                except Exception:
-                    pass
+            # 尚未进入驱动：只撤销本次写入的记录，撤销不成就保留并警告；原异常照常抛出。
+            if token:
+                self._withdraw_unsent(token)
             raise
         try:
             driver.send(plan.target_key, boxes)
