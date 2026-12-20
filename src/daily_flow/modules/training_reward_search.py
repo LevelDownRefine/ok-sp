@@ -63,7 +63,8 @@ class SearchBudget:
             self.stills = 0
             return
         page, marker, step = self._last
-        same_edge = page == view.page and page.endswith('_edge')
+        # 缩小转幅（除数 2–16）后提示不变是正常的，只有整步转动才计入「无变化」。
+        same_edge = page == view.page and step == divisor == 1 and page.endswith('_edge')
         same_marker = (page == view.page and step == divisor == 1 and marker is not None
                        and view.reward_marker is not None
                        and max(abs(a-b) for a, b in zip(marker, view.reward_marker)) <= STILL_PX)

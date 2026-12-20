@@ -34,6 +34,31 @@ class RewardSearchTrajectoryTest(unittest.TestCase):
                 self.assertEqual(r['wrong'], 0)
                 self.assertFalse(r['confirm'])
 
+    def test_reduced_turns_on_a_pinned_edge_are_not_no_change(self):
+        # 维护者与自动审查在 PR #32 复现：过冲后转幅降到 1/16，屏边提示持续 7 次，第 12 次转到画内。
+        for side, r in self.mirrored('过冲缩小转幅后屏边持续'):
+            with self.subTest(side=side):
+                self.assertTrue(r['found'], r['error'])
+                self.assertEqual(r['turns'], 12)
+                self.assertEqual(r['wrong'], 0)
+                self.assertFalse(r['confirm'])
+
+    def test_budget_counts_edge_no_change_only_for_full_turns(self):
+        from src.daily_flow.modules.training_vision import Scene
+        for divisor in (2, 4, 8, 16):
+            with self.subTest(divisor=divisor):
+                budget = rs.SearchBudget()
+                for _ in range(rs.STILL_CAP + 2):
+                    budget.before_turn(Scene('reward_right_edge'), divisor)
+                    budget.after_turn('turned')
+                self.assertEqual(budget.stills, 0)
+        budget = rs.SearchBudget()
+        for _ in range(rs.STILL_CAP):
+            budget.before_turn(Scene('reward_right_edge'), 1)
+            budget.after_turn('turned')
+        budget.before_turn(Scene('reward_right_edge'), 1)
+        self.assertEqual(budget.stills, rs.STILL_CAP)
+
     def test_next_battle_recounts(self):
         # 两场各需约 22 次扫视；第二场不继承第一场的用量。
         for _ in range(2):

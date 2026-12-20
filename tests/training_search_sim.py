@@ -46,6 +46,7 @@ class Trajectory:
     script: list = field(default_factory=list)   # 前若干帧强制画面
     recenter_every: int = 0             # 每 N 次转动有一次鼠标回中
     event: tuple | None = None          # (第 N 次转动后, 'battle'|'single'|'revoke'|'pause')
+    by_turn: list | None = None         # 按实际转动次数返回的画面 [(page, marker)]，超出用最后一项
     expect: str = 'found'               # found / stop
 
 
@@ -70,6 +71,9 @@ class World:
     # --- 画面 -----------------------------------------------------------
     def truth(self):
         tr = self.tr
+        if self.t.by_turn:
+            page, marker = self.t.by_turn[min(self.turned, len(self.t.by_turn) - 1)]
+            return tr.Scene(page, reward_marker=marker)
         if self.t.stuck:
             return tr.Scene(self.t.stuck, reward_marker=self.t.stuck_marker)
         if self.b is None or self.lost:
@@ -184,6 +188,20 @@ TRAJECTORIES = [
     Trajectory('鼠标回中穿插（左）', -2400, recenter_every=2),
     Trajectory('始终看不到', None, expect='stop'),
 ]
+
+
+def _overshoot_then_edge(side):
+    """维护者在 PR #32 复现：四次过冲把转幅降到 1/16，随后屏边提示保持 7 次，第 12 次转到画内。"""
+    far = [('reward_right_far', (1500, 300)), ('reward_left_far', (420, 300))]
+    edge = 'reward_right_edge'
+    if side == 'left':
+        far = [('reward_left_far', (420, 300)), ('reward_right_far', (1500, 300))]
+        edge = 'reward_left_edge'
+    views = [far[i % 2] for i in range(5)] + [(edge, None)] * 7 + [('reward_walk', (960, 300))]
+    return Trajectory(f'过冲缩小转幅后屏边持续（{"右" if side == "right" else "左"}）', 0, by_turn=views)
+
+
+TRAJECTORIES += [_overshoot_then_edge('right'), _overshoot_then_edge('left')]
 
 
 def _negatives(tr):
