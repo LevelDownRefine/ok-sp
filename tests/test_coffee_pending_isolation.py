@@ -1,8 +1,10 @@
 """咖啡 20 行程待核账严格隔离、遮挡重试与红藤开关/新角色首关回归测试。"""
+import importlib.util
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace as NS
+from types import ModuleType, SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
@@ -284,9 +286,27 @@ class CoffeePendingIsolationTests(unittest.TestCase):
         self.assertFalse(journal.coffee_reward().has_pending())
 
 
+def _ok_task_modules():
+    """非 Windows 且未装 OK 运行库时，给 src.tasks.ActivityTask 的两个导入提供替身。
+
+    只在单个用例的 patch.dict(sys.modules) 范围内生效，退出后连同期间导入的模块一起还原。
+    Windows 或已装 ok 时返回空字典，用例照常导入真实 OK。
+    """
+    if sys.platform == 'win32' or importlib.util.find_spec('ok') is not None:
+        return {}
+    ok = ModuleType('ok')
+    ok.BaseTask = type('BaseTask', (), {})
+    kit = ModuleType('ok.ui.qt.kit')
+    kit.icon = lambda name: None
+    return {'ok': ok, 'ok.ui': ModuleType('ok.ui'), 'ok.ui.qt': ModuleType('ok.ui.qt'), 'ok.ui.qt.kit': kit}
+
+
 class VineSwitchesAndRoleFirstStageTests(unittest.TestCase):
     def test_vine_task_defaults_keep_paid_and_sale_disabled_and_wired(self):
         """核查红藤全部任务开关默认值：付费领奖与卖卡均默认关闭，策略/切角色/重挑战开关齐备。"""
+        stubs = _ok_task_modules()
+        if stubs:  # 有真实 OK 时不碰 sys.modules，保持 Windows 上的原有导入
+            self.enterContext(patch.dict(sys.modules, stubs))
         from src.tasks.ActivityTask import CoffeeTask, VineTask
         from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, POLICIES, POLICY_OPTION
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION

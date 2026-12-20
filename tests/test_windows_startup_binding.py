@@ -7,10 +7,16 @@ import unittest
 from unittest.mock import Mock, patch
 
 import main
-from src import estate_live as live, windows
 from src.config import GAME_CLASS, GAME_EXE
 
+# 整个文件都在验证 Windows 窗口绑定：main.main() 会走到 src.windows / src.estate_live，
+# 二者导入时就需要 pywin32、psutil 和 OK 运行库。Windows 上导入失败照常报错。
+if sys.platform == 'win32':
+    from src import estate_live as live, windows
 
+
+@unittest.skipUnless(sys.platform == 'win32',
+                     '需要 Windows：src.windows 与 src.estate_live 导入时依赖 pywin32、psutil 和 OK 运行库')
 class WindowsStartupBindingTest(unittest.TestCase):
     def test_packaged_main_binds_and_registers_without_sending_input(self):
         path = "C:/mock/bin/" + GAME_EXE
