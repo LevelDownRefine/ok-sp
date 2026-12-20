@@ -219,3 +219,95 @@ class Viewport:
         if reason:
             raise RuntimeError(f'不支持的游戏客户区：{reason}')
         return self.to_client(point, anchor)
+
+
+# ---- 黑边检测（#48）：从单帧找出有效画面，只给出候选，不决定是否输入 ----
+# 黑边须同时满足：贴住客户区边缘的整行/整列；每个像素各通道都不超过 BAR_LEVEL；
+# 至少 BAR_MIN_PX 宽；同一方向两侧宽度相差不超过 BAR_SYMMETRY_PX（游戏居中留边，
+# 单侧暗带多半是暗场内容）；有效画面为 16:9（过场的电影黑边会让画面变宽，按内容处理）；
+# 紧贴黑边的内容带须有足够亮像素；整块有效画面不能过暗。任何一条不满足都返回原因，
+# 由调用方停止输入。单帧结果只是候选，须经 frame_gate.ContentAreaTracker 连续确认。
+
+BAR_LEVEL = 24            # 黑边像素各通道上限，容纳采集或压缩带来的轻微噪声
+BAR_MIN_PX = 4            # 短于此的暗边视为内容边缘，不算黑边
+BAR_SYMMETRY_PX = 2       # 同一方向两侧黑边宽度允许的差（奇数余量、边缘抗锯齿）
+EDGE_BAND_PX = 4          # 检查紧贴黑边的内容带深度
+EDGE_MIN_BRIGHT = 0.05    # 内容带中亮于 BAR_LEVEL 的像素占比下限
+CONTENT_MIN_BRIGHT = 0.05  # 整块有效画面中亮于 BAR_LEVEL 的像素占比下限
+
+
+def _edge_run(rgb, axis, from_end):
+    """从客户区一侧边缘起，连续整行（axis=0）或整列（axis=1）都不超过 BAR_LEVEL 的条数。
+
+    分块向内扫描，遇到第一条非暗线即停，无黑边时只读边缘附近几条线。"""
+    import numpy as np
+    n, i, step = rgb.shape[axis], 0, 8
+    while i < n:
+        j = min(n, i + step)
+        part = slice(n - j, n - i) if from_end else slice(i, j)
+        block = rgb[part] if axis == 0 else rgb[:, part]
+        if axis == 0:
+            line = block.max(axis=(1, 2) if block.ndim == 3 else 1)
+        else:  # 列：先沿高度归约再合并通道，跨步的通道切片上快数倍
+            line = block.max(axis=0)
+            line = line.max(axis=1) if line.ndim == 2 else line
+        flags = line <= BAR_LEVEL
+        hits = np.flatnonzero(~(flags[::-1] if from_end else flags))
+        if hits.size:
+            return i + int(hits[0])
+        i, step = j, step * 2
+    return n
+
+
+def detect_content_area(frame):
+    """返回 (有效画面 (x, y, 宽, 高), None) 或 (None, 原因)。纯 numpy，不缩放、不改写 frame。
+
+    无黑边时返回整个客户区 (0, 0, 宽, 高)，由此构造的 Viewport 等于 Viewport.full。
+    """
+    import numpy as np
+    if not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3) or frame.dtype != np.uint8:
+        return None, '画面不是 8 位图像，无法判断有效画面'
+    h, w = frame.shape[:2]
+    if h == 0 or w == 0:
+        return None, '画面为空，无法判断有效画面'
+    rgb = frame if frame.ndim == 2 else frame[..., :3]
+    top = _edge_run(rgb, 0, False)
+    if top == h:
+        return None, '整帧接近全黑，无法判断有效画面'
+
+    def bright(part, step=1):
+        """亮于 BAR_LEVEL 的像素占比；整块画面按 4 像素间隔抽样，只作统计。"""
+        part = part[::step, ::step]
+        lit = part > BAR_LEVEL
+        return float((lit.any(axis=2) if lit.ndim == 3 else lit).mean()) if part.size else 0.0
+
+    runs = {'上': top, '下': _edge_run(rgb, 0, True),
+            '左': _edge_run(rgb, 1, False), '右': _edge_run(rgb, 1, True)}
+    runs = {k: (v if v >= BAR_MIN_PX else 0) for k, v in runs.items()}
+    for a, b in (('上', '下'), ('左', '右')):
+        if abs(runs[a] - runs[b]) > BAR_SYMMETRY_PX:
+            return None, f'{a}侧暗带 {runs[a]} 与{b}侧 {runs[b]} 不对称，可能是暗场内容，无法判断有效画面'
+    x, y = runs['左'], runs['上']
+    aw, ah = w - runs['左'] - runs['右'], h - runs['上'] - runs['下']
+    if aw <= 0 or ah <= 0:
+        return None, '暗带占满画面，无法判断有效画面'
+    area = (x, y, aw, ah)
+    if area == (0, 0, w, h):
+        if bright(rgb, 4) < CONTENT_MIN_BRIGHT:
+            return None, '画面过暗，无法判断有效画面'
+        return area, None
+    if not _aspect_16_9(aw, ah):
+        return None, f'去掉暗带后为 {aw}×{ah}，不是 16:9，可能是过场黑边或暗场，无法判断有效画面'
+    inner = rgb[y:y + ah, x:x + aw]
+    if bright(inner, 4) < CONTENT_MIN_BRIGHT:
+        return None, '有效画面过暗，无法判断有效画面'
+    band = EDGE_BAND_PX
+    edges = []
+    if y:
+        edges += [inner[:band], inner[-band:]]
+    if x:
+        edges += [inner[:, :band], inner[:, -band:]]
+    for edge in edges:
+        if bright(edge) < EDGE_MIN_BRIGHT:
+            return None, '暗带内侧的画面过暗，边界不可靠，无法判断有效画面'
+    return area, None
