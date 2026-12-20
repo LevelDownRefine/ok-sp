@@ -102,27 +102,59 @@ class ReservePolicyTests(unittest.TestCase):
         self.assertIn('已核实余额', shown.text())
         self.assertNotIn('剩余', shown.text())  # 运行前没有余额，不写任何剩余量
 
-    def test_run_rounds_calls_are_unchanged_for_reserve_zero(self):
-        # 预留 0 时 execute 收到的续战许可与场数与原规则一致（原规则：场数和预算都允许下一场才可原地续战）。
-        for runs, budget in ((3, 180), (3, 60), (1, 0), (8, 480)):
-            self.task.config.update({tr.RUNS: runs, tr.BUDGET: budget, tr.RESERVE: 0})
-            policy = tr.RunPolicy.read(self.task)
-            calls = []
+    def test_run_rounds_calls_match_origin_main_for_reserve_zero(self):
+        # 下表由 origin/main（aed4a42，预留键加入前）的 run_rounds 用同一替身录得：
+        # ((是否单倍, 场数, 预算, 首场余额), ((expected_energy, from_restart, retry_next), ...), 末行结果)。
+        recorded = (
+            ((True, 1, 0, 240), ((None, False, False),), 'x'),
+            ((True, 1, 0, 100), ((None, False, False),), 'x'),
+            ((True, 3, 60, 240), ((None, False, True), (210, True, False)), '预算或剩余精力不足以领取下一场，已停止'),
+            ((True, 3, 60, 100), ((None, False, True), (70, True, False)), '预算或剩余精力不足以领取下一场，已停止'),
+            ((True, 3, 180, 240), ((None, False, True), (210, True, True), (180, False, False)), '第 3 场：x'),
+            ((True, 3, 180, 100), ((None, False, True), (70, True, True), (40, False, False)), '第 3 场：x'),
+            ((True, 5, 180, 240), ((None, False, True), (210, True, True), (180, False, True), (150, True, True), (120, False, False)), '第 5 场：x'),
+            ((True, 5, 180, 100), ((None, False, True), (70, True, True), (40, False, True)), '预算或剩余精力不足以领取下一场，已停止'),
+            ((True, 8, 480, 240), ((None, False, True), (210, True, True), (180, False, True), (150, True, True), (120, False, True), (90, True, True), (60, False, True), (30, True, False)), '第 8 场：x'),
+            ((True, 8, 480, 100), ((None, False, True), (70, True, True), (40, False, True)), '预算或剩余精力不足以领取下一场，已停止'),
+            ((False, 1, 0, 240), ((None, False, False),), 'x'),
+            ((False, 1, 0, 100), ((None, False, False),), 'x'),
+            ((False, 3, 60, 240), ((None, False, False),), '预算或剩余精力不足以领取下一场，已停止'),
+            ((False, 3, 60, 100), ((None, False, False),), '预算或剩余精力不足以领取下一场，已停止'),
+            ((False, 3, 180, 240), ((None, False, True), (180, True, True), (120, False, False)), '第 3 场：x'),
+            ((False, 3, 180, 100), ((None, False, True),), '预算或剩余精力不足以领取下一场，已停止'),
+            ((False, 5, 180, 240), ((None, False, True), (180, True, True), (120, False, False)), '预算或剩余精力不足以领取下一场，已停止'),
+            ((False, 5, 180, 100), ((None, False, True),), '预算或剩余精力不足以领取下一场，已停止'),
+            ((False, 8, 480, 240), ((None, False, True), (180, True, True), (120, False, True), (60, True, True)), '预算或剩余精力不足以领取下一场，已停止'),
+            ((False, 8, 480, 100), ((None, False, True),), '预算或剩余精力不足以领取下一场，已停止'),
+        )
+        for (single, runs, budget, start), old_calls, old_last in recorded:
+            for saved in ({}, {tr.RESERVE: 0}):  # 旧 json 无此键，或 OK 补入 0
+                task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.SINGLE if single else tr.DOUBLE,
+                                               tr.RUNS: runs, tr.BUDGET: budget, **saved}, info_set=Mock())
+                policy = tr.RunPolicy.read(task)
+                calls = []
 
-            def done(*args, receipt, **kwargs):
-                calls.append(kwargs)
-                receipt.submitted = receipt.verified = receipt.exited = True
-                receipt.energy_before = 240 - (len(calls)-1)*policy.cost
-                return '模拟结算'
-            journal = SimpleNamespace(assert_clear=lambda: None)
-            with patch.object(tr, 'execute', side_effect=done):
-                tr.run_rounds(policy, SimpleNamespace(config=self.task.config, info_set=Mock()), Mock(), Mock(),
-                              journal, Mock(), lambda: None, target=tr.EXERCISE)
-            with self.subTest(runs=runs, budget=budget):
-                self.assertEqual(len(calls), min(runs, policy.budget//30))
-                self.assertEqual([c['retry_next'] for c in calls],
-                                 [i+1 < runs and policy.allows(i+1) for i in range(len(calls))])
-                self.assertTrue(all(c['reserve'] == 0 and c['on_entry'] is None for c in calls))
+                def done(*args, receipt, **kwargs):
+                    calls.append((kwargs['expected_energy'], kwargs['from_restart'], kwargs['retry_next']))
+                    receipt.submitted = receipt.verified = receipt.exited = True
+                    receipt.energy_before = start - (len(calls)-1)*policy.cost
+                    receipt.restarted = len(calls) % 2 == 1 and kwargs['retry_next']
+                    self.assertEqual((kwargs['reserve'], kwargs['on_entry']), (0, None))
+                    return 'x'
+                with patch.object(tr, 'execute', side_effect=done):
+                    result = tr.run_rounds(policy, task, Mock(), Mock(), SimpleNamespace(assert_clear=lambda: None),
+                                           Mock(), lambda: None, target=tr.EXERCISE)
+                with self.subTest(single=single, runs=runs, budget=budget, start=start, saved=saved):
+                    self.assertEqual(tuple(calls), old_calls)
+                    self.assertEqual(result.splitlines()[-1], old_last)
+                    self.assertNotIn(tr.EFFECTIVE, [c.args[0] for c in task.info_set.call_args_list])
+
+    def test_remaining_with_unread_balance(self):
+        # 读不到余额：预留 0 只按场数和预算计；预留大于 0 无法判断，给 0。
+        self.assertEqual(self.policy(**{tr.RESERVE: 0, tr.BUDGET: 90}).remaining(0, None), 3)
+        self.assertEqual(self.policy(**{tr.RESERVE: 0, tr.BUDGET: 90}).remaining(1, None), 2)
+        self.assertEqual(self.policy(**{tr.RESERVE: 45}).remaining(0, None), 0)
+        self.assertEqual(self.policy(**{tr.RESERVE: 0, tr.BUDGET: 180}).remaining(0, 40), 1)  # 已知余额仍限制
 
 
 def _reuse(name):
@@ -256,8 +288,40 @@ class ReserveRunTests(unittest.TestCase):
         self.play(tr.Scene('battle'), policy=policy, direct_only=False, receipt=tr.TrainingReceipt())
         self.assertEqual(self.moves, ['combat'])
 
+    def test_conflicting_entry_reading_is_reported_as_conflict_not_verified(self):
+        # 难度页读 135，入场页读 60：读数冲突，按原因停止，不把冲突读数称为核实余额。
+        self.task.config.update({tr.ALLOW: True, tr.RATE: tr.SINGLE})
+        state = {'view': tr.Scene('difficulty', (210, 388), 135, 4)}
+        clicks = []
+
+        def click(name, point, guard):
+            clicks.append(name)
+            state['view'] = tr.Scene('enter', (1675, 987), 60, 4)
+        driver = SimpleNamespace(click_client=click, activity_keys=Mock(), training_turn=Mock())
+        result = tr.execute(self.task, driver, Mock(), self.journal, lambda reward=False: state['view'],
+                            lambda: None, receipt=tr.TrainingReceipt(), reserve=45)
+        self.assertEqual(clicks, ['training_difficulty'])
+        self.assertEqual(result, '入场前未确认精力与授权，未进入')
+        # 直接从入场页起步只有单次读数：写「读到」，不写「核实」。
+        result = tr.execute(self.task, driver, Mock(), self.journal,
+                            lambda reward=False: tr.Scene('enter', (1675, 987), 74, 4),
+                            lambda: None, receipt=tr.TrainingReceipt(), reserve=45)
+        self.assertEqual(result, '入场页读到余额 74，扣除本场 30 后低于预留 45，未进入')
+
+    def test_effective_rounds_updated_when_a_later_round_stops(self):
+        result, receipt = self.chain(False, tr.SINGLE, 45, 135, outcome='wrong_deduction')
+        shown = [c.args[1] for c in self.task.info_set.call_args_list if c.args[0] == tr.EFFECTIVE]
+        self.assertIn('3 场', shown[0])
+        self.assertEqual(shown[-1], '已核验 1 场后停止（入场时预计最多 3 场），原因见停止原因或结果')
+        # 单场且已核验：不写停止。
+        result, receipt = self.chain(False, tr.SINGLE, 45, 135, runs=1, budget=0)
+        shown = [c.args[1] for c in self.task.info_set.call_args_list if c.args[0] == tr.EFFECTIVE]
+        self.assertEqual(len(shown), 1)
+        self.assertIn('1 场 · 预计最多消耗 30 精力', shown[0])
+
     def test_restart_path_uses_estimate_only_to_stop(self):
-        # 原地续战的起点只有预计余额：预留生效时不领奖，原因标明未核实。
+        # 防御性检查：run_rounds 在预留大于 0 时不传 retry_next，生产路径到不了这里；
+        # 保留给直接调用 execute 的代码（如 #63）。原地续战的起点只有预计余额：不领奖，原因标明未核实。
         self.task.config.update({tr.ALLOW: True, tr.RATE: tr.SINGLE})
         clicks = []
         driver = SimpleNamespace(click_client=lambda *a: clicks.append(a), activity_keys=lambda *a: clicks.append(a),

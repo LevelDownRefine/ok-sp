@@ -155,10 +155,16 @@ class RunPolicy:
         return self.cost is not None and balance is not None and balance-self.cost >= self.reserve
 
     def remaining(self, paid_rounds, balance):
-        """已付 paid_rounds 场、当前余额 balance 时，本轮从当前一场起最多还能付费的场数（场数、预算、预留取最严）。"""
+        """已付 paid_rounds 场、当前余额 balance 时，本轮从当前一场起最多还能付费的场数（场数、预算、预留取最严）。
+
+        balance 为 None（未读到）时：预留为 0 只按场数和预算计；预留大于 0 时无法判断，返回 0。"""
         count = 0
-        while (paid_rounds+count < self.runs and self.allows(paid_rounds+count)
-               and self.keeps_reserve(None if balance is None else balance-count*self.cost)):
+        while paid_rounds+count < self.runs and self.allows(paid_rounds+count):
+            if balance is None:
+                if self.reserve:
+                    break
+            elif not self.keeps_reserve(balance-count*self.cost):
+                break
             count += 1
         return count
 
@@ -913,7 +919,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if direct_only and expected_energy is None and view.page not in ('prep', 'scroll', 'list'):
         raise TrainingSkip('一键日常需从历练列表核对直达传送，未接管现场')
     baseline = expected_energy if from_restart else view.energy
+    start_page = view.page  # 直接从入场页起步时，入场读数与基线是同一帧
     if from_restart:
+        # 防御：run_rounds 在预留大于 0 时不原地续战，此处不可达；保留给直接调用 execute 的代码（如 #63）。
         if below_reserve(baseline):
             return skip(reserve_reason(baseline, '未领奖', '预计余额（未核实）'))
         if not can_pay() or baseline is None or baseline < limit:
@@ -961,27 +969,29 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if expected_energy is not None and view.page in ('difficulty', 'enter') and view.energy != expected_energy:
         return skip(f'精力读数和上场扣减不符（应剩 {expected_energy}），不继续挑战')
     if view.page == 'difficulty':
-        if below_reserve(view.energy):
-            return skip(reserve_reason(view.energy, '未切换难度'))
         if (not can_pay() or view.energy is None or view.energy < limit
                 or (baseline is not None and view.energy != baseline)):
             return skip('切换难度前精力或授权不足')
+        if below_reserve(view.energy):  # 读数冲突已在上面按原因停止
+            return skip(reserve_reason(view.energy, '未切换难度'))
         wanted, baseline = view.level, view.energy
         send(view, True)
         view = wait({'enter'}, 5, reason='最高档选择后未确认难度')
         if view.level != wanted:
             return skip('选中难度与最高已解锁档不符')
     if view.page == 'enter':
-        if below_reserve(view.energy):
-            return skip(reserve_reason(view.energy, '未进入', '入场前核实余额'))
         if (not can_pay() or view.energy is None or view.energy < limit
                 or (baseline is not None and baseline != view.energy)):
             return skip('入场前未确认精力与授权，未进入')
+        # 与先前读数（列表、难度页或上场扣减后的预计值）一致才称核实；直接从入场页起步只是单次读数。
+        confirmed = baseline is not None and (start_page != 'enter' or expected_energy is not None)
+        if below_reserve(view.energy):
+            return skip(reserve_reason(view.energy, '未进入', '入场前核实余额' if confirmed else '入场页读到余额'))
         baseline = view.energy
         task.info_set('最高已解锁难度', f'第 {view.level} 阶')
         receipt.energy_before = baseline
         if on_entry is not None:
-            on_entry(baseline)
+            on_entry(baseline, confirmed)
         receipt.entered = True
         send(view, True)
         view = wait({'battle'}, 32)
@@ -1168,45 +1178,57 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
     results = []
     expected = None
     from_restart = False
-    for index in range(policy.runs):
-        guard()
-        journal.assert_clear()
-        if index and not (authorized(task) and cost(task) == policy.cost):
-            results.append('精力授权或倍率已变化，未开始下一场')
-            break
-        if index and (not policy.allows(index) or expected < policy.cost):
-            results.append('预算或剩余精力不足以领取下一场，已停止')
-            break
-        if index and not policy.keeps_reserve(expected):
-            # 预计值只用来停止；继续时下一场入场前还会核实实际余额。
-            results.append(f'预计剩余精力 {expected}（未核实）扣除下一场 {policy.cost} 后低于预留 {policy.reserve}，已停止')
-            break
-        current = receipt if index == 0 and receipt is not None else TrainingReceipt()
-        if index and receipt is not None:
-            receipt.later_rounds.append(current)
+    shown = [None, 0]  # 最近一次「历练有效场数」给出的场数、已核验场数
 
-        def show_effective(balance, paid=index):
-            count = paid + policy.remaining(paid, balance)
-            task.info_set(EFFECTIVE, f'{count} 场 · 预计最多消耗 {count*policy.cost} 精力（第 {paid+1} 场入场前核实余额 '
-                                     f'{balance}，预留 {policy.reserve}；预计值，实际以每场结算核对为准）')
-        try:
-            message = execute(task, native, lease, journal, sample, guard, target=target, receipt=current,
-                              direct_only=direct_only, expected_energy=expected, turn_probe=turn_probe,
-                              from_restart=from_restart,
-                              retry_next=bool(index+1 < policy.runs and policy.allows(index+1)
-                                              and not policy.reserve),
-                              reserve=policy.reserve, on_entry=show_effective if policy.reserve else None)
-        except TrainingSkip as error:
-            if not index or current.entered or current.submitted:
-                raise
-            results.append(f'第 {index+1} 场未入场：{error}')
-            break
-        if policy.runs == 1:
-            return message
-        results.append(f'第 {index+1} 场：{message}')
-        if not (current.submitted and current.verified and current.exited and current.energy_before is not None):
-            break
-        expected = current.energy_before - policy.cost
-        from_restart = current.restarted
-        task.info_set(VERIFIED, index+1)
-    return '\n'.join(results)
+    def show_effective(balance, confirmed, paid):
+        count = paid + policy.remaining(paid, balance)
+        shown[0] = count
+        task.info_set(EFFECTIVE, f'{count} 场 · 预计最多消耗 {count*policy.cost} 精力（第 {paid+1} 场入场前'
+                                 f'{"核实" if confirmed else "读到"}余额 {balance}，预留 {policy.reserve}；'
+                                 '预计值，实际以每场结算核对为准）')
+    try:
+        for index in range(policy.runs):
+            guard()
+            journal.assert_clear()
+            if index and not (authorized(task) and cost(task) == policy.cost):
+                results.append('精力授权或倍率已变化，未开始下一场')
+                break
+            if index and (not policy.allows(index) or expected < policy.cost):
+                results.append('预算或剩余精力不足以领取下一场，已停止')
+                break
+            if index and not policy.keeps_reserve(expected):
+                # 预计值只用来停止；继续时下一场入场前还会核实实际余额。
+                results.append(f'预计剩余精力 {expected}（未核实）扣除下一场 {policy.cost} 后低于预留 {policy.reserve}，已停止')
+                break
+            current = receipt if index == 0 and receipt is not None else TrainingReceipt()
+            if index and receipt is not None:
+                receipt.later_rounds.append(current)
+            on_entry = (lambda balance, confirmed, paid=index: show_effective(balance, confirmed, paid)) if policy.reserve else None
+            try:
+                message = execute(task, native, lease, journal, sample, guard, target=target, receipt=current,
+                                  direct_only=direct_only, expected_energy=expected, turn_probe=turn_probe,
+                                  from_restart=from_restart,
+                                  retry_next=bool(index+1 < policy.runs and policy.allows(index+1)
+                                                  and not policy.reserve),
+                                  reserve=policy.reserve, on_entry=on_entry)
+            except TrainingSkip as error:
+                if not index or current.entered or current.submitted:
+                    raise
+                results.append(f'第 {index+1} 场未入场：{error}')
+                break
+            done = current.submitted and current.verified and current.exited and current.energy_before is not None
+            if done:
+                shown[1] = index+1
+            if policy.runs == 1:
+                return message
+            results.append(f'第 {index+1} 场：{message}')
+            if not done:
+                break
+            expected = current.energy_before - policy.cost
+            from_restart = current.restarted
+            task.info_set(VERIFIED, index+1)
+        return '\n'.join(results)
+    finally:
+        if shown[0] is not None and shown[1] < shown[0]:
+            # 提前停止（含异常）时不保留旧的有效场数。
+            task.info_set(EFFECTIVE, f'已核验 {shown[1]} 场后停止（入场时预计最多 {shown[0]} 场），原因见停止原因或结果')
