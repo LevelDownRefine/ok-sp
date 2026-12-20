@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from src.daily_flow.actions import WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan
-from src.daily_flow.journal import (ARCHIVE_DIR_NAME, COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP, ActionJournal,
+from src.daily_flow.journal import (ARCHIVE_DIR_NAME, BLOCKER, COFFEE, DAILY, LEGACY_ESTATE, VINE_SHOP, ActionJournal,
                                     PendingArchiveError, PendingOperationError, PendingRecord,
                                     archive_pending_record, list_pending_records)
 from src.daily_flow.report import record_summary
@@ -513,15 +513,115 @@ class ArchiveFailureTests(Fixture):
         [name] = [n for n in self.archived() if n.endswith('.result.json')]
         return json.loads((self.dir / ARCHIVE_DIR_NAME / name).read_text(encoding='utf8'))
 
-    def test_swap_and_failed_put_back_rebuilds_verified_record(self):
-        original = self.write('daily-pending.json', daily_record())
+    def training_bytes(self):
+        return json.dumps({'token': 'training:training_reward:1766000000000000009', 'module_id': 'training',
+                           'action_id': 'training_reward', 'target_key': 'training_confirm',
+                           'expected_page': 'reward', 'expected_effect': '核对', 'created_at': '2026-12-19T23:00:00+08:00',
+                           'uncertain': ''}).encode()
+
+    def swap_with(self, data, block_link=True):
+        from contextlib import ExitStack
+        real_rename = Path.rename
+
+        def rename(path, target):
+            if path.name == 'daily-pending.json' and '.released' in Path(target).name:
+                path.write_bytes(data)
+            return real_rename(path, target)
+        stack = ExitStack()
+        stack.enter_context(patch.object(Path, 'rename', rename))
+        if block_link:
+            stack.enter_context(patch('src.daily_flow.journal.os.link', side_effect=PermissionError('locked')))
+        return stack
+
+    def assert_globally_blocked_after_restart(self):
+        restarted = ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
+        for _ in range(2):  # 第一次读取可能触发旧记录迁移，迁移后也必须仍然阻止
+            self.assertTrue(restarted.has_pending())
+        with self.assertRaises(PendingOperationError):
+            restarted.begin(plan())
+        with self.assertRaises(PendingOperationError):
+            restarted.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', 'x',
+                                                       mutating=True))
+        self.assertTrue(restarted.vine_shop().has_pending())
+        from src.daily_flow.report import pending_summary
+        summary = pending_summary(restarted.pending_message())
+        self.assertIsNotNone(summary)
+        self.assertIn('记录文件 daily-pending-blocked-', summary)
+        self.assertNotIn(self.tmp.name, summary)
+        return restarted
+
+    def test_codex_p1_unmigrated_coffee_record_replaced_and_link_fails_keeps_global_block(self):
+        # daily-pending.json 中还没迁移的咖啡记录在移出瞬间被替换成历练领奖记录，且 os.link 放回失败。
+        self.write('daily-pending.json', coffee_record())
+        record = self.record(DAILY)
+        with self.swap_with(self.training_bytes()):
+            with self.assertRaisesRegex(PendingArchiveError, '保护'):
+                self.archive(record)
+        restarted = self.assert_globally_blocked_after_restart()
+        [released] = [n for n in self.archived() if '.released' in n]
+        self.assertEqual((self.dir / ARCHIVE_DIR_NAME / released).read_bytes(), self.training_bytes())
+        blockers = [r for r in list_pending_records(restarted) if r.kind == BLOCKER]
+        self.assertEqual(len(blockers), 1)
+        self.assertFalse(blockers[0].archivable)
+        self.assertIn(released, blockers[0].refusal)
+        self.assertNotIn(self.tmp.name, blockers[0].refusal + record_summary(blockers[0]))
+        self.assertIn('daily-pending-blocked', restarted.pending_message())
+
+    def test_new_migratable_record_at_original_place_still_leaves_global_block(self):
+        # 原位出现的新记录本身会被迁走（咖啡记录），被替换的未核对内容只在 pending-archive。
+        self.write('daily-pending.json', daily_record())
+        record = self.record(DAILY)
+        real_rename = Path.rename
+        coffee = json.dumps(coffee_record()).encode()
+
+        def rename(path, target):
+            if path.name == 'daily-pending.json' and '.released' in Path(target).name:
+                path.write_bytes(self.training_bytes())
+                result = real_rename(path, target)
+                path.write_bytes(coffee)
+                return result
+            return real_rename(path, target)
+
+        with patch.object(Path, 'rename', rename):
+            with self.assertRaisesRegex(PendingArchiveError, '保护'):
+                self.archive(record)
+        self.assert_globally_blocked_after_restart()
+
+    def test_unreadable_released_file_with_failed_link_leaves_global_block(self):
+        self.write('daily-pending.json', coffee_record())
+        record = self.record(DAILY)
+        real_read = Path.read_bytes
+
+        def read_bytes(path):
+            if '.released' in path.name:
+                raise PermissionError('scanner lock')
+            return real_read(path)
+
+        with self.swap_with(json.dumps(coffee_record()).encode(), block_link=True), \
+                patch.object(Path, 'read_bytes', read_bytes):
+            with self.assertRaisesRegex(PendingArchiveError, '保护'):
+                self.archive(record)
+        self.assert_globally_blocked_after_restart()
+
+    def test_put_back_of_exact_replacement_needs_no_blocker(self):
+        # 放回的就是原位当时的内容（同一文件），不写额外的保护记录。
+        self.write('daily-pending.json', daily_record())
+        record = self.record(DAILY)
+        with self.swap_with(self.training_bytes(), block_link=False):
+            with self.assertRaisesRegex(PendingArchiveError, '已放回原位'):
+                self.archive(record)
+        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), self.training_bytes())
+        self.assertEqual([r.kind for r in list_pending_records(self.journal)], [DAILY])
+
+    def test_swap_and_failed_put_back_writes_global_blocker(self):
+        self.write('daily-pending.json', daily_record())
         record = self.record(DAILY)
         with self.swap_and_block_put_back():
-            with self.assertRaisesRegex(PendingArchiveError, '保护仍有效'):
+            with self.assertRaisesRegex(PendingArchiveError, '已写入保护记录.*保护仍有效'):
                 self.archive(record)
-        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), original)
-        self.assertTrue(self.journal.has_pending())
-        self.assertIn('异常', self.meta()['status'])
+        self.assertFalse((self.dir / 'daily-pending.json').exists())  # 不再原位重建可能被迁走的旧内容
+        self.assert_globally_blocked_after_restart()
+        self.assertIn('已写入保护记录', self.meta()['status'])
         [moved] = [n for n in self.archived() if '.released' in n]
         self.assertEqual((self.dir / ARCHIVE_DIR_NAME / moved).read_bytes(), b'{"swapped": 1}')
 
@@ -538,9 +638,8 @@ class ArchiveFailureTests(Fixture):
         with self.swap_and_block_put_back(swap=False), patch.object(Path, 'read_bytes', read_bytes):
             with self.assertRaisesRegex(PendingArchiveError, '保护仍有效'):
                 self.archive(record)
-        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), original)
-        self.assertTrue(self.journal.has_pending())
-        self.assertEqual(len(list_pending_records(self.journal)), 1)
+        self.assert_globally_blocked_after_restart()
+        self.assertEqual([r.kind for r in list_pending_records(self.journal)], [BLOCKER])
 
     def test_total_failure_reports_lost_protection_loudly(self):
         self.write('daily-pending.json', daily_record())
@@ -548,12 +647,12 @@ class ArchiveFailureTests(Fixture):
         real_open = Path.open
 
         def open_(path, mode='r', *args, **kwargs):
-            if path.name == 'daily-pending.json' and 'x' in mode:
-                raise PermissionError('read-only')
+            if path.parent == self.dir and path.name.startswith('daily-pending') and 'x' in mode:
+                raise PermissionError('read-only')  # 原位重建和保护记录都写不了
             return real_open(path, mode, *args, **kwargs)
 
         with self.swap_and_block_put_back(), patch.object(Path, 'open', open_):
-            with self.assertRaisesRegex(PendingArchiveError, '严重.*保护已失效.*移回') as caught:
+            with self.assertRaisesRegex(PendingArchiveError, '严重.*保护可能已失效.*移回') as caught:
                 self.archive(record)
         self.assertNotIn(self.tmp.name, str(caught.exception))
         self.assertIn('严重', self.meta()['status'])
@@ -572,9 +671,10 @@ class ArchiveFailureTests(Fixture):
             return real_rename(path, target)
 
         with patch.object(Path, 'rename', rename):
-            with self.assertRaisesRegex(PendingArchiveError, '原位置已有新记录，保护仍有效'):
+            with self.assertRaisesRegex(PendingArchiveError, '已写入保护记录'):
                 self.archive(record)
         self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), b'{"newer": 1}')
+        self.assertEqual(sorted(r.kind for r in list_pending_records(self.journal)), [BLOCKER, DAILY])
 
     def test_migration_race_reports_where_record_went(self):
         self.write('daily-pending.json', coffee_record())
@@ -932,6 +1032,18 @@ class PendingRecordsOffscreenTests(Fixture):
         self.assertIn('正在操作游戏窗口', dialog.status.text())
         self.assertTrue((self.dir / 'estate-pending.txt').exists())
         self.assertEqual(dialog.list.count(), 2)
+
+    def test_blocker_is_listed_read_only_with_reason(self):
+        from src.daily_flow.journal import _write_blocker
+        _write_blocker(self.journal, Path('daily-pending-20261220-000000-000000001.released.json'),
+                       Path('daily-pending-20261220-000000-000000001.result.json'))
+        dialog = self.dialog()
+        self.assertEqual(dialog.list.count(), 1)
+        dialog.list.setCurrentRow(0)
+        self.assertFalse(dialog.archive_button.isEnabled())
+        self.assertIn('daily-pending-20261220-000000-000000001.released.json', dialog.detail.text())
+        self.assertIn('助手内不能解除', dialog.detail.text())
+        self.assertNotIn(self.tmp.name, dialog.detail.text())
 
     def test_empty_list_disables_archive(self):
         dialog = self.dialog()

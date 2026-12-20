@@ -12,6 +12,7 @@ from src.daily_flow.contracts import ActionPlan
 
 DEFAULT_PENDING_PATH = Path('configs/daily-pending.json')
 LEGACY_ESTATE_PENDING_PATH = Path('configs/estate-pending.txt')
+BLOCKER_INFIX = '-blocked-'  # daily-pending-blocked-*.json：归档复核失败后的保护记录（#68）
 
 
 class PendingOperationError(RuntimeError):
@@ -32,25 +33,33 @@ class ActionJournal:
 
     def __init__(self, path: Path | str = DEFAULT_PENDING_PATH,
                  legacy_path: Path | str = LEGACY_ESTATE_PENDING_PATH, *,
-                 _local_vine=False, _local_coffee=False):
+                 _local_vine=False, _local_coffee=False, _root: Path | None = None):
         self.path = Path(path)
         self.legacy_path = Path(legacy_path)
         self._local_vine = _local_vine
         self._local_coffee = _local_coffee
+        self._root = Path(_root) if _root is not None else self.path  # 全局日常记录，用于定位归档异常保护记录
+
+    def blocker_paths(self) -> list[Path]:
+        """归档复核失败时写下的保护记录。所有作用域都认，旧记录迁移也不会碰它。"""
+        try:
+            return sorted(self._root.parent.glob(self._root.stem + BLOCKER_INFIX + '*.json'))
+        except OSError:
+            return []
 
     def vine_shop(self):
         if self._local_vine:
             return self
         self._scope_legacy_records()
         return ActionJournal(self.path.with_name(self.path.stem + '-vine-shop.json'),
-                             self.legacy_path, _local_vine=True)
+                             self.legacy_path, _local_vine=True, _root=self.path)
 
     def coffee_reward(self):
         if self._local_coffee:
             return self
         self._scope_legacy_records()
         return ActionJournal(self.path.with_name(self.path.stem + '-coffee.json'),
-                             self.legacy_path, _local_coffee=True)
+                             self.legacy_path, _local_coffee=True, _root=self.path)
 
     @staticmethod
     def _is_vine_shop_record(record):
@@ -106,7 +115,7 @@ class ActionJournal:
 
     def has_pending(self) -> bool:
         self._scope_legacy_records()
-        return self.path.exists() or self.legacy_path.exists()
+        return self.path.exists() or self.legacy_path.exists() or bool(self.blocker_paths())
 
     def _format_pending_detail(self) -> str:
         try:
@@ -133,6 +142,10 @@ class ActionJournal:
 
     def pending_message(self) -> str:
         self._scope_legacy_records()
+        blockers = self.blocker_paths()
+        if blockers:
+            return (f'存在未核验的归档异常保护记录，禁止新的自动输入；请人工核对：记录文件 {blockers[0].name} '
+                    f'（未核对的记录在 {ARCHIVE_DIR_NAME} 中）')
         if self.legacy_path.exists():
             return '存在旧的 estate-pending.txt，禁止新的自动输入；请先人工核对并归档。'
         if self.path.exists():
@@ -246,7 +259,7 @@ class ActionJournal:
 # 不是到账确认：不领取、不重跑、不增加已核验次数，也不清空其他记录。
 
 ARCHIVE_DIR_NAME = 'pending-archive'
-DAILY, COFFEE, VINE_SHOP, LEGACY_ESTATE = 'daily', 'coffee', 'vine_shop', 'legacy_estate'
+DAILY, COFFEE, VINE_SHOP, LEGACY_ESTATE, BLOCKER = 'daily', 'coffee', 'vine_shop', 'legacy_estate', 'blocker'
 _MAX_RECORD_BYTES = 64 * 1024
 _LEGACY_LINE = re.compile(r'(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) (可获得奖励|当前可领取)')
 _ID = re.compile(r'[A-Za-z0-9_.-]{1,32}')
@@ -258,6 +271,7 @@ _KIND_TEXT = {
     VINE_SHOP: ('红藤秘弈局内商店记录', '只让红藤秘弈本局不再自动购物；确认进入新局后由红藤任务自动留档。'),
     # 文件名沿用旧称，子会话地产和地产实机输入至今仍写这个文件。
     LEGACY_ESTATE: ('地产领取记录（estate-pending.txt）', '阻止所有新的自动输入，包括子会话地产。'),
+    BLOCKER: ('归档异常保护记录', '阻止所有新的自动输入，包括咖啡工坊和红藤秘弈商店。'),
 }
 # 按动作给核对提示；动作名取自各模块实际写入的 ActionPlan。
 _ACTION_CHECK = {
@@ -280,6 +294,9 @@ _GENERIC_CHECK = '在游戏内打开对应页面，查看该笔操作是否已�
 
 
 def _check_text(kind: str, operation: str) -> str:
+    if kind == BLOCKER:
+        return (f'归档时原位置的记录被替换或无法复核。打开 configs/{ARCHIVE_DIR_NAME} 中「不能归档」一行写明的文件，'
+                '按其中的操作在游戏内核对是否已生效。')
     if kind == LEGACY_ESTATE:
         return _ESTATE_CHECK
     if operation in _ACTION_CHECK:
@@ -429,8 +446,27 @@ def _record_paths(journal: 'ActionJournal') -> list[tuple[str, Path]]:
 def list_pending_records(journal: 'ActionJournal | None' = None) -> list[PendingRecord]:
     """只读列出日常、咖啡、红藤商店和地产（estate-pending.txt）四类记录。不触发旧记录迁移。"""
     journal = journal or ActionJournal()
-    return [record for kind, path in _record_paths(journal)
-            if (record := _snapshot(kind, path)) is not None]
+    records = [record for kind, path in _record_paths(journal)
+               if (record := _snapshot(kind, path)) is not None]
+    return records + [_blocker_snapshot(path) for path in journal.blocker_paths()]
+
+
+def _blocker_snapshot(path: Path) -> PendingRecord:
+    """保护记录只读列出，助手内不能解除。只展示其中登记的归档文件名。"""
+    created, released = '', ''
+    try:
+        data = json.loads(path.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
+        if isinstance(data, dict):
+            value = data.get('created_at')
+            created = value if isinstance(value, str) and _CREATED.fullmatch(value) else ''
+            value = data.get('unverified_file')
+            released = value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,120}', value) else ''
+    except (OSError, ValueError, UnicodeDecodeError):
+        pass
+    where = f'{ARCHIVE_DIR_NAME} 中的 {released}' if released else f'{ARCHIVE_DIR_NAME} 中带 .released 的文件'
+    return PendingRecord(BLOCKER, path.name, None, '', created, '归档复核失败，未核对的记录只在归档目录', False,
+                         f'这是归档复核失败时写下的保护记录，助手内不能解除。请人工核对 {where}；'
+                         '处理完毕后联系维护者再移走本文件。')
 
 
 def _write_new(path: Path, payload: dict) -> None:
@@ -527,23 +563,31 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
         except OSError:
             moved = None
         if moved != record.digest:
-            restored = _restore_protection(path, released, verified)
-            if restored == 'moved_back':
+            # 原位置的记录在移出瞬间被替换，或移出的文件无法复核。
+            if _put_back(path, released):
+                # 放回的是原位置当时的那个文件本身，原样恢复，迁移规则与平时相同。
                 _mark_result(result_path, result, '已撤回：记录在归档瞬间被替换或无法复核，已放回原位')
                 raise PendingArchiveError('记录在归档瞬间发生变化或无法复核，已放回原位，保护仍有效；'
                                           '请刷新后重新核对。')
-            if restored == 'rebuilt':
-                _mark_result(result_path, result, f'异常：移出内容无法复核，已用核对过的原内容在原位重建记录；'
-                                                  f'{released.name} 需人工处理')
-                raise PendingArchiveError(f'记录在归档瞬间发生变化或无法复核，已用核对过的原内容在原位重建，'
-                                          f'保护仍有效。{ARCHIVE_DIR_NAME} 中的 {released.name} 未经核对，'
-                                          '请勿删除，联系维护者处理后再运行任务。')
-            if restored == 'occupied':
-                _mark_result(result_path, result, f'异常：原位置已出现新记录；{released.name} 未经核对，需人工处理')
-                raise PendingArchiveError(f'记录在归档瞬间发生变化，原位置已有新记录，保护仍有效。'
-                                          f'{ARCHIVE_DIR_NAME} 中的 {released.name} 未经核对，请勿删除，联系维护者处理。')
-            _mark_result(result_path, result, f'严重：保护未能恢复；请把 {released.name} 移回为 {path.name}')
-            raise PendingArchiveError(f'严重：归档复核失败且无法恢复记录，{record.title}的保护已失效。'
+            # 放不回：未核对的内容只在归档目录。原位重建旧内容或原位的新记录都可能被迁走，
+            # 所以写一份所有作用域都认、迁移不会碰的保护记录。
+            blocker = _write_blocker(journal, released, result_path)
+            if blocker is not None:
+                _mark_result(result_path, result, f'异常：未核对的记录只在 {released.name}，'
+                                                  f'已写入保护记录 {blocker.name}')
+                raise PendingArchiveError(f'记录在归档瞬间发生变化或无法复核，未能放回原位。已写入保护记录 {blocker.name}，'
+                                          f'所有自动输入暂停，保护仍有效。{ARCHIVE_DIR_NAME} 中的 {released.name} 未经核对，'
+                                          '请勿删除，人工核对后联系维护者处理。')
+            rebuilt = False
+            if not path.exists():
+                try:
+                    _write_new_bytes(path, verified)
+                    rebuilt = True
+                except OSError:
+                    pass
+            _mark_result(result_path, result, f'严重：保护记录写入失败；请把 {released.name} 移回为 {path.name}')
+            raise PendingArchiveError(f'严重：归档复核失败且无法写入保护记录，{record.title}的保护可能已失效'
+                                      f'{"（已在原位重建旧内容，但它可能被迁走）" if rebuilt else ""}。'
                                       f'请先不要运行任何任务，手动把 {ARCHIVE_DIR_NAME} 中的 {released.name} '
                                       f'移回 configs 并改名为 {path.name}，然后联系维护者。')
         try:
@@ -562,32 +606,33 @@ def _write_new_bytes(path: Path, data: bytes) -> None:
         os.fsync(handle.fileno())
 
 
-def _restore_protection(path: Path, moved: Path, verified: bytes) -> str:
-    """移出后复核不符时恢复原位保护。返回 moved_back / rebuilt / occupied / lost。
-
-    放回用 os.link（目标已存在即失败），不会覆盖期间新出现的记录。
-    """
+def _put_back(path: Path, moved: Path) -> bool:
+    """把移出的文件原样放回。用 os.link，目标已存在即失败，不会覆盖期间新出现的记录。"""
     if path.exists():
-        return 'occupied'
+        return False
     try:
         os.link(moved, path)
-    except FileExistsError:
-        return 'occupied'
+    except OSError:
+        return False
+    try:
+        moved.unlink()
     except OSError:
         pass
-    else:
-        try:
-            moved.unlink()
-        except OSError:
-            pass
-        return 'moved_back'
+    return True
+
+
+def _write_blocker(journal: 'ActionJournal', released: Path, result_path: Path) -> Path | None:
+    """写全局保护记录；has_pending() 在所有作用域都认它，_scope_legacy_records 不会迁移它。"""
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
+    blocker = journal._root.with_name(journal._root.stem + BLOCKER_INFIX + stamp + '.json')
+    payload = {'kind': 'archive_blocker', 'created_at': _now(), 'unverified_file': released.name,
+               'result_file': result_path.name,
+               'note': '归档复核失败时写下，阻止所有新的自动输入；人工核对未核对的记录后由维护者移走。'}
     try:
-        _write_new_bytes(path, verified)
-        return 'rebuilt'
-    except FileExistsError:
-        return 'occupied'
+        _write_new(blocker, payload)
     except OSError:
-        return 'occupied' if path.exists() else 'lost'
+        return None
+    return blocker
 
 def _mark_result(path: Path, result: dict, status: str) -> None:
     try:
