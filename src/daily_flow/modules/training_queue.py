@@ -242,6 +242,7 @@ def run_queue(task, native, lease, journal, items, report, *, prepare):
     gateway = SimpleNamespace(journal=journal, expired=lambda: False)  # 返回自带 8 秒上限
     previous = None  # 上一项已完成时的 ItemResult；跳过或未执行时为 None
     balance = None   # 最近一场核验后的预计余额（入场前余额减本场费用）；跳过不改变
+    skipped = None   # 刚确认不能直达并已安全返回的 (目标, 原因)；只给紧邻的同目标项沿用
     for index, entry in enumerate(report.items):
         item = entry.item
         task.info_set(PROGRESS, f'第 {index+1}/{len(items)} 项：{item.text()} {item.rounds} 场')
@@ -249,6 +250,12 @@ def run_queue(task, native, lease, journal, items, report, *, prepare):
         if journal.has_pending():
             report.stop = '有待核验的领取记录，队列停止'
             break
+        if skipped and skipped[0] == item.target:
+            # 同一目标刚确认不能直达且已安全返回：不再导航（腐化实验每次运行只能下翻一次列表），余额与预算不变。
+            entry.status = 'skipped'
+            entry.note = f'同上：{skipped[1]}'
+            continue
+        skipped = None
         left = base.budget - report.paid()*base.cost
         current = RunPolicy(base.cost, item.rounds, left, base.reserve)
         if not current.allows(0):
@@ -298,6 +305,7 @@ def run_queue(task, native, lease, journal, items, report, *, prepare):
                 break
             entry.status = 'skipped'
             entry.note = f'{error}；已确认回到{"大世界" if page == "world" else "主菜单"}'
+            skipped = (item.target, entry.note)
             previous = None
             continue
         except Exception as error:

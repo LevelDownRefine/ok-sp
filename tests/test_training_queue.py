@@ -100,8 +100,23 @@ class FakeGame:
     """按 tests/test_training_run.py 的画面替身扩展到多个副本；会话按项创建。"""
 
     def __init__(self, case, energy=240, unavailable=(), unclear=None, stop_at_item=None, edit_at_item=None,
-                 walk_only=(), indirect_after_combat=False, hook=None, missing_templates=()):
+                 walk_only=(), indirect_after_combat=False, hook=None, missing_templates=(), scroll_first=()):
         self.case = case
+        # 每次从菜单重开列表时，这些目标先显示需下翻的列表；用真实 ChildInputBase.training_scroll，滚轮用替身。
+        self.scroll_first = set(scroll_first)
+        self.list_scrolled = False
+        from src.child_session_runtime import ChildInputBase
+        game = self
+
+        def wheel(point, guard, *, training=False, ticks=1, still_list=None):
+            guard()
+            if training:
+                driver._training_scrolled = True
+            game.list_scrolled = True
+            game.moves.append((game.target, 'wheel'))
+        driver = SimpleNamespace(_training_scrolled=False, size=(1920, 1080), _scroll_once=wheel)
+        self.driver = driver
+        self.training_scroll = lambda point, guard: ChildInputBase.training_scroll(driver, point, guard)
         self.hook = hook  # hook(game, 动作名)：在输入生效后改画面，模拟冲突读数等
         self.missing_templates = set(missing_templates)
         self.energy = energy
@@ -143,6 +158,8 @@ class FakeGame:
             if leaving and page in ('open_prompt', 'gate_walk'):
                 return Scene('world')  # 上一副本入口按大世界导航识别
             if page == 'list':
+                if target in self.scroll_first and not self.list_scrolled:
+                    return Scene('scroll', (1155, 667), self.energy)
                 return Scene('list', (872, 458), self.energy)
             return self.state
 
@@ -198,6 +215,7 @@ class FakeGame:
         guard()
         self.moves.append((self.target, action))
         self.case.assertEqual((action, self.state.page), ('roam_entry', 'menu'))
+        self.list_scrolled = False  # 重开列表，回到未下翻
         self.state = Scene('list')
 
     def combat(self, *args, training):
@@ -239,7 +257,8 @@ class QueueRunTests(unittest.TestCase):
                                             tr.RESERVE: reserve, tq.ENABLE: True, tq.QUEUE: list(queue)},
                                     info_set=Mock(), sleep=game.sleep)
         native = SimpleNamespace(click_client=game.click, activity_keys=game.keys,
-                                 send_reward_esc=game.esc, send_reward_point=game.point)
+                                 send_reward_esc=game.esc, send_reward_point=game.point,
+                                 training_scroll=game.training_scroll)
         items = tq.read(self.task.config)
         self.report = tq.QueueReport.of(items)
         with patch.object(tq.training_run, 'open_session', game.open_session), \
@@ -435,6 +454,54 @@ class QueueRunTests(unittest.TestCase):
         self.assertEqual(game.back_calls, [])
         self.assertIn('需从历练列表核对直达传送，未接管现场', self.report.stop)
         self.assertNotIn('一键日常', self.report.stop)
+
+    def test_adjacent_items_of_an_unavailable_target_reuse_the_skip(self):
+        # PR #77 维护者对照：腐化实验不能直达，每次重开列表都要下翻；驱动每次运行只允许下翻一次。
+        X = '腐化实验'
+        for queue, statuses in (((X, A), ['skipped', 'done']), ((X, X, A), ['skipped', 'skipped', 'done']),
+                                ((X, X, X, A), ['skipped']*3 + ['done'])):
+            with self.subTest(queue=queue):
+                game = FakeGame(self, unavailable={X}, scroll_first={X})
+                result = self.run_queue([item(t, 1) for t in queue], game=game, budget=60, reserve=45)
+                self.assertEqual([e.status for e in self.report.items], statuses)
+                self.assertEqual(game.moves.count((X, 'wheel')), 1)   # 只下翻一次，驱动限制保留
+                self.assertTrue(game.driver._training_scrolled)
+                self.assertEqual(game.back_calls, [(X, 'indirect')])   # 只返回一次
+                self.assertEqual(game.sessions, [X, A])                # 同目标相邻项不再导航
+                self.assertEqual(game.claims, {A: 1})
+                self.assertEqual(game.energy, 210)                     # 跳过不改变余额与预算
+                self.assertIsNone(self.report.stop)
+                notes = [e.note for e in self.report.items if e.status == 'skipped']
+                self.assertIn('没有副本直达按钮', notes[0])
+                for note in notes[1:]:
+                    self.assertTrue(note.startswith('同上：'))
+                    self.assertIn('没有副本直达按钮', note)
+                self.assertEqual(result.count('未入场，已跳过'), len(notes))
+
+    def test_adjacent_reuse_needs_confirmed_return(self):
+        # 返回未确认时仍停止整个队列，相邻同目标项不沿用跳过。
+        X = '腐化实验'
+        game = FakeGame(self, unavailable={X}, scroll_first={X})
+        back = game.back
+
+        def stuck(*args, **kwargs):
+            game.state = Scene('stuck')
+            return back(*args, **kwargs)
+        game.back = stuck
+        self.run_queue([item(X, 1), item(X, 1), item(A, 1)], game=game)
+        self.assertEqual([e.status for e in self.report.items], ['stopped', 'pending', 'pending'])
+        self.assertEqual(game.sessions, [X])
+        self.assertIn('未确认回到大世界或主菜单', self.report.stop)
+
+    def test_unavailable_non_adjacent_repeat_is_not_reused(self):
+        # 非相邻的同一目标不沿用跳过（中间已到过别处）；腐化实验分处两处在启动前就被拒绝。
+        game = FakeGame(self, unavailable={B})
+        self.run_queue([item(B, 1), item(A, 1), item(B, 1)], game=game)
+        self.assertEqual([e.status for e in self.report.items], ['skipped', 'done', 'skipped'])
+        self.assertEqual(game.back_calls, [(B, 'indirect'), (B, 'indirect')])
+        self.assertFalse(self.report.items[2].note.startswith('同上'))
+        with self.assertRaisesRegex(tq.QueueError, '只能出现在一处'):
+            tq.read({tq.ENABLE: True, tq.QUEUE: [item('腐化实验', 1), item(A, 1), item('腐化实验', 1)]})
 
     def test_unconfirmed_return_after_skip_stops_queue(self):
         game = FakeGame(self, unavailable={B})
