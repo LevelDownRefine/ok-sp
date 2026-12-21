@@ -27,6 +27,10 @@ SIZE_EDGE = .79
 COUNTER_FLOOR = .79
 # Player.step 的按钮数字未读全原因；外层据此在已提交后的等待中归为「剩余次数未确认」。
 COUNTER_REASON = '出牌或弃牌剩余次数未读全'
+# 回合胜利判断的区域与阈值：(模板名, 区域, 阈值)。外层等待诊断复用同一组，不另抄数字。
+WIN_BANNER = ('win_banner', (301, 454, 597, 562), .83)
+WIN_CLUE = ('win_clue', (1233, 397, 1540, 502), .70)
+WIN_PROMPT = ('blank', (800, 911, 1143, 1012), .76)
 NEEDS = tuple('vine_' + k for k in (
     *KEYS, *(p+r for p in 'rs' for r in RANKS),
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
@@ -376,11 +380,11 @@ class Player:
                 if state['page'] != 'unknown':
                     return state
             return unknown
-        if match('win_banner', 301, 454, 597, 562, threshold=.83):
+        if match(WIN_BANNER[0], *WIN_BANNER[1], threshold=WIN_BANNER[2]):
             # 回合总数随关卡变化，不匹配分母数字或含数字的回合截图。
             # 成功横幅、秘密线索栏、底部继续提示同时出现，才确认回合结算。
-            prompt = match('blank', 800, 911, 1143, 1012, threshold=.76)
-            if not match('win_clue', 1233, 397, 1540, 502, threshold=.70):
+            prompt = match(WIN_PROMPT[0], *WIN_PROMPT[1], threshold=WIN_PROMPT[2])
+            if not match(WIN_CLUE[0], *WIN_CLUE[1], threshold=WIN_CLUE[2]):
                 return unknown
             if prompt and 940 <= prompt[0] < 981 and 953 <= prompt[1] < 986:
                 self._key = None
