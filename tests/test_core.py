@@ -41,6 +41,7 @@ class CoreTests(unittest.TestCase):
             ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
             ['src.tasks.AutoEstateTask', 'GameEstateTask']])
         self.assertEqual(build_config('test.exe', diagnostics=True)['onetime_tasks'], [
+            ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],
