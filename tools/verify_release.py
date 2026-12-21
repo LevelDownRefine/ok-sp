@@ -54,21 +54,39 @@ def verify_admin_launcher(data):
             api.FreeLibrary(handle)
 
 
+def approved_templates(manifest):
+    """从已核对摘要的清单读取所有模板，按识别名去重。"""
+    if hashlib.sha256(manifest).hexdigest() != TEMPLATE_MANIFEST:
+        raise ValueError('模板清单与审核版本不符')
+    approved = {}
+    keys = set()
+    for row in manifest.decode('ascii').splitlines():
+        if not row.strip():
+            continue
+        digest, name = row.split('  ')
+        if not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError('非法模板摘要')
+        match = re.fullmatch(r'(sp_auto_[a-zA-Z0-9_]+)_1920x1080_\d+_\d+\.png', name)
+        if not match:
+            raise ValueError('非法模板名')
+        key = match[1].casefold()
+        if key in keys:
+            raise ValueError('模板识别名重复')
+        keys.add(key)
+        approved[name] = digest
+    if not approved:
+        raise ValueError('模板清单为空')
+    return approved
+
+
 def verify_templates(bundle, base):
     """只允许逐张复核、获准随包分发的识别裁图。"""
     prefix = base + 'working/assets/templates/'
     manifest = bundle.read(base + 'working/assets/templates.sha256')
-    if hashlib.sha256(manifest).hexdigest() != TEMPLATE_MANIFEST:
-        raise ValueError('模板清单与审核版本不符')
-    approved = {}
-    for row in manifest.decode('ascii').splitlines():
-        digest, name = row.split('  ')
-        if not re.fullmatch(r'sp_auto_[a-zA-Z0-9_]+_1920x1080_\d+_\d+\.png', name):
-            raise ValueError('非法模板名')
-        approved[prefix+name] = digest
-    present = {name for name in bundle.namelist()
-               if name.replace(chr(92), '/').lower().startswith(prefix) and not name.endswith('/')}
-    if len(approved) != 414 or present != set(approved):
+    approved = {prefix + name: digest for name, digest in approved_templates(manifest).items()}
+    present = [name for name in bundle.namelist()
+               if name.replace(chr(92), '/').lower().startswith(prefix) and not name.endswith('/')]
+    if len(present) != len(approved) or set(present) != set(approved):
         raise ValueError('发布包识别模板缺失或混入未授权文件')
     for name, digest in approved.items():
         if hashlib.sha256(bundle.read(name)).hexdigest() != digest:

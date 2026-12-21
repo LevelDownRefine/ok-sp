@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from src.config import build_config
 from src.daily_flow.local_profile import load_local_profiles, PC
-from tools.verify_release import TEMPLATE_MANIFEST
+from tools.verify_release import approved_templates, verify_templates
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,15 +31,50 @@ class DistributionTests(TestCase):
     def test_approved_templates_present(self):
         folder = ROOT/'assets/templates'
         manifest = (ROOT/'assets/templates.sha256').read_bytes()
-        self.assertEqual(hashlib.sha256(manifest).hexdigest(), TEMPLATE_MANIFEST)
-        keys = set()
-        for row in manifest.decode('ascii').splitlines():
-            digest, filename = row.split('  ')
+        approved = approved_templates(manifest)
+        self.assertEqual({p.name for p in folder.iterdir() if p.is_file()}, set(approved))
+        for filename, digest in approved.items():
             self.assertEqual(hashlib.sha256((folder/filename).read_bytes()).hexdigest(), digest)
-            keys.add(filename.split('_1920x1080_')[0])
-        self.assertEqual(len(keys), 414)
+        keys = {name.rsplit('_1920x1080_', 1)[0] for name in approved}
         for prefix in ('coffee','vine','ride','combat','training'):
             self.assertTrue(any(k.startswith('sp_auto_'+prefix+'_') for k in keys))
+
+    def test_bundle_follows_manifest_and_rejects_missing_extra_or_changed_files(self):
+        import json
+        from io import BytesIO
+        from zipfile import ZipFile
+
+        def check(names, files, *, stale_update=False):
+            def digest(data):
+                return hashlib.sha256(data).hexdigest()
+
+            manifest = ''.join(f'{digest(name.encode())}  {name}\n' for name in names).encode()
+            managed = {'working/assets/templates/' + n: {'sha256': digest(n.encode())} for n in names}
+            with ZipFile(BytesIO(), 'w') as bundle:
+                bundle.writestr('working/assets/templates.sha256', manifest)
+                bundle.writestr('pyappify-package.json', json.dumps({'files': {} if stale_update else managed}))
+                for name, data in files.items():
+                    bundle.writestr('working/assets/templates/' + name, data)
+                with patch('tools.verify_release.TEMPLATE_MANIFEST', digest(manifest)):
+                    verify_templates(bundle, '')
+
+        a, b = 'sp_auto_a_1920x1080_1_1.png', 'sp_auto_b_1920x1080_2_2.png'
+        files = {a: a.encode(), b: b.encode()}
+        check([a], {a: a.encode()})
+        check([a, b], files)
+        alias = a.replace('_1_1', '_2_2')
+        with self.assertRaisesRegex(ValueError, '模板识别名重复'):
+            check([a, alias], {a: a.encode(), alias: alias.encode()})
+        for names, supplied in [
+            ([], {}), ([a, a], {a: a.encode()}),
+            ([a, b], {a: a.encode()}), ([a], files), ([a, b], {**files, b: b'changed'}),
+        ]:
+            with self.subTest(names=names, files=list(supplied)), self.assertRaises(ValueError):
+                check(names, supplied)
+        with self.assertRaisesRegex(ValueError, '自动更新清单'):
+            check([a, b], files, stale_update=True)
+        with self.assertRaisesRegex(ValueError, '审核版本'):
+            approved_templates(b'')
 
     def test_default_profile_without_personal_config(self):
         with TemporaryDirectory() as tmp:

@@ -18,7 +18,7 @@ HWND, PID, OWN = 987654321, 24681357, 13572468
 TITLE = 'SilverPalace '
 SECRET_PATH = 'C:\\Users\\张三的账号\\Games\\' + GAME_EXE
 SECRETS = ('张三', 'Users', SECRET_PATH, str(HWND), str(PID), str(OWN), '20240613UID', 'UID')
-GOOD = cc.Templates(412, 0, 0, 'ok', True)
+GOOD = cc.Templates(5, 0, 0, 'ok', True)
 
 
 def good(**changes):
@@ -50,11 +50,11 @@ class EvaluateTest(unittest.TestCase):
         'capture_not_wgc': (dict(capture_method='BitBlt'), 'capture', '未用 WGC 取帧'),
         'capture_other_window': (dict(bound='different'), 'capture', '未确认绑定，请重新连接'),
         'frame_mismatch': (dict(frame=(2400, 1350)), 'match', '截图 2400×1350'),
-        'templates_missing': (dict(templates=cc.Templates(412, 3, 0, 'ok', True)), 'templates', '缺少 3 张'),
-        'templates_changed': (dict(templates=cc.Templates(412, 0, 2, 'ok', True)), 'templates', '2 张内容'),
+        'templates_missing': (dict(templates=cc.Templates(5, 3, 0, 'ok', True)), 'templates', '缺少 3 张'),
+        'templates_changed': (dict(templates=cc.Templates(5, 0, 2, 'ok', True)), 'templates', '2 张内容'),
         'manifest_missing': (dict(templates=cc.Templates(manifest='missing')), 'templates', '缺少模板清单'),
         'manifest_bad': (dict(templates=cc.Templates(manifest='unreadable')), 'templates', '无法读取'),
-        'unaudited': (dict(templates=cc.Templates(412, 0, 0, 'ok', False)), 'templates', '审核版本不符'),
+        'unaudited': (dict(templates=cc.Templates(5, 0, 0, 'ok', False)), 'templates', '审核版本不符'),
     }
 
     def test_all_pass(self):
@@ -361,6 +361,11 @@ class CollectTest(unittest.TestCase):
             manifest.write_text('\n'.join(rows) + '\n', encoding='ascii')
             digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
             self.assertEqual(cc.check_templates(folder, manifest, digest), cc.Templates(3, 0, 0, 'ok', True))
+            # 重复文件和同名模板的不同坐标都不能算作新模板。
+            for extra in (rows[0], rows[0].replace('_1_1.png', '_2_2.png')):
+                invalid = Path(tmp) / 'duplicate.sha256'
+                invalid.write_text('\n'.join([*rows, extra]), encoding='ascii')
+                self.assertEqual(cc.check_templates(folder, invalid, digest).manifest, 'unreadable')
             (folder / names[0]).unlink()
             (folder / names[1]).write_bytes(b'changed')
             result = cc.check_templates(folder, manifest, digest)
