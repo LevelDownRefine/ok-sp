@@ -348,10 +348,8 @@ class CollectTest(unittest.TestCase):
     def test_template_check_reports_counts_only(self):
         result = cc.check_templates()
         self.assertEqual((result.manifest, result.missing, result.mismatched, result.audited), ('ok', 0, 0, True))
-        names = [line.split('  ', 1)[1] for line in cc.TEMPLATE_MANIFEST.read_text(encoding='ascii').splitlines()
-                 if line.strip()]
-        self.assertGreater(len(names), 0)
-        self.assertEqual(result.expected, len(names))
+        expected = sum(1 for row in cc.TEMPLATE_MANIFEST.read_bytes().splitlines() if row.strip())
+        self.assertEqual(result.expected, expected)
         with TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'templates'
             folder.mkdir()

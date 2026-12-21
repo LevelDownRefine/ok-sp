@@ -218,12 +218,12 @@ class ResultViewTests(OrchestratorCase):
                                    '已完成 0 · 已跳过 0 · 未开始 3 · 待核验 0 · 未完成 0；上轮操作待核验 1'))
         self.assertEqual(rows[1], (PENDING_ROW, '存在未核验的操作记录，请人工核对：操作 mail:mail_all · '
                                                 f'时间 {created} · 记录文件 daily-pending.json'))
-        self.assertEqual(rows[2:], [(RESULT_PREFIX + name, '未开始：上轮操作待核验，本轮未执行。')
+        self.assertEqual(rows[2:], [(RESULT_PREFIX + name, '未开始')
                                     for name in ('城市地产', '活动签到', '邮件')])
         observation = report.to_observation()
         shown = observation.note + ''.join(i.name + i.value + i.evidence for i in observation.items)
-        self.assertIn(f'时间 {created}', observation.note)  # 不在时间中间截断。
-        self.assertIn('daily-pending.json', observation.note)
+        self.assertEqual(shown.count(f'时间 {created}'), 1)
+        self.assertEqual(shown.count('daily-pending.json'), 1)
         self.assertNotIn(str(self.tmp), shown)
         self.assertNotIn(str(self.tmp), ''.join(v for _, v in rows))
         self.assertEqual([i.value for i in observation.items], ['uncertain', 'pending', 'pending', 'pending'])

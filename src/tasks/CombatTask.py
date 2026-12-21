@@ -6,7 +6,7 @@ from ok.ui.qt.kit import icon
 from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow import battle_mode
 from src.daily_flow.journal import ActionJournal
-from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE, run_combat
+from src.daily_flow.modules.combat import ATTACK, DODGE_DESCRIPTION, LOCK_ONCE, OPTIONAL, SINGLE, run_combat
 
 
 class CombatTask(BaseTask):
@@ -18,6 +18,8 @@ class CombatTask(BaseTask):
         self.default_config.update({ATTACK: True, LOCK_ONCE: False, SINGLE: False, '大招 Q': False, '技能 E': False,
                                     **dict.fromkeys(OPTIONAL.values(), False), '总超时（秒）': 300})
         self.config_type['总超时（秒）'] = {'min': 10, 'max': 900}
+        if hasattr(self, 'config_description'):
+            self.config_description[OPTIONAL['dodge']] = DODGE_DESCRIPTION
 
     def check_exit_policy(self):
         if (getattr(self, 'exit_after_task', False)

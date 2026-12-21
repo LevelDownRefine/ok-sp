@@ -29,5 +29,5 @@
 1. 在 PR 中说明来源、用途和实际验证情况。同一批素材可以合并说明。若有对照结果，可附上漏检、误触或新控件识别的例子。未验证的场景请标明。
 2. 仅保留识别所需的最小范围。检查账号、头像、聊天、UID、通知和图片元数据，确保没有个人信息。第三方项目、未授权来源和分发权限不明的素材不在本次授权内。
 3. 按现有 `sp_auto_名称_1920x1080_x_y.png` 规则放入 `assets/templates/`。此目录默认忽略 PNG，请用 `git add -f -- assets/templates/具体文件名.png` 添加文件，也可以一次指定多个相关文件。
-4. 将文件的 SHA-256 和文件名按现有格式写入 `assets/templates.sha256`，同步更新 `tools/verify_release.py` 中的清单摘要和模板数量，以及 `tests/test_distribution.py` 的预期数量。保留完整性校验，按需要更新模块引用。
+4. 将文件的 SHA-256 和文件名按现有格式写入 `assets/templates.sha256`，同步更新 `tools/verify_release.py` 中的清单摘要。模板数量由清单确定，无需另改数量或测试预期。保留完整性校验，按需要更新模块引用。
 5. 运行 `py -3.12 -m unittest tests.test_distribution -v` 和对应玩法回归，在 PR 说明本次涉及的模板及验证范围。

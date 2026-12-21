@@ -70,7 +70,7 @@ class Sim:
 
 
 def frames(spec, start=0.):
-    """'A' 战斗无提示，'P' 战斗有化解提示，'U' 非战斗或矛盾画面；数字前缀表示重复帧数。"""
+    """'A' 战斗无提示，'P' 化解提示，'D' 闪避提示，'U' 非战斗或矛盾画面；数字前缀表示重复帧数。"""
     out, t = [], start
     for token in spec.split():
         count, kind = (int(token[:-1]), token[-1]) if len(token) > 1 else (1, token)
@@ -80,13 +80,14 @@ def frames(spec, start=0.):
     return out
 
 
-def run(sequence, *, parry=True, attack=True, focus_at=None):
+def run(sequence, *, parry=True, attack=True, focus_at=None, dodge=False):
     """返回 (sim, 结束信息或异常)。sequence 为 [(时间, 种类)]。"""
     sim = Sim()
     base = dict(page='combat', label='限时战斗', timed=True, layout=0, ultimate_ready=False,
                 skill_ready=False, skill_dim=False, ultimate_dim=False, lock_hint=False,
                 parry=False, dodge=False)
-    states = {'A': base, 'P': dict(base, parry=True), 'U': {'page': 'unknown', 'label': '未确认'}}
+    states = {'A': base, 'P': dict(base, parry=True), 'D': dict(base, dodge=True),
+              'U': {'page': 'unknown', 'label': '未确认'}}
     pending = iter(sequence)
     current = [None]
     window = SimpleNamespace(hwnd=7)
@@ -98,7 +99,8 @@ def run(sequence, *, parry=True, attack=True, focus_at=None):
         native.check = check
     executor = SimpleNamespace(feature_set=Mock(), method=SimpleNamespace(hwnd_window=window),
                                check_enabled=Mock(), _last_frame_time=1.)
-    config = {'总超时（秒）': 90, combat.ATTACK: attack, combat.OPTIONAL['parry']: parry}
+    config = {'总超时（秒）': 90, combat.ATTACK: attack, combat.OPTIONAL['parry']: parry,
+              combat.OPTIONAL['dodge']: dodge}
     task = SimpleNamespace(executor=executor, config=config, info_set=Mock(), sleep=Mock())
 
     def next_frame():
@@ -142,14 +144,14 @@ def run(sequence, *, parry=True, attack=True, focus_at=None):
     return sim, result
 
 
-def measure(sim, segments, end_of=None):
-    """按场景真值统计：漏响应、重复派发、误格挡、左键未松就按右键、提示结束到恢复左键的耗时。"""
-    rights = [t for t, kind, button in sim.events if kind == 'down' and button == 'right']
+def measure(sim, segments, end_of=None, defend='right'):
+    """按场景真值统计：漏响应、重复派发、误格挡、左键未松就按防御键、提示结束到恢复左键的耗时。"""
+    rights = [t for t, kind, button in sim.events if kind == 'down' and button == defend]
     inside = [[t for t in rights if start <= t < end] for start, end in segments]
     held, overlap = set(), 0
     for _, kind, button in sim.events:
         if kind == 'down':
-            overlap += button == 'right' and 'left' in held
+            overlap += button == defend and 'left' in held
             held.add(button)
         else:
             held.discard(button)
@@ -169,7 +171,7 @@ def measure(sim, segments, end_of=None):
 
 
 def order(sim, start, end):
-    names = {'left': 'L', 'right': 'R'}
+    names = {'left': 'L', 'right': 'R', 'shift': 'S'}
     return ' '.join(names[b]+('↓' if k == 'down' else '↑')
                     for t, k, b in sim.events if start <= t < end and b in names)
 
@@ -318,6 +320,61 @@ class ParryLayoutSwitchTests(unittest.TestCase):
         answered = [(0, 0, False), (.04, 0, True), (.08, 0, True), (.12, 60, True),
                     (.16, 60, True), (.2, 60, True), (.24, 60, False), (.28, 60, False)]
         self.assertEqual(self.parries(answered), [.08])
+
+
+@unittest.skipIf(combat is None, '需要 NumPy')
+class DodgeTimingTests(unittest.TestCase):
+    """#76：中央 Shift 闪避沿用化解的配对、松键与清除时序。只验证派发顺序，不代表实机闪避成功。"""
+
+    def check(self, name, **expected):
+        spec, segments = SCENARIOS[name]
+        sim, _ = run(frames(spec.replace('P', 'D')), parry=False, dodge=True)
+        result = measure(sim, segments, defend='shift')
+        self.assertEqual({k: result[k] for k in expected}, expected, sim.events)
+        self.assertEqual(result['overlap'], 0, '左键仍按住时不得按 Shift')
+        self.assertEqual(result['still_down'], [])
+        self.assertNotIn('right', {b for _, _, b in sim.events})
+        return sim, result
+
+    def test_same_scenarios_as_parry(self):
+        for name in SCENARIOS:
+            with self.subTest(name=name):
+                expected = dict(false=0) if name == 'single_flash' else dict(missed=0, duplicates=0, false=0)
+                self.check(name, **expected)
+
+    def test_dodge_interrupts_attack_then_resumes(self):
+        sim, result = self.check('prompt_during_attack', missed=0, duplicates=0, false=0)
+        self.assertEqual(order(sim, .24, .4), 'L↑ S↓ S↑')
+        self.assertIsNotNone(result['resume'][0])
+        self.assertLessEqual(result['resume'][0], .16)
+
+    def test_stale_evidence_and_disabled_option_send_no_shift(self):
+        sequence = frames('4A D') + frames('D 8A', start=2.2)
+        sim, _ = run(sequence, parry=False, dodge=True)
+        self.assertNotIn('shift', {b for _, _, b in sim.events})
+        spec, _ = SCENARIOS['prompt_during_attack']
+        sim, _ = run(frames(spec.replace('P', 'D')), parry=True, dodge=False)
+        self.assertNotIn('shift', {b for _, _, b in sim.events})
+        self.assertNotIn('right', {b for _, _, b in sim.events})
+
+    def test_focus_loss_during_dodge_releases_keys(self):
+        spec, _ = SCENARIOS['prompt_during_attack']
+        sim, result = run(frames(spec.replace('P', 'D')), parry=False, dodge=True, focus_at=.29)
+        self.assertIsInstance(result, RuntimeError)
+        self.assertEqual(sim.down, set())
+        self.assertEqual(order(sim, .24, 1), 'L↑ S↓ S↑')
+
+    def test_alternating_prompts_are_conflicts(self):
+        # 相邻帧交替出现化解与闪避，两种提示都得不到第二次一致的确认。
+        sim, _ = run(frames('4A P D P D P D 8A'), parry=True, dodge=True)
+        self.assertFalse({'right', 'shift'} & {b for _, _, b in sim.events})
+        self.assertEqual(sim.down, set())
+
+    def test_parry_then_separate_dodge_are_each_answered_once(self):
+        sim, _ = run(frames('4A 3P 4A 3D 8A'), parry=True, dodge=True)
+        presses = [b for _, k, b in sim.events if k == 'down' and b != 'left']
+        self.assertEqual(presses, ['right', 'shift'])
+        self.assertEqual(sim.down, set())
 
 
 if __name__ == '__main__':
