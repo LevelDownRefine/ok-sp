@@ -361,7 +361,7 @@ class RealFeatureSetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             manifest = write_manifest(path, {'plain': np.full((1080, 1920, 3), 60, np.uint8)}, [('plain', 0, 20)])
             # 与使用者相同：-I 隔离模式、新进程，工作目录在素材目录。
-            done = subprocess.run([sys.executable, '-I', str(replay.ROOT / 'tools' / 'offline_replay.py'), 'vine',
+            done = subprocess.run([sys.executable, '-I', '-B', str(replay.ROOT / 'tools' / 'offline_replay.py'), 'vine',
                                    str(manifest), '--every', '5'], cwd=path, capture_output=True, text=True,
                                   encoding='utf-8', timeout=300)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
@@ -690,7 +690,7 @@ class ReviewFollowUpTests(unittest.TestCase):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); from tools import offline_replay as r; "
                 "from tests.test_vine_redeal import Features, BLANK; "
                 "sys.exit(r.main(['vine', sys.argv[2]], features=Features(lambda f: BLANK)))")
-        done = subprocess.run([sys.executable, '-I', '-c', code, str(replay.ROOT), str(fifo)],
+        done = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(replay.ROOT), str(fifo)],
                               capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertEqual(done.returncode, 2, done.stderr[-2000:])
         (folder / 'fifo.png').unlink()
@@ -780,7 +780,7 @@ class PullRequestReviewTests(unittest.TestCase):
                     "sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='cp1252'); "
                     "from tools import offline_replay as r; from tests.test_vine_redeal import Features, BLANK; "
                     "sys.exit(r.main(['vine', sys.argv[2]], features=Features(lambda f: BLANK)))")
-            done = subprocess.run([sys.executable, '-I', '-c', code, str(replay.ROOT), str(manifest)],
+            done = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(replay.ROOT), str(manifest)],
                                   capture_output=True, timeout=300)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', 'replace')[-2000:])
         result = json.loads(done.stdout.decode('utf-8'))
