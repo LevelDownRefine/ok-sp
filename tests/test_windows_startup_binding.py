@@ -18,6 +18,16 @@ if sys.platform == 'win32':
 @unittest.skipUnless(sys.platform == 'win32',
                      '需要 Windows：src.windows 与 src.estate_live 导入时依赖 pywin32、psutil 和 OK 运行库')
 class WindowsStartupBindingTest(unittest.TestCase):
+    def test_frozen_entry_uses_executable_directory(self):
+        exe = Path("C:/mock/ok-sp.exe")
+        with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(exe)), \
+             patch("multiprocessing.freeze_support") as freeze, patch("os.chdir") as chdir, \
+             patch.object(main, "startup_config", return_value=None) as startup:
+            main.main()
+        freeze.assert_called_once_with()
+        chdir.assert_called_once_with(exe.parent)
+        startup.assert_called_once_with(exe)
+
     def test_packaged_main_binds_and_registers_without_sending_input(self):
         path = "C:/mock/bin/" + GAME_EXE
         row = (100, "SilverPalace ", GAME_EXE, path)

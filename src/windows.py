@@ -274,11 +274,12 @@ def ensure_task_admin(script):
     import win32process
     from win32com.shell import shell, shellcon
 
+    args = sys.argv[1:] if getattr(sys, 'frozen', False) else [str(script), *sys.argv[1:]]
     result = shell.ShellExecuteEx(
         fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
         lpVerb='runas',
         lpFile=sys.executable,
-        lpParameters=subprocess.list2cmdline([str(script), *sys.argv[1:]]),
+        lpParameters=subprocess.list2cmdline(args),
         lpDirectory=str(script.parent),
         nShow=1,
     )

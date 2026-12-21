@@ -1,11 +1,14 @@
+import multiprocessing
 import os
+import sys
 from pathlib import Path
 
 from src.app import create_app, startup_config
 
 
 def main():
-    script = Path(__file__).resolve()
+    multiprocessing.freeze_support()
+    script = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve()
     os.chdir(script.parent)
     config = startup_config(script)
     if config:
