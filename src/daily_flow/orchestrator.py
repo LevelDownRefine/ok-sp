@@ -1,6 +1,7 @@
 """一键日常总调度。只编排已有能力，不实现第二套截图、OCR、输入或任务队列。"""
 from dataclasses import replace
 import json
+from math import isfinite
 from time import monotonic
 from typing import Any, Iterable
 
@@ -28,6 +29,7 @@ from src.daily_flow.window_retry import INTERRUPTIONS
 MAX_RESUMES = 2
 _MISSING = object()
 _AUTH = '自动执行授权'
+_TIMEOUT = '总超时（秒）'
 _DONE = (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_COOLDOWN)
 
 
@@ -141,6 +143,23 @@ class DailyOrchestrator:
             valid = isinstance(value, str) and isinstance(options, (list, tuple)) and value in options
             return True if valid else None
         return value if isinstance(value, bool) else None
+
+    def _timeout(self) -> float | None:
+        """总超时秒数；0 表示不设整轮时限（缺省同 0）。无效时返回 None（#117）。
+
+        接受非负有限的 int / float，以及能转成这类数的字符串（如 "600"、" 1.5 "）。
+        布尔值、None、空白或非法文本、NaN、正负无穷、负数和转换溢出都无效。
+        """
+        value = self.config.get(_TIMEOUT, 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        try:
+            timeout = float(value)
+        except (ValueError, OverflowError):
+            return None
+        if not isfinite(timeout) or timeout < 0:
+            return None
+        return timeout
 
     @staticmethod
     def _evidence(module: DailyModule) -> EvidenceLevel:
@@ -259,6 +278,21 @@ class DailyOrchestrator:
                         '开关设置无效，未发送任何输入。' if on is None else '其他开关设置无效，未执行。'))
             return report.finish('not_authorized')
 
+        # 在查待核验记录之前校验：has_pending 会迁移旧咖啡或红藤记录，拒绝路径须只读。
+        # 没有启用模块时沿用原路径（查待核验记录或 no_work），与 main 一致。
+        timeout = self._timeout()
+        if timeout is None and enabled:
+            value = self.config.get(_TIMEOUT)
+            # 超长整数的 repr 会触发 Python 的位数上限，只显示短值。
+            short = (isinstance(value, float) or (isinstance(value, str) and len(value) <= 16)
+                     or (type(value) is int and abs(value) < 10 ** 9))
+            shown = repr(value) if short else type(value).__name__
+            report.notes.append(f'{_TIMEOUT}设置无效（{shown}），未取输入租约、未执行任何模块；请重新填写秒数。')
+            self._refuse_pending(report)
+            for module in enabled:
+                report.modules.append(self._result(module, ModuleStatus.PENDING, '总超时设置无效，未执行。'))
+            return report.finish('failed')
+
         if self.actions.journal.has_pending():
             message = self.actions.journal.pending_message()
             for module in enabled:
@@ -278,7 +312,7 @@ class DailyOrchestrator:
             return report.finish('busy')
 
         try:
-            timeout = float(self.config.get('总超时（秒）', 0) or 0)
+            # 整轮只在这里算一次截止时间；窗口恢复后重进同一步骤沿用它，不重新计时。
             deadline = self.clock() + timeout if timeout > 0 else None
             self.actions.deadline = deadline
             self.actions.clock = self.clock
