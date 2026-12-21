@@ -53,8 +53,6 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-
-
 class ActionJournal:
     """单文件 pending 记录；兼容旧的 estate-pending.txt，不自动清理它。"""
 
