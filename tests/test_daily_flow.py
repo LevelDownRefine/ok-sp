@@ -370,9 +370,47 @@ class DailyFlowTests(unittest.TestCase):
             with self.subTest(value=value):
                 report = self.refused({'自动执行授权': value}, [FakeModule()])
                 self.assertTrue(report.pending)  # 已有待核验记录仍要提示，不被配置错误掩盖。
-                self.assertIn(self.journal.pending_message(), report.notes)
+                self.assertTrue(any('estate-pending.txt' in note for note in report.notes), report.notes)
         self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
         self.assertEqual(self.journal.path.read_text(encoding='utf8'), '{"token": "t"}')
+
+    def test_invalid_config_refusal_is_read_only_for_every_record_scope(self):
+        """Codex P2：配置无效的拒绝路径不得迁移旧咖啡或红藤记录（改名也算改动），各作用域照常报告。"""
+        from tests.test_pending_records import coffee_record, daily_record, vine_record
+        coffee, vine = self.tmp / 'daily-coffee.json', self.tmp / 'daily-vine-shop.json'
+        blocker = self.tmp / 'daily-blocked-1.json'
+        cases = (  # (写入的文件, 是否阻止一键日常, 提示中应出现的记录名)
+            ({self.journal.path: coffee_record()}, False, '咖啡工坊'),
+            ({self.journal.path: vine_record()}, False, '红藤秘弈'),
+            ({self.journal.path: daily_record()}, True, '日常操作记录'),
+            ({self.journal.path: coffee_record(), coffee: coffee_record()}, True, '日常操作记录'),
+            ({coffee: coffee_record()}, False, '咖啡工坊'),
+            ({vine: vine_record()}, False, '红藤秘弈'),
+            ({self.journal.legacy_path: 'old pending'}, True, 'estate-pending.txt'),
+            ({blocker: {'created_at': '2026-12-19T20:00:00+08:00'}}, True, '归档异常保护记录'),
+            ({self.journal.path: '{broken'}, True, '日常操作记录'),
+        )
+        configs = ({'自动执行授权': None}, {'自动执行授权': 0}, {'自动执行授权': ''},
+                   {'自动执行授权': 'false'}, {'自动执行授权': True, '邮件': 'false'})
+        for files, blocks, title in cases:
+            for config in configs:
+                with self.subTest(files=sorted(p.name for p in files), config=config):
+                    for path in self.tmp.iterdir():
+                        path.unlink()
+                    for path, content in files.items():
+                        path.write_text(content if isinstance(content, str) else json.dumps(content),
+                                        encoding='utf8')
+                    report = self.refused(config, [FakeModule('mail', '邮件', 30)])
+                    self.assertEqual(report.pending, blocks)
+                    self.assertTrue(any(title in note for note in report.notes), report.notes)
+
+    def test_false_authorization_with_legacy_record_matches_main(self):
+        """授权为 False 时与 main 相同：在查待核验记录之前就返回，旧记录不迁移。"""
+        from tests.test_pending_records import coffee_record
+        self.journal.path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        report = self.refused({'自动执行授权': False}, [FakeModule()])
+        self.assertFalse(report.pending)
+        self.assertEqual(report.notes, ['未确认自动执行授权；只读诊断请使用原有独立入口。'])
 
     def test_module_switch_accepts_only_bool_and_refuses_whole_round(self):
         for value in NON_BOOL:
@@ -395,7 +433,7 @@ class DailyFlowTests(unittest.TestCase):
         report = self.refused({'自动执行授权': True, '邮件': 'false'}, [FakeModule('mail', '邮件', 30)])
         self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
         self.assertTrue(report.pending)
-        self.assertIn(self.journal.pending_message(), report.notes)
+        self.assertTrue(any('estate-pending.txt' in note for note in report.notes), report.notes)
         self.assertTrue(any('「邮件」' in note and '无效' in note for note in report.notes))
 
     def test_selection_config_is_not_a_switch(self):

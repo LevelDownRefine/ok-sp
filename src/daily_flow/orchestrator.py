@@ -1,4 +1,6 @@
 """一键日常总调度。只编排已有能力，不实现第二套截图、OCR、输入或任务队列。"""
+from dataclasses import replace
+import json
 from time import monotonic
 from typing import Any, Iterable
 
@@ -16,6 +18,9 @@ from src.daily_flow.contracts import (
     ModuleResult,
     ModuleStatus,
 )
+from src.daily_flow.journal import ActionJournal, list_pending_records
+from src.daily_flow.journal_parse import (COFFEE, DAILY, VINE_SHOP, is_coffee_reward_record,
+                                          is_vine_shop_record)
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS
 
@@ -74,10 +79,48 @@ class DailyOrchestrator:
         return None
 
     def _refuse_pending(self, report: DailyReport) -> None:
-        """配置无效而整轮拒绝时，已有待核验记录照常提示，不被配置错误掩盖；记录本身不动。"""
-        if self.actions.journal.has_pending():
+        """配置无效而整轮拒绝时，已有待核验记录照常提示，不被配置错误掩盖。
+
+        严格只读：不调用 has_pending / pending_message，它们会把 daily-pending.json 里的旧咖啡或红藤记录
+        改名迁移到各自作用域。这里按 list_pending_records 只读列出四类记录和保护记录，并按迁移规则判断
+        daily-pending.json 中的记录迁移后是否仍阻止一键日常，与正常运行时的判断一致。
+        """
+        journal = self.actions.journal
+        if not isinstance(journal, ActionJournal) or journal._local_coffee or journal._local_vine:
+            # 回放或替身记录不做迁移，沿用其自身判断。
+            if journal.has_pending():
+                report.pending = True
+                report.notes.append(journal.pending_message())
+            return
+        blocking, scoped = [], []
+        moves = self._migrates(journal)
+        for record in list_pending_records(journal):
+            if record.kind == DAILY and moves:
+                scoped.append(replace(record, kind=moves))  # 正常运行时会先迁移到该作用域。
+            elif record.kind in (COFFEE, VINE_SHOP):
+                scoped.append(record)
+            else:
+                blocking.append(record)
+        if blocking:
             report.pending = True
-            report.notes.append(self.actions.journal.pending_message())
+            report.notes.append('存在未核验的待核验记录，禁止新的自动输入；请先人工核对：' + '；'.join(
+                f'{record.title}（{record.file_name}，{record.status}）' for record in blocking))
+        for record in scoped:
+            report.notes.append(f'另有{record.title}（{record.file_name}），只锁定对应玩法，不阻止一键日常。')
+
+    @staticmethod
+    def _migrates(journal: ActionJournal) -> str | None:
+        """只读判断 daily-pending.json 是否会被迁移到咖啡或红藤作用域，规则同 ActionJournal._scope_legacy_records。"""
+        try:
+            record = json.loads(journal.path.read_text(encoding='utf8'))
+        except (OSError, ValueError):
+            return None
+        for kind, match, suffix in ((VINE_SHOP, is_vine_shop_record, '-vine-shop.json'),
+                                    (COFFEE, is_coffee_reward_record, '-coffee.json')):
+            if match(record):
+                target = journal.path.with_name(journal.path.stem + suffix)
+                return None if target.exists() else kind
+        return None
 
     def _enabled(self, module: DailyModule) -> bool | None:
         """模块是否启用：True / False；配置格式无效时返回 None（#116）。
