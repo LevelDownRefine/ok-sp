@@ -25,7 +25,7 @@ _ESC_RETRY = {'mail': MAIL}
 _ESC_SETTLE, _ESC_RETRIES, _ESC_HOLD, _ESC_QUIET, _ESC_TOTAL = 16, 3, 32, 4, 96
 
 
-def leave_with_retry(before, destinations, stable, send, gateway):
+def leave_with_retry(before, destinations, stable, send, gateway, module=None):
     """发一次 Esc 并等待切页。先留出 _ESC_SETTLE 次读取的切页时间；之后只有两张独立新帧
     与发送前确认的页面完全相同、无待核验记录、未失焦或接管、剩余读取足以核验时才补按，
     补按仍经网关发送前复读。补按过就守住 _ESC_HOLD 次读取，按最后连续不变的页面报告，
@@ -40,23 +40,25 @@ def leave_with_retry(before, destinations, stable, send, gateway):
         return check_view
 
     def one():
-        frames = []
-        try:  # 只读一张独立新帧，不作判定
-            stable(counted(lambda v: frames.append(v)), budget=1)
-        except UnstableEvidence:
-            pass
-        return frames[0]
+        return _read_one(stable, counted)
 
     def hold(view, last):
         # 补按后：读到最后一次补按之后 _ESC_HOLD 次，且末尾 _ESC_QUIET 帧完全相同才报告该页。
-        streak = 2
+        # used 只随成功读取增加（每次后等待一次读取间隔），截图失败在此直接抛出、不计入守候。
+        streak, empty = 2, 0
         while used < last + _ESC_HOLD or streak < _ESC_QUIET:
-            if used >= _ESC_TOTAL:
+            if used >= _ESC_TOTAL or empty >= _ESC_TOTAL:
                 raise UnstableEvidence('补按 Esc 后页面未稳定')
             frame = one()
+            if frame is None:
+                empty += 1
+                streak = 0  # 没有画面证据，连续计数作废
+                continue
             view, streak = (view, streak + 1) if frame == view else (frame, 1)
         if not arrived(view):
             raise UnstableEvidence('补按 Esc 后页面未稳定')
+        if module is not None:
+            module._esc_unsettled = None
         return view
 
     arrived = lambda v: v.page in destinations
@@ -82,6 +84,11 @@ def leave_with_retry(before, destinations, stable, send, gateway):
             if INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None:
                 raise FlowError('窗口失焦或用户接管，未补按 Esc 返回')
             used += 1  # 网关发送前复读也占用共用次数
+            previous = getattr(module, '_esc_unsettled', None)
+            if module is not None:
+                # 发送前就记下：驱动可能在按下已到达游戏后才出错（如松开失败）。此后任何失败
+                # 都交给 recover_pc 先守候再报告；只有确认未发送的复读拒绝才撤回（#113 跟进）。
+                module._esc_unsettled = gateway
             try:
                 send(current, ESC)
                 pressed, last = pressed + 1, used
@@ -89,12 +96,62 @@ def leave_with_retry(before, destinations, stable, send, gateway):
                 # 复读帧已不是原页：本次未发送，只继续等待回执，不改目标。
                 if type(error) is not RuntimeError or str(error) != PRESEND_REJECTED:
                     raise
+                if module is not None:
+                    module._esc_unsettled = gateway if pressed else previous
     except UnstableEvidence as error:
         raise UnstableEvidence(f'Esc 后未确认离开原页（已补按 {pressed} 次）') from error
 
 
+# NativeReader 与 FrameGate 在截图暂未取得独立新帧或窗口绑定核对不过时的原文。只按原文精确识别，
+# 恢复守候中遇到时当作没有画面证据继续守候；其他异常（总超时、F10、接管、失焦等）立即抛出。
+_CAPTURE_RETRYABLE = frozenset({
+    '无独立新帧证据', '窗口绑定或画面尺寸变化', '未取得画面，停止输入。', '重复画面对象，停止读取。',
+    '重复或过期画面，停止读取。', '画面缺少有效捕获时间，停止读取。'})
+
+
+def _read_one(stable, wrap=lambda predicate: predicate):
+    """只读一张独立新帧，不作判定；没有取得画面时返回 None。"""
+    frames = []
+    try:
+        stable(wrap(lambda v: frames.append(v)), budget=1)
+    except UnstableEvidence:
+        pass
+    return frames[0] if frames else None
+
+
+def _recover_after_retry(stable):
+    """补按过而守候未完成（异常、截图暂时失败或次数用完）：不按键，先成功读满 _ESC_HOLD 张新帧、
+    且末尾 _ESC_QUIET 帧完全相同，才按该页报告；守不住即不确认。
+
+    守候按成功读取计：每次成功读取后 stable 才等待一次读取间隔，快速失败的截图不耗时，
+    不计入守候（#122），只打断连续计数。成功读取与失败各有上限，用完即不确认。"""
+    view, streak, count = None, 0, 0
+    for _ in range(2 * (_ESC_HOLD + 4 * _ESC_QUIET)):
+        if count >= _ESC_HOLD + 4 * _ESC_QUIET:
+            break
+        try:
+            frame = _read_one(stable)
+        except RuntimeError as error:
+            if type(error) is not RuntimeError or str(error) not in _CAPTURE_RETRYABLE:
+                raise
+            frame = None
+        if frame is None:
+            view, streak = None, 0
+            continue
+        count += 1
+        view, streak = (view, streak + 1) if frame == view else (frame, 1)
+        if count >= _ESC_HOLD and streak >= _ESC_QUIET:
+            return view.page == HOME
+    return False
+
+
 def recover_pc(module, stable, send, already_exited):
     """普通失败只走已知的退出路线；未知页、结算弹窗与战斗不在允许集合。"""
+    if getattr(module, '_esc_unsettled', None) is not None:
+        # 守候完成（确认或守不住）才清除；读取中途抛出时保留，同一轮恢复后接着做时仍须守候。
+        returned = _recover_after_retry(stable)
+        module._esc_unsettled = None
+        return returned
     routes = {**_RETREAT.get(module.mode, {}), MENU: {HOME}}
     current = stable(lambda v: v.page in routes or v.page == HOME, budget=8)
     if current.page == MENU:
@@ -113,6 +170,9 @@ def recover_pc(module, stable, send, already_exited):
 def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False):
     notes = []
     partial = False
+    if module.mode in _ESC_RETRY and getattr(module, '_esc_unsettled', None) is not gateway:
+        # 只清除其他轮遗留的标记；同一轮（同一网关）被打断后接着做时保留，恢复仍须守候。
+        module._esc_unsettled = None
 
     def goto(view, key, pages):
         send(view, key)
@@ -341,7 +401,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             if _ESC_RETRY.get(module.mode) != source:
                 current = goto(current, ESC, destinations)
                 continue
-            current, pressed = leave_with_retry(current, destinations, stable, send, gateway)
+            current, pressed = leave_with_retry(current, destinations, stable, send, gateway, module)
             if pressed:
                 notes.append(f'Esc 后未及时切页，补按 {pressed} 次后返回')
     if current.page == MENU and (not keep_menu or partial):
