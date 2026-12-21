@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
 import shutil
+from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 from src.daily_flow.actions import ActionGateway, LeaseBusy, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
@@ -10,6 +12,15 @@ from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules.unavailable import UnavailableModule
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import DailyReport
+
+try:
+    from src.daily_flow.modules import training_options
+except ModuleNotFoundError as error:
+    if error.name != 'numpy':
+        raise
+    training_options = None
+
+MISSING = object()
 
 
 class Driver:
@@ -65,6 +76,20 @@ class DeadlineModule(FakeModule):
             lease, driver=self.driver,
             observe_fresh=lambda: (_ for _ in ()).throw(AssertionError('超时后不得取帧')),
             target_ok=lambda *_: True)
+
+
+class CountingLeaseManager(WindowLeaseManager):
+    def __init__(self):
+        super().__init__()
+        self.acquired = 0
+
+    def acquire(self):
+        self.acquired += 1
+        return super().acquire()
+
+
+# OK 原生界面只给开关写 True/False；以下是手改配置或程序传入时可能出现的非布尔值（#116）。
+NON_BOOL = ('false', '0', 'False', 'true', 'True', '', 'off', 0, 1, 2, 0.0, 1.0, None, [], {})
 
 
 class DailyFlowTests(unittest.TestCase):
@@ -305,6 +330,140 @@ class DailyFlowTests(unittest.TestCase):
                               config={'自动执行授权':True},lease_manager=self.manager).run()
         self.assertTrue(r.pending)
         self.assertEqual(next_step.calls,0)
+
+    def snapshot(self):
+        return {path.name: path.read_bytes() for path in sorted(self.tmp.iterdir())}
+
+    def refused(self, config, modules, *, task=None):
+        manager = CountingLeaseManager()
+        before = self.snapshot()
+        report = DailyOrchestrator(task or SimpleNamespace(), modules, self.gateway, config=config,
+                                   lease_manager=manager, propagate_exceptions=(Stop,)).run()
+        self.assertEqual([m.calls for m in modules], [0] * len(modules))
+        self.assertEqual(manager.acquired, 0)
+        self.assertEqual(report.overall_status, 'not_authorized')
+        self.assertEqual(report.action_count, 0)
+        self.assertEqual({r.status for r in report.modules}, {ModuleStatus.NOT_AUTHORIZED})
+        self.assertEqual(self.snapshot(), before)  # 不新建提交，也不动已有待核验记录。
+        return report
+
+    def test_authorization_accepts_only_real_true(self):
+        for value in NON_BOOL:
+            with self.subTest(value=value):
+                module = FakeModule()
+                report = self.refused({'自动执行授权': value}, [module])
+                self.assertIn('自动执行授权', report.notes[0])
+                self.assertIn('无效', report.notes[0])
+                self.assertIn('无效', report.modules[0].note)
+        for config in ({'自动执行授权': False}, {}):
+            with self.subTest(config=config):
+                report = self.refused(config, [FakeModule()])
+                self.assertNotIn('无效', report.notes[0])
+        module = FakeModule()
+        report = self.orchestrate([module])
+        self.assertEqual((module.calls, report.overall_status), (1, 'completed'))
+
+    def test_invalid_authorization_keeps_existing_pending_records(self):
+        self.journal.legacy_path.write_text('old pending', encoding='utf8')
+        self.journal.path.write_text('{"token": "t"}', encoding='utf8')
+        for value in ('false', 1, None):
+            with self.subTest(value=value):
+                self.refused({'自动执行授权': value}, [FakeModule()])
+        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
+        self.assertEqual(self.journal.path.read_text(encoding='utf8'), '{"token": "t"}')
+
+    def test_module_switch_accepts_only_bool_and_refuses_whole_round(self):
+        for value in NON_BOOL:
+            with self.subTest(value=value):
+                mail, roam = FakeModule('mail', '邮件', 30), FakeModule('roam', '城中漫游/足迹', 40)
+                report = self.refused({'自动执行授权': True, '邮件': value}, [mail, roam])
+                self.assertEqual([r.module_id for r in report.modules], ['mail', 'roam'])
+                self.assertTrue(any('「邮件」' in note and '无效' in note for note in report.notes))
+        for value, calls, status in ((True, 1, 'completed'), (False, 0, 'no_work')):
+            with self.subTest(value=value):
+                mail = FakeModule('mail', '邮件', 30)
+                report = self.orchestrate([mail], {'邮件': value})
+                self.assertEqual((mail.calls, report.overall_status), (calls, status))
+        mail = FakeModule('mail', '邮件', 30)  # 未出现的开关仍按原约定视为开启。
+        self.assertEqual(self.orchestrate([mail]).overall_status, 'completed')
+        self.assertEqual(mail.calls, 1)
+
+    def test_invalid_switch_with_pending_record_still_keeps_record(self):
+        self.journal.legacy_path.write_text('old pending', encoding='utf8')
+        self.refused({'自动执行授权': True, '邮件': 'false'}, [FakeModule('mail', '邮件', 30)])
+        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
+
+    def test_selection_config_is_not_a_switch(self):
+        """历练目标是下拉选择：合法分类照常运行，不在选项中的值按无效配置拒绝。"""
+        if training_options is None:
+            self.skipTest('需要 NumPy')
+        task = SimpleNamespace(default_config={}, config_type={})
+        training_options.configure(task, daily=True)
+        target = training_options.TARGET
+        for group, choices in training_options.GROUPS.items():
+            with self.subTest(group=group):
+                module = FakeModule('training', '历练 · ' + choices[0], 35)
+                module.config_key = target
+                report = DailyOrchestrator(task, [module], self.gateway,
+                                           config={'自动执行授权': True, target: group, group: choices[0]},
+                                           lease_manager=self.manager).run()
+                self.assertEqual((module.calls, report.overall_status), (1, 'completed'))
+        for value in ('false', '', 1, None, True, '不存在的分类'):
+            with self.subTest(value=value):
+                module = FakeModule('training', '历练', 35)
+                module.config_key = target
+                self.refused({'自动执行授权': True, target: value}, [module], task=task)
+        module = FakeModule('training', '历练', 35)  # 无下拉定义时，字符串不当作开关。
+        module.config_key = target
+        self.refused({'自动执行授权': True, target: '日常筹备'}, [module])
+
+    def test_normal_daily_mail_and_training_configs_still_run(self):
+        if training_options is None:
+            self.skipTest('需要 NumPy')
+        task = SimpleNamespace(default_config={}, config_type={})
+        training_options.configure(task, daily=True)
+        modules = [FakeModule('estate', '城市地产', 10), FakeModule('signin', '活动签到', 20),
+                   FakeModule('mail', '邮件', 30), FakeModule('training', '历练 · 实战锻炼', 35),
+                   FakeModule('roam', '城中漫游/足迹', 40), FakeModule('detective', '侦探行令', 50)]
+        modules[3].config_key = training_options.TARGET
+        config = {'自动执行授权': True, '城市地产': True, '活动签到': True, '邮件': True,
+                  training_options.TARGET: '日常筹备', '日常筹备': '实战锻炼',
+                  '城中漫游/足迹': True, '侦探行令': False, '总超时（秒）': 600}
+        report = DailyOrchestrator(task, modules, self.gateway, config=config,
+                                   lease_manager=self.manager).run()
+        self.assertEqual([m.calls for m in modules], [1, 1, 1, 1, 1, 0])
+        self.assertEqual(report.overall_status, 'completed')
+
+    def test_manual_entry_defaults_authorization_but_keeps_explicit_values(self):
+        from tests.test_daily_flow_estate import load_task
+        seen = []
+
+        class Spy(DailyOrchestrator):
+            def __init__(self, task, modules, gateway, **kwargs):
+                seen.append(dict(kwargs['config']))
+                super().__init__(task, modules, gateway, **kwargs)
+
+        for value in (MISSING, True, False, 'false', '0', 1, 0, None, ''):
+            with self.subTest(value=value):
+                task, emit = load_task()
+                task.config['保存执行报告'] = False
+                if value is MISSING:
+                    task.config.pop('自动执行授权', None)
+                else:
+                    task.config['自动执行授权'] = value
+                task.executor.next_frame = Mock()
+                entry = type(task).run.__globals__
+                with patch.dict(entry, {'DailyOrchestrator': Spy}), \
+                        patch.object(DailyOrchestrator, 'run', return_value=DailyReport.create().finish('x')) \
+                        if value in (MISSING, True) else nullcontext():
+                    task.run()
+                expected = True if value is MISSING else value
+                self.assertIs(type(seen[-1]['自动执行授权']), type(expected))
+                self.assertEqual(seen[-1]['自动执行授权'], expected)
+                if value not in (MISSING, True):
+                    task.executor.next_frame.assert_not_called()
+                    observation = emit.call_args.args[1]
+                    self.assertTrue(all(item.value == 'not_authorized' for item in observation.items))
 
     def test_report_schema_observation_and_save(self):
         report = DailyReport.create()

@@ -21,6 +21,8 @@ from src.daily_flow.window_retry import INTERRUPTIONS
 
 # 同一步骤因弹窗或失焦被打断后，最多在窗口恢复后重新进入的次数。
 MAX_RESUMES = 2
+_MISSING = object()
+_AUTH = '自动执行授权'
 _DONE = (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_COOLDOWN)
 
 
@@ -52,9 +54,24 @@ class DailyOrchestrator:
         self.clock = clock
         self.propagate_exceptions = propagate_exceptions
 
-    def _enabled(self, module: DailyModule) -> bool:
+    def _enabled(self, module: DailyModule) -> bool | None:
+        """模块是否启用：True / False；配置格式无效时返回 None（#116）。
+
+        OK 原生界面的开关只写入 True / False，其他值（字符串 "false"、数字、None 等）一律无效，
+        不按真假值猜测。未出现的键沿用原约定视为开启。下拉选择类配置（如历练目标）不是开关：
+        值在该项选项中即视为启用，是否真正执行由构建模块时的选择校验决定。
+        """
         key = getattr(module, 'config_key', getattr(module, 'title', module.module_id))
-        return bool(self.config.get(key, True))
+        value = self.config.get(key, _MISSING)
+        if value is _MISSING:
+            return True
+        types = getattr(self.task, 'config_type', None)
+        spec = types.get(key) if isinstance(types, dict) else None
+        if isinstance(spec, dict) and spec.get('type') == 'drop_down':
+            options = spec.get('options')
+            valid = isinstance(value, str) and isinstance(options, (list, tuple)) and value in options
+            return True if valid else None
+        return value if isinstance(value, bool) else None
 
     @staticmethod
     def _evidence(module: DailyModule) -> EvidenceLevel:
@@ -139,14 +156,36 @@ class DailyOrchestrator:
 
     def run(self) -> DailyReport:
         report = DailyReport.create()
-        enabled = [module for module in self.modules if self._enabled(module)]
+        switches = [(module, self._enabled(module)) for module in self.modules]
+        enabled = [module for module, on in switches if on is True]
+        invalid = [module for module, on in switches if on is None]
+        authorized = self.config.get(_AUTH, False)
 
-        if not self.config.get('自动执行授权', False):
+        # 只有真正的 True 才算授权；格式无效的授权或模块开关整轮不取租约、不调用模块（#116）。
+        if authorized is not True and authorized is not False:
+            note = f'自动执行授权设置无效（{type(authorized).__name__}），未发送任何输入。'
+            report.notes.append(f'{note}请在设置中重新确认授权开关。')
+            for module, on in switches:
+                if on is not False:
+                    report.modules.append(self._result(module, ModuleStatus.NOT_AUTHORIZED, note))
+            return report.finish('not_authorized')
+
+        if authorized is not True:
             for module in enabled:
                 report.modules.append(self._result(
                     module, ModuleStatus.NOT_AUTHORIZED,
                     '未确认自动执行授权，未发送任何输入。'))
             report.notes.append('未确认自动执行授权；只读诊断请使用原有独立入口。')
+            return report.finish('not_authorized')
+
+        if invalid:
+            names = '、'.join(f'「{getattr(module, "title", module.module_id)}」' for module in invalid)
+            report.notes.append(f'{names}开关设置无效（应为开或关），整轮未执行；请在设置中重新切换该项。')
+            for module, on in switches:
+                if on is not False:
+                    report.modules.append(self._result(
+                        module, ModuleStatus.NOT_AUTHORIZED,
+                        '开关设置无效，未发送任何输入。' if on is None else '其他开关设置无效，未执行。'))
             return report.finish('not_authorized')
 
         if self.actions.journal.has_pending():
