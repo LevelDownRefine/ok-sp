@@ -368,7 +368,9 @@ class DailyFlowTests(unittest.TestCase):
         self.journal.path.write_text('{"token": "t"}', encoding='utf8')
         for value in ('false', 1, None):
             with self.subTest(value=value):
-                self.refused({'自动执行授权': value}, [FakeModule()])
+                report = self.refused({'自动执行授权': value}, [FakeModule()])
+                self.assertTrue(report.pending)  # 已有待核验记录仍要提示，不被配置错误掩盖。
+                self.assertIn(self.journal.pending_message(), report.notes)
         self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
         self.assertEqual(self.journal.path.read_text(encoding='utf8'), '{"token": "t"}')
 
@@ -390,8 +392,11 @@ class DailyFlowTests(unittest.TestCase):
 
     def test_invalid_switch_with_pending_record_still_keeps_record(self):
         self.journal.legacy_path.write_text('old pending', encoding='utf8')
-        self.refused({'自动执行授权': True, '邮件': 'false'}, [FakeModule('mail', '邮件', 30)])
+        report = self.refused({'自动执行授权': True, '邮件': 'false'}, [FakeModule('mail', '邮件', 30)])
         self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
+        self.assertTrue(report.pending)
+        self.assertIn(self.journal.pending_message(), report.notes)
+        self.assertTrue(any('「邮件」' in note and '无效' in note for note in report.notes))
 
     def test_selection_config_is_not_a_switch(self):
         """历练目标是下拉选择：合法分类照常运行，不在选项中的值按无效配置拒绝。"""
@@ -413,6 +418,15 @@ class DailyFlowTests(unittest.TestCase):
                 module = FakeModule('training', '历练', 35)
                 module.config_key = target
                 self.refused({'自动执行授权': True, target: value}, [module], task=task)
+        # ok-script resolve_config_type：只写 options、不写 type 的配置同样是下拉（如 ActivityTask）。
+        bare = SimpleNamespace(config_type={'策略': {'options': ['经典', 'E_s']}}, default_config={'策略': '经典'})
+        module = FakeModule('vine', '策略', 60)
+        report = DailyOrchestrator(bare, [module], self.gateway, config={'自动执行授权': True, '策略': 'E_s'},
+                                   lease_manager=self.manager).run()
+        self.assertEqual((module.calls, report.overall_status), (1, 'completed'))
+        self.refused({'自动执行授权': True, '策略': 'false'}, [FakeModule('vine', '策略', 60)], task=bare)
+        multi = SimpleNamespace(config_type={'策略': {'options': ['经典', 'E_s']}}, default_config={'策略': []})
+        self.refused({'自动执行授权': True, '策略': 'E_s'}, [FakeModule('vine', '策略', 60)], task=multi)
         module = FakeModule('training', '历练', 35)  # 无下拉定义时，字符串不当作开关。
         module.config_key = target
         self.refused({'自动执行授权': True, target: '日常筹备'}, [module])

@@ -54,6 +54,31 @@ class DailyOrchestrator:
         self.clock = clock
         self.propagate_exceptions = propagate_exceptions
 
+    def _kind(self, key) -> str | None:
+        """与 ok-script core/config_schema.resolve_config_type 一致：只写 options 的配置同样是下拉。
+
+        照抄而不导入，避免调度层在顶层依赖 OK。
+        """
+        types = getattr(self.task, 'config_type', None)
+        spec = types.get(key) if isinstance(types, dict) else None
+        if not isinstance(spec, dict):
+            return None
+        if spec.get('type'):
+            return spec['type']
+        if 'buttons' in spec or 'callback' in spec:
+            return 'button'
+        if 'options' in spec:
+            defaults = getattr(self.task, 'default_config', None)
+            default = defaults.get(key) if isinstance(defaults, dict) else None
+            return 'multi_selection' if isinstance(default, list) else 'drop_down'
+        return None
+
+    def _refuse_pending(self, report: DailyReport) -> None:
+        """配置无效而整轮拒绝时，已有待核验记录照常提示，不被配置错误掩盖；记录本身不动。"""
+        if self.actions.journal.has_pending():
+            report.pending = True
+            report.notes.append(self.actions.journal.pending_message())
+
     def _enabled(self, module: DailyModule) -> bool | None:
         """模块是否启用：True / False；配置格式无效时返回 None（#116）。
 
@@ -65,9 +90,10 @@ class DailyOrchestrator:
         value = self.config.get(key, _MISSING)
         if value is _MISSING:
             return True
-        types = getattr(self.task, 'config_type', None)
-        spec = types.get(key) if isinstance(types, dict) else None
-        if isinstance(spec, dict) and spec.get('type') == 'drop_down':
+        if self._kind(key) == 'drop_down':
+            # 选项内的值（包括历练的「不刷」）只表示「已配置」；build_modules 不会为「不刷」构建 DailyTraining，
+            # 是否真正执行仍由构建模块时的选择校验决定。
+            spec = self.task.config_type[key]
             options = spec.get('options')
             valid = isinstance(value, str) and isinstance(options, (list, tuple)) and value in options
             return True if valid else None
@@ -165,6 +191,7 @@ class DailyOrchestrator:
         if authorized is not True and authorized is not False:
             note = f'自动执行授权设置无效（{type(authorized).__name__}），未发送任何输入。'
             report.notes.append(f'{note}请在设置中重新确认授权开关。')
+            self._refuse_pending(report)
             for module, on in switches:
                 if on is not False:
                     report.modules.append(self._result(module, ModuleStatus.NOT_AUTHORIZED, note))
@@ -181,6 +208,7 @@ class DailyOrchestrator:
         if invalid:
             names = '、'.join(f'「{getattr(module, "title", module.module_id)}」' for module in invalid)
             report.notes.append(f'{names}开关设置无效（应为开或关），整轮未执行；请在设置中重新切换该项。')
+            self._refuse_pending(report)
             for module, on in switches:
                 if on is not False:
                     report.modules.append(self._result(
