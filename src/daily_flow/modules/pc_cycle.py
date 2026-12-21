@@ -6,7 +6,7 @@ from src.daily_flow.modules.reward_cycle import FlowError, UnstableEvidence
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
 from src.daily_flow.modules.roam import ReceiptWatch
-from src.daily_flow.modules.signin import READY, DONE
+from src.daily_flow.modules.signin import READY, DONE, readable, recheck, template_loaded, unread_note
 
 
 _RETREAT = {
@@ -97,7 +97,15 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         # 活动可能停在任一页。先处理当前活动，核验后只切换一次，不循环切页。
         if current.page == EVENTS and current.payload == ('other',):
             current = goto(current, 'sign_entry', {SIGN})
+        notes.append('活动页已打开')
         for index in range(2):
+            # #93：卡片未读全或下一入口未出现时只读复核，每页最多 3 次，不发送输入。
+            key = 'calendar_entry' if current.page == SIGN else 'sign_entry'
+            loaded = index == 0 and template_loaded(task, key)
+            # 先只等卡片读全并处理可领奖励；入口只用其后剩余的复核次数。
+            current, used, seen = recheck(current, readable, stable, task.sleep)
+            late = seen[0].target(key) is None
+            entry_rechecks = sum(v.target(key) is None for v in seen[:-1]) if loaded else 0
             if current.page == SIGN:
                 decision = module.decision(current)
                 if decision == 'claim':
@@ -106,9 +114,16 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                     notes.append('开幕签到已领取')
                 elif decision == 'skip':
                     notes.append('开幕签到无待领')
-                else:
+                elif readable(current):
                     partial = True
                     notes.append('未确认当日格')
+                else:
+                    partial = True
+                    notes.append(unread_note('开幕签到', used))
+                    if index == 0:
+                        # 卡片可能仍在加载：不在加载中切页，十四日推演本轮不检查。
+                        notes.append('十四日推演未检查（开幕签到卡片未读全，未切页）')
+                        break
                 key, destination, title = 'calendar_entry', EVENTS, '十四日推演'
             else:
                 if current.target('calendar_claim'):
@@ -117,16 +132,30 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                     notes.append('十四日推演已领取')
                 elif len(current.payload) == 7 and DONE in current.payload:
                     notes.append('十四日推演当前页无待领')
-                else:
+                elif readable(current):
                     partial = True
                     notes.append('十四日推演未确认')
+                else:
+                    partial = True
+                    notes.append(unread_note('十四日推演', used))
                 key, destination, title = 'sign_entry', SIGN, '开幕签到'
             if index == 1:
                 break
+            if not loaded:
+                partial = True
+                notes.append(f'{title}入口模板未加载，未点击')
+                break
+            late |= current.target(key) is None
+            # 领取后的新画面可能暂未显示入口：只用本页剩余次数重读，不补发领取。
+            current, used, more = recheck(current, lambda v: v.target(key) is not None, stable, task.sleep, used)
+            entry_rechecks += sum(v.target(key) is None for v in more[:-1])
             if not current.target(key):
                 partial = True
-                notes.append(f'{title}入口未匹配，未点击')
+                counted = (f'入口复核{entry_rechecks}次' if entry_rechecks else '本页复核次数已用完，入口未复核')
+                notes.append(f'{title}入口未匹配，未点击（{counted}；入口缺失不能证明活动已结束）')
                 break
+            if late:
+                notes.append(f'{title}入口复核{entry_rechecks}次后出现')
             current = goto(current, key, {destination})
     elif current.page in (TRACK, TASKS):
         # 先收纪事经验，升级后重读行录。只接受相同页签的新画面回执。
