@@ -439,7 +439,7 @@ class MailEscRetryTests(unittest.TestCase):
         result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,))
         self.assert_clean(result, ['mail_entry', ESC, ESC])
         self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
-        self.assertIn('补按 1 次后返回', result.note)
+        self.assertIn('Esc 后未及时切页，补按 1 次后返回', result.note)
 
     def test_verified_claim_then_ignored_exit_never_repeats_claim(self):
         result = self.run_phases((self.menu,), (self.ready,), (self.done,), (self.done,), (self.home,))
@@ -497,7 +497,7 @@ class MailEscRetryTests(unittest.TestCase):
                 self.assertEqual(result.status, status)
                 self.assertFalse(result.returned_home)
                 self.assertFalse(self.journal.has_pending())
-                self.assertLess(self.reads, 100)
+                self.assertLess(self.reads, 120)  # 入口与恢复之外，全部等待共用 96 次读取
                 self.assertIn('已补按 3 次', result.note)  # 共用总时限，不为每次补按重新计满
 
     def test_overlay_unknown_or_changed_mail_is_never_pressed(self):
@@ -528,6 +528,8 @@ class MailEscRetryTests(unittest.TestCase):
                 self.assertEqual(self.sent, ['mail_entry', ESC])
                 self.assertFalse(result.returned_home)
                 self.assertIn('未补按 Esc', result.note)
+                if hook is not pending:
+                    self.assertIn('窗口失焦或用户接管，未补按 Esc 返回，本项已停止', result.note)
                 if hook is pending:
                     self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
                     self.journal.path.unlink()
@@ -554,3 +556,63 @@ class MailEscRetryTests(unittest.TestCase):
                 self.assertEqual(result.status, status)
                 self.assertTrue(result.returned_home)
                 self.assertEqual(cycle.sent.count('mail_all'), 'mail_all' in sent)
+
+    def run_lagged(self, lags, *, keep_menu=False):
+        """输入延迟模型（复审 sim.py）：第 i 次发送的按键在 lags[i] 次读取后才生效；Esc 按
+        邮件→主菜单→主界面→主菜单切换。读取经真实 FrameGate。返回结果、游戏最终页面与未生效按键。"""
+        gate, executor = FrameGate(), SimpleNamespace(_last_frame_time=1.0)
+        menu = self.menu
+        state = {'view': menu, 'reads': 0, 'queue': []}
+
+        def apply(key):
+            view = state['view']
+            if key == 'mail_entry' and view.page == MENU:
+                state['view'] = self.done
+            elif key == ESC:
+                state['view'] = {MAIL: menu, MENU: self.home, HOME: menu}.get(view.page, view)
+
+        def read():
+            state['reads'] += 1
+            due = [k for at, k in state['queue'] if at <= state['reads']]
+            state['queue'] = [(at, k) for at, k in state['queue'] if at > state['reads']]
+            for key in due:
+                apply(key)
+            executor._last_frame_time += .2
+            return gate.accept(SimpleNamespace(view=state['view']), executor).view
+
+        def send(key, _):
+            lag = lags[len(self.sent)] if len(self.sent) < len(lags) else 0
+            self.sent.append(key)
+            if lag:
+                state['queue'].append((state['reads'] + lag, key))
+            else:
+                apply(key)
+
+        with WindowLeaseManager().acquire() as lease:
+            result = MailModule(Profile(execution_scope=PC)).execute(
+                self.task, lease, self.gateway, SimpleNamespace(send=send), read, keep_menu=keep_menu)
+        return result, state['view'].page, [k for _, k in state['queue']]
+
+    def test_late_first_exit_reports_the_page_actually_shown(self):
+        # 首次 Esc 在补按发出后才生效，两次 Esc 都落地：报告的页面须与游戏最终页面一致，
+        # 结束时不留未生效的按键给下一项。
+        for lag in range(17, 26):
+            for keep in (False, True):
+                with self.subTest(lag=lag, keep_menu=keep):
+                    self.sent.clear()
+                    result, final, queued = self.run_lagged([0, lag, lag], keep_menu=keep)
+                    self.assertEqual(queued, [])
+                    self.assertEqual(result.returned_home, final == HOME)
+                    self.assertEqual(result.returned_menu, final == MENU)
+                    self.assertLessEqual(self.sent.count(ESC), 4)
+                    self.assertFalse(self.journal.has_pending())
+
+    def test_no_retry_without_reads_left_to_verify_it(self):
+        from src.daily_flow.modules import pc_cycle
+        total = getattr(pc_cycle, '_ESC_TOTAL', 80)
+        # 原页在共用次数将尽时才重新出现：剩余读取不足以核验补按，不补按，只等待后停止。
+        result = self.run_phases((self.menu,), (self.done,), (Snapshot(),)*(total-4) + (self.done,))
+        self.assertEqual(self.sent, ['mail_entry', ESC])
+        self.assertFalse(result.returned_home)
+        self.assertFalse(self.journal.has_pending())
+        self.assertLess(self.reads, total + 20)

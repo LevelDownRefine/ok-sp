@@ -20,13 +20,16 @@ _RETREAT = {
 
 # #103：只有邮件页在首次 Esc 后可有限补按。按模式启用，其他模块照旧只按一次。
 _ESC_RETRY = {'mail': MAIL}
-_ESC_SETTLE, _ESC_RETRIES, _ESC_TOTAL = 16, 3, 80  # 切页留出的读取数、补按上限、全部等待共用的读取数
+# 切页留出的读取数、补按上限；补按后须守住的读取数（迟到的按键在此期间落地）与末尾连续不变的帧数；
+# 全部等待共用的读取数，足够 3 次补按各自守满。
+_ESC_SETTLE, _ESC_RETRIES, _ESC_HOLD, _ESC_QUIET, _ESC_TOTAL = 16, 3, 32, 4, 96
 
 
 def leave_with_retry(before, destinations, stable, send, gateway):
     """发一次 Esc 并等待切页。先留出 _ESC_SETTLE 次读取的切页时间；之后只有两张独立新帧
-    与发送前确认的页面完全相同、无待核验记录、未失焦或接管时才补按，补按仍经网关发送前复读。
-    已到达目的页即返回，不再按键；未知页、弹层或页面状态变化只等待，用完共用次数即停止。"""
+    与发送前确认的页面完全相同、无待核验记录、未失焦或接管、剩余读取足以核验时才补按，
+    补按仍经网关发送前复读。补按过就守住 _ESC_HOLD 次读取，按最后连续不变的页面报告，
+    不把迟到的按键留给下一项。未知页、弹层或页面状态变化只等待，用完共用次数即停止。"""
     used = 0
 
     def counted(predicate):
@@ -36,28 +39,52 @@ def leave_with_retry(before, destinations, stable, send, gateway):
             return predicate(view)
         return check_view
 
+    def one():
+        frames = []
+        try:  # 只读一张独立新帧，不作判定
+            stable(counted(lambda v: frames.append(v)), budget=1)
+        except UnstableEvidence:
+            pass
+        return frames[0]
+
+    def hold(view, last):
+        # 补按后：读到最后一次补按之后 _ESC_HOLD 次，且末尾 _ESC_QUIET 帧完全相同才报告该页。
+        streak = 2
+        while used < last + _ESC_HOLD or streak < _ESC_QUIET:
+            if used >= _ESC_TOTAL:
+                raise UnstableEvidence('补按 Esc 后页面未稳定')
+            frame = one()
+            view, streak = (view, streak + 1) if frame == view else (frame, 1)
+        if not arrived(view):
+            raise UnstableEvidence('补按 Esc 后页面未稳定')
+        return view
+
     arrived = lambda v: v.page in destinations
     send(before, ESC)
-    pressed = 0
+    pressed = last = 0
     try:
         for retry in range(_ESC_RETRIES + 1):
-            if retry == _ESC_RETRIES:
-                return stable(counted(arrived), budget=_ESC_TOTAL - used), pressed
-            try:
-                return stable(counted(arrived), budget=min(_ESC_SETTLE, _ESC_TOTAL - used)), pressed
-            except UnstableEvidence:
-                pass
-            current = stable(counted(lambda v: arrived(v) or v == before), budget=_ESC_TOTAL - used)
+            if retry < _ESC_RETRIES:
+                try:
+                    current = stable(counted(arrived), budget=min(_ESC_SETTLE, _ESC_TOTAL - used))
+                except UnstableEvidence:
+                    current = stable(counted(lambda v: arrived(v) or v == before), budget=_ESC_TOTAL - used)
+            else:
+                current = stable(counted(arrived), budget=_ESC_TOTAL - used)
             if arrived(current):
-                return current, pressed
+                return (hold(current, last) if pressed else current), pressed
+            if _ESC_TOTAL - used - 1 < _ESC_HOLD:
+                # 剩余读取不足以核验补按：不补按，只用剩余次数等待回执。
+                return (hold(stable(counted(arrived), budget=_ESC_TOTAL - used), last) if pressed
+                        else stable(counted(arrived), budget=_ESC_TOTAL - used)), pressed
             if gateway.journal.has_pending():
                 raise FlowError('存在待核验记录，未补按 Esc')
             if INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None:
-                raise FlowError('窗口失焦或用户接管，未补按 Esc')
+                raise FlowError('窗口失焦或用户接管，未补按 Esc 返回')
             used += 1  # 网关发送前复读也占用共用次数
             try:
                 send(current, ESC)
-                pressed += 1
+                pressed, last = pressed + 1, used
             except RuntimeError as error:
                 # 复读帧已不是原页：本次未发送，只继续等待回执，不改目标。
                 if type(error) is not RuntimeError or str(error) != PRESEND_REJECTED:
@@ -295,7 +322,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 continue
             current, pressed = leave_with_retry(current, destinations, stable, send, gateway)
             if pressed:
-                notes.append(f'首次 Esc 未切页，补按 {pressed} 次后返回')
+                notes.append(f'Esc 后未及时切页，补按 {pressed} 次后返回')
     if current.page == MENU and (not keep_menu or partial):
         current = goto(current, ESC, {HOME})
     if current.page not in (HOME, MENU):
