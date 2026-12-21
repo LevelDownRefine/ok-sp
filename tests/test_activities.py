@@ -312,7 +312,7 @@ class ActivityCases(unittest.TestCase):
                 self.assertEqual([call.args[1] for call in native.click_client.call_args_list],
                                  [point, (581,965)])
 
-    def test_vine_stale_hand_cannot_extend_unknown_animation_deadline(self):
+    def test_vine_stale_hand_lost_near_18s_keeps_deadline_from_submit(self):
         before = dict(page='hand', action='play', label='出牌', click=(1117,692), plays=4)
         clock = SimpleNamespace(now=0.)
         # 接近 18 秒时，仍完整的旧手切换成控件全消失的动画页。

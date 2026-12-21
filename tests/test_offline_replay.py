@@ -171,6 +171,7 @@ class VineReplayTests(unittest.TestCase):
         self.assertEqual(result['outcome']['kind'], 'stop')
         self.assertIn('画面未恢复', result['outcome']['detail'])
         self.assertGreaterEqual(result['outcome']['t_s'] - result['actions'][-1]['t_s'], 30)
+        self.assertLessEqual(result['outcome']['t_s'] - result['actions'][-1]['t_s'], 31)
 
     def test_play_is_not_resent_while_old_hand_still_shows(self):
         case, result = self.replay([('hand0', 0, 1), ('hand1', 1, 2), ('hand2', 2, 6), ('blank', 6, 9),

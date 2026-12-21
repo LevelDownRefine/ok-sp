@@ -252,7 +252,7 @@ class RedealLoopTests(unittest.TestCase):
             result = h.run()
             self.assertEqual(h.inputs, [DISCARD_CLICK])
             self.assertIn('画面未恢复', result)
-            self.assertIn('追加复核 3 轮', result)
+            self.assertIn('过场', result)
 
     def test_alternating_reads_time_out_as_waiting_for_second_frame(self):
         one, two = Scene(H1, (), dict(AFTER, d3=.9)), Scene(H2, (), dict(AFTER, d3=.9))

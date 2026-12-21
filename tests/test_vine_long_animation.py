@@ -12,7 +12,7 @@ from src.daily_flow.actions import acquire_window_lease
 from src.daily_flow.activities import run_activity
 from src.daily_flow.modules import vine
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
-from tests.test_vine_redeal import AFTER, H0, H1, Harness, Scene
+from tests.test_vine_redeal import AFTER, AFTER_NO_D, BLANK, DISCARD_CLICK, H0, H1, Harness, Scene
 
 CARDS = ('aR', 'kG', 'qY', '9B', '8G', '6Y', '4R', '2B')
 PLAY = dict(page='hand', action='play', cards=CARDS, selected=(0,), label='出牌·散证',
@@ -23,6 +23,7 @@ HIDDEN = dict(page='unknown')
 TRANSITION = dict(page='transition')
 PARTIAL = dict(page='unknown', reason='手牌未读全')
 DONE = dict(page='stuck', label='已继续')
+COUNTERS = dict(page='unknown', reason='出牌或弃牌剩余次数未读全')
 
 
 class Loop:
@@ -193,6 +194,106 @@ class LongAnimationWaitTests(unittest.TestCase):
         self.assertEqual(loop.inputs, [SUBMIT])
 
 
+class ReviewRegressionTests(unittest.TestCase):
+    """独立审查（#65）：已见新手牌证据后不得延长 #78 的 20 秒期限；遮挡恢复不重开整段等待。"""
+
+    def test_hidden_frame_after_new_hand_evidence_never_reopens_redeal_deadline(self):
+        # 审查 probe2/probe3：17 秒起新手牌已见、只差按钮数字；18 秒后第 k 帧单帧收起，25 秒数字才读出。
+        for k in (0, 1, 2, 3):
+            with self.subTest(hidden_frame=k):
+                seen = []
+
+                def views(t, k=k):
+                    late = sum(1 for x in seen if x >= 18)
+                    seen.append(t)
+                    if t < 17:
+                        return HIDDEN
+                    if t >= 25:
+                        return NEW_HAND
+                    return HIDDEN if t >= 18 and late == k else COUNTERS
+                loop = Loop(views)
+                result = loop.run()
+                self.assertEqual(loop.inputs, [SUBMIT])
+                self.assertIn('停止', result)
+                self.assertLess(loop.elapsed(), 20.5)
+
+    def test_extension_is_not_granted_after_the_redeal_deadline(self):
+        # 截图迟滞：17.9 秒之后的下一帧 20.5 秒才到（牌桌仍收起）。#78 的 20 秒已过，不再延长。
+        loop = Loop(None)
+        slowed = []
+
+        def views(t):
+            if 17.9 <= t < 20.5 and not slowed:
+                slowed.append(t)
+                loop.clock.now = loop.submitted_at + 20.5
+            return NEW_HAND if t >= 25 else HIDDEN
+        loop.views = views
+        result = loop.run()
+        self.assertTrue(slowed)
+        self.assertEqual(loop.inputs, [SUBMIT])
+        self.assertIn('画面未恢复', result)
+        self.assertLess(loop.elapsed(), 21)
+
+    def test_real_player_blank_gap_after_counters_does_not_extend(self):
+        # 审查 probe4：真实 Player，新手牌已见（只差按钮数字）后牌桌短暂收起，25 秒数字才读出。
+        cases = {
+            'counters_gap_18.3': lambda t: (BLANK if t < 17.5 or 18.3 <= t < 19.0 else
+                                            Scene(H1, (), dict(AFTER, d3=.95)) if t >= 25 else Scene(H1, (), AFTER_NO_D)),
+            'counters_gap_19.5': lambda t: (BLANK if t < 17.5 or 19.5 <= t < 20.2 else
+                                            Scene(H1, (), dict(AFTER, d3=.95)) if t >= 25 else Scene(H1, (), AFTER_NO_D)),
+        }
+        for name, after in cases.items():
+            with self.subTest(name):
+                h = Harness(self, after)
+                result = h.run()
+                self.assertEqual(h.inputs, [DISCARD_CLICK])
+                self.assertIn('停止', result)
+                self.assertLess(h.clock.now - h.submitted_at, 21)
+
+    def test_flash_after_hidden_extension_still_needs_two_equal_reads(self):
+        # 审查 probe5：牌桌收起到 18 秒已追加复核；19.7 秒单帧新手牌后又收起，21.5 秒起稳定出现。
+        # 追加期限内仍须两份相同的独立读数才继续；单帧本身不授权。
+        flash = lambda t: Scene(H1, (), dict(AFTER, d3=.95)) if 19.7 <= t < 19.8 else BLANK
+        h = Harness(self, flash)
+        h.run()
+        self.assertEqual(h.inputs, [DISCARD_CLICK])
+        h = Harness(self, lambda t: Scene(H1, (), dict(AFTER, d3=.95)) if 19.7 <= t < 19.8 or t >= 21.5 else BLANK)
+        h.run()
+        self.assertEqual(h.inputs, [DISCARD_CLICK, ('activity_hand', (581, 965))])
+
+    def test_occlusion_recovery_keeps_remaining_budget_from_submit(self):
+        # 最坏情况：牌桌一直收起，期间 3 次遮挡各暂停一次；只顺延暂停时长，不重开 30 秒。
+        loop = Loop(lambda t: HIDDEN)
+        blocks = []
+
+        def check():
+            if loop.submitted_at is None:
+                return
+            due = [b for b in (10, 20, 27) if loop.elapsed() >= b and b not in blocks]
+            if due:
+                blocks.append(due[0])
+                raise WindowTemporarilyBlocked('遮挡')
+        loop.native.check = Mock(side_effect=check)
+        result = loop.run()
+        self.assertEqual(blocks, [10, 20, 27])
+        self.assertEqual(loop.inputs, [SUBMIT])
+        self.assertIn('画面未恢复', result)
+        # 30 秒封顶 + 3 次暂停（每次 2 秒）。
+        self.assertLess(loop.elapsed(), 30 + 3*2 + .5)
+
+    def test_counter_phase_logged_once_while_alternating(self):
+        loop = Loop(lambda t: (COUNTERS if int(t*5) % 2 else HIDDEN) if t < 17 else (NEW_HAND if t >= 17 else HIDDEN))
+        loop.run()
+        logged = [m for m in loop.infos('牌局状态') if '剩余次数未确认' in m]
+        self.assertEqual(len(logged), 1)
+
+    def test_discard_wait_does_not_probe_round_victory(self):
+        h = Harness(self, lambda t: BLANK if t < 25 else Scene(H1, (), dict(AFTER, d3=.95)))
+        h.run()
+        looked = {key for key, _ in h.executor.feature_set.log}
+        self.assertNotIn('win_clue', looked)
+
+
 # ---- 真实 vine.Player：回合胜利的横幅、线索栏、继续提示分批出现 ----
 
 BANNER = {'win_banner': .9}
@@ -318,6 +419,42 @@ class RoundWinBatchTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             h.run()
         self.assertNotIn(WIN_CLICK, h.inputs)
+
+    def test_recheck_flicker_skips_the_click_and_keeps_observing(self):
+        # 发送前复核帧提示闪掉或未定：本次不点，继续观察；稳定后只点一次。
+        rechecks = []
+        h = PlayHarness(self, batches(3))
+        real = h.current
+
+        def current():
+            scene = real()
+            if (h.native.point is not None and h.win_at is None
+                    and BLANK_HINT.keys() <= scene.marks.keys() and len(rechecks) < 2):
+                rechecks.append(h.clock.now)
+                return Scene(marks=BANNER | CLUE) if not rechecks[1:] else Scene()
+            return scene
+        h.current = current
+        h.native.point = None
+        try:
+            h.run()
+        except RuntimeError as error:      # 旧行为：复核帧一闪即整任务报错停止
+            self.fail(f'复核帧闪动导致停止：{error}')
+        self.assertEqual(len(rechecks), 2)
+        self.assertEqual(h.inputs, [PLAY_CLICK, WIN_CLICK, SHOP_CLICK])
+
+        # 复核一直不过：有限次数后停止，不点击。
+        h = PlayHarness(self, batches(3))
+        real2 = h.current
+        h.current = lambda: (Scene(marks=BANNER | CLUE) if h.native.point is not None and h.win_at is None
+                             and h.submitted_at is not None else real2())
+        h.native.point = None
+        try:
+            result = h.run()
+        except RuntimeError as error:
+            result = f'异常：{error}'
+        self.assertEqual(h.inputs, [PLAY_CLICK])
+        self.assertIn('发送前复核', result)
+        self.assertNotIn('异常', result)
 
     def test_hint_not_ready_final_choice_and_settlement_never_click_round_blank(self):
         h = PlayHarness(self, lambda t: Scene() if t < 3 else Scene(marks=BANNER | CLUE))
