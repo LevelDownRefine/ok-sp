@@ -392,7 +392,7 @@ class MailEscRetryTests(unittest.TestCase):
         self.after_send = None
         self.addCleanup(INTERRUPTIONS.clear)
 
-    def run_phases(self, *phases, keep_menu=False, frozen_after=None):
+    def run_phases(self, *phases, keep_menu=False, frozen_after=None, module=None):
         """phases[i] 为第 i 次发送后依次出现的画面，末帧持续；每次读取都生成新帧对象、
         捕获时间递增，并经过真实 FrameGate。frozen_after=n：第 n 次发送后截图后端重复返回同一帧。"""
         gate = FrameGate()
@@ -403,6 +403,8 @@ class MailEscRetryTests(unittest.TestCase):
 
         def read():
             self.reads += 1
+            if self.reads == getattr(self, 'fail_read', None):
+                raise RuntimeError('截图暂时失败')
             view = queue[0].pop(0) if len(queue[0]) > 1 else queue[0][0]
             if frozen:
                 frame = frozen[0]
@@ -422,7 +424,7 @@ class MailEscRetryTests(unittest.TestCase):
                 self.after_send(key)
 
         with WindowLeaseManager().acquire() as lease:
-            return MailModule(Profile(execution_scope=PC)).execute(
+            return (module or MailModule(Profile(execution_scope=PC))).execute(
                 self.task, lease, self.gateway, SimpleNamespace(send=send), read, keep_menu=keep_menu)
 
     def assert_clean(self, result, sent, *, home=True):
@@ -497,7 +499,7 @@ class MailEscRetryTests(unittest.TestCase):
                 self.assertEqual(result.status, status)
                 self.assertFalse(result.returned_home)
                 self.assertFalse(self.journal.has_pending())
-                self.assertLess(self.reads, 120)  # 入口与恢复之外，全部等待共用 96 次读取
+                self.assertLess(self.reads, 150)  # 共用 96 次读取，另加入口与补按后恢复守候
                 self.assertIn('已补按 3 次', result.note)  # 共用总时限，不为每次补按重新计满
 
     def test_overlay_unknown_or_changed_mail_is_never_pressed(self):
@@ -557,9 +559,10 @@ class MailEscRetryTests(unittest.TestCase):
                 self.assertTrue(result.returned_home)
                 self.assertEqual(cycle.sent.count('mail_all'), 'mail_all' in sent)
 
-    def run_lagged(self, lags, *, keep_menu=False):
+    def run_lagged(self, lags, *, keep_menu=False, mail_exit=MENU, fail_at=()):
         """输入延迟模型（复审 sim.py）：第 i 次发送的按键在 lags[i] 次读取后才生效；Esc 按
-        邮件→主菜单→主界面→主菜单切换。读取经真实 FrameGate。返回结果、游戏最终页面与未生效按键。"""
+        邮件→mail_exit（主菜单或主界面）、主菜单→主界面、主界面→主菜单切换。读取经真实 FrameGate；
+        fail_at 中的读取序号模拟一次截图失败。返回结果、游戏最终页面与未生效按键。"""
         gate, executor = FrameGate(), SimpleNamespace(_last_frame_time=1.0)
         menu = self.menu
         state = {'view': menu, 'reads': 0, 'queue': []}
@@ -569,7 +572,8 @@ class MailEscRetryTests(unittest.TestCase):
             if key == 'mail_entry' and view.page == MENU:
                 state['view'] = self.done
             elif key == ESC:
-                state['view'] = {MAIL: menu, MENU: self.home, HOME: menu}.get(view.page, view)
+                state['view'] = {MAIL: menu if mail_exit == MENU else self.home,
+                                 MENU: self.home, HOME: menu}.get(view.page, view)
 
         def read():
             state['reads'] += 1
@@ -577,6 +581,8 @@ class MailEscRetryTests(unittest.TestCase):
             state['queue'] = [(at, k) for at, k in state['queue'] if at > state['reads']]
             for key in due:
                 apply(key)
+            if state['reads'] in fail_at:
+                raise RuntimeError('截图暂时失败')
             executor._last_frame_time += .2
             return gate.accept(SimpleNamespace(view=state['view']), executor).view
 
@@ -591,6 +597,7 @@ class MailEscRetryTests(unittest.TestCase):
         with WindowLeaseManager().acquire() as lease:
             result = MailModule(Profile(execution_scope=PC)).execute(
                 self.task, lease, self.gateway, SimpleNamespace(send=send), read, keep_menu=keep_menu)
+        self.reads_used = state['reads']
         return result, state['view'].page, [k for _, k in state['queue']]
 
     def test_late_first_exit_reports_the_page_actually_shown(self):
@@ -616,3 +623,76 @@ class MailEscRetryTests(unittest.TestCase):
         self.assertFalse(result.returned_home)
         self.assertFalse(self.journal.has_pending())
         self.assertLess(self.reads, total + 20)
+
+    def test_capture_error_during_hold_never_reports_a_page_with_esc_outstanding(self):
+        # Codex（#113）：首次 Esc 落到主界面后、补按生效前截图出错，普通恢复不得凭两帧主界面
+        # 报告已返回，让下一项在补按仍未生效时开始。
+        for mail_exit in (HOME, MENU):
+            for fail in range(20, 70, 3):
+                with self.subTest(mail_exit=mail_exit, fail_at=fail):
+                    self.sent.clear()
+                    result, final, queued = self.run_lagged([0, 25, 25], mail_exit=mail_exit,
+                                                            fail_at={fail})
+                    self.assertLessEqual(self.sent.count(ESC), 4)
+                    if result.returned_home or result.returned_menu:
+                        self.assertEqual(queued, [])
+                    self.assertEqual(result.returned_home, result.returned_home and final == HOME)
+                    self.assertEqual(result.returned_menu, result.returned_menu and final == MENU)
+                    self.assertFalse(self.journal.has_pending())
+
+    def test_codex_replay_mail_to_home_with_both_esc_late(self):
+        from src.daily_flow.modules import pc_cycle
+        settle = getattr(pc_cycle, '_ESC_SETTLE', 16)
+        # 首次 Esc 约第 4 次读取发出、延迟 25 次落到主界面；补按约第 23 次发出、第 48 次落地。
+        result, final, queued = self.run_lagged([0, 25, 25], mail_exit=HOME, fail_at={settle + 18})
+        self.assertEqual(self.sent, ['mail_entry', ESC, ESC])
+        self.assertFalse(result.returned_home and final != HOME)
+        self.assertFalse(result.returned_home and queued)
+
+    def test_error_without_extra_press_recovers_as_before(self):
+        # 对照：没有补按时截图出错，恢复仍凭两帧主界面确认，不额外守候。
+        result, final, queued = self.run_lagged([0, 0], mail_exit=HOME, fail_at={4})
+        self.assertEqual(self.sent, ['mail_entry', ESC])
+        self.assertTrue(result.returned_home)
+        self.assertEqual((final, queued), (HOME, []))
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        reads = self.reads_used
+        self.assertEqual(reads, 9)  # 与 main 相同：恢复只读两帧主界面
+
+    def test_recovery_after_extra_press_holds_before_reporting(self):
+        def fail_soon(key):
+            if self.sent.count(ESC) == 2:
+                self.fail_read = self.reads + 3  # 补按后守候中截图出错
+        for after, home in (((self.home,), True), ((self.home, self.bare_menu)*30 + (self.home,), False),
+                            ((self.bare_menu, self.home)*30 + (self.home,), False),
+                            ((self.home,)*4 + (self.bare_menu,)*60, False)):
+            with self.subTest(home=home, frames=len(after)):
+                self.sent.clear()
+                self.reads = 0
+                self.after_send, self.fail_read = fail_soon, None
+                result = self.run_phases((self.menu,), (self.done,), (self.done,), after)
+                self.assertEqual(self.sent, ['mail_entry', ESC, ESC])
+                self.assertEqual(result.returned_home, home)
+                self.assertEqual(result.status, ModuleStatus.FAILED)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_recovery_is_unchanged_once_hold_completed_or_in_a_new_run(self):
+        # 补按后守候已完成，之后主菜单返回主界面时截图出错：恢复照旧凭两帧确认，不再守候。
+        def fail_on_menu_esc(key):
+            if self.sent.count(ESC) == 3:
+                self.fail_read = self.reads + 1
+        self.after_send, self.fail_read = fail_on_menu_esc, None
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.bare_menu,), (self.home,))
+        self.assertEqual(self.sent, ['mail_entry', ESC, ESC, ESC])
+        self.assertTrue(result.returned_home)
+        after_menu_esc = self.reads - self.fail_read
+        self.assertLessEqual(after_menu_esc, 2)
+        # 上一轮遗留的标记不影响新一轮：没有补按时恢复照旧。
+        module = MailModule(Profile(execution_scope=PC))
+        module._esc_unsettled = True
+        self.sent.clear()
+        self.reads, self.after_send, self.fail_read = 0, None, 8
+        result = self.run_phases((self.menu,), (self.done,), (self.home,), module=module)
+        self.assertEqual(self.sent, ['mail_entry', ESC])
+        self.assertTrue(result.returned_home)
+        self.assertLessEqual(self.reads, 10)

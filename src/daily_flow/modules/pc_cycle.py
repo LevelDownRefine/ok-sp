@@ -25,7 +25,7 @@ _ESC_RETRY = {'mail': MAIL}
 _ESC_SETTLE, _ESC_RETRIES, _ESC_HOLD, _ESC_QUIET, _ESC_TOTAL = 16, 3, 32, 4, 96
 
 
-def leave_with_retry(before, destinations, stable, send, gateway):
+def leave_with_retry(before, destinations, stable, send, gateway, module=None):
     """发一次 Esc 并等待切页。先留出 _ESC_SETTLE 次读取的切页时间；之后只有两张独立新帧
     与发送前确认的页面完全相同、无待核验记录、未失焦或接管、剩余读取足以核验时才补按，
     补按仍经网关发送前复读。补按过就守住 _ESC_HOLD 次读取，按最后连续不变的页面报告，
@@ -57,6 +57,8 @@ def leave_with_retry(before, destinations, stable, send, gateway):
             view, streak = (view, streak + 1) if frame == view else (frame, 1)
         if not arrived(view):
             raise UnstableEvidence('补按 Esc 后页面未稳定')
+        if module is not None:
+            module._esc_unsettled = False
         return view
 
     arrived = lambda v: v.page in destinations
@@ -85,6 +87,9 @@ def leave_with_retry(before, destinations, stable, send, gateway):
             try:
                 send(current, ESC)
                 pressed, last = pressed + 1, used
+                if module is not None:
+                    # 补按已发出、守候未完成：此后任何失败都交给 recover_pc 先守候再报告（#113 跟进）。
+                    module._esc_unsettled = True
             except RuntimeError as error:
                 # 复读帧已不是原页：本次未发送，只继续等待回执，不改目标。
                 if type(error) is not RuntimeError or str(error) != PRESEND_REJECTED:
@@ -93,8 +98,27 @@ def leave_with_retry(before, destinations, stable, send, gateway):
         raise UnstableEvidence(f'Esc 后未确认离开原页（已补按 {pressed} 次）') from error
 
 
+def _recover_after_retry(stable):
+    """补按过而守候未完成（异常、截图暂时失败或次数用完）：不按键，先读满 _ESC_HOLD 次、
+    且末尾 _ESC_QUIET 帧完全相同，才按该页报告；守不住即不确认。"""
+    view, streak = None, 0
+    for count in range(1, _ESC_HOLD + 4 * _ESC_QUIET + 1):
+        frames = []
+        try:  # 只读一张独立新帧，不作判定
+            stable(lambda v: frames.append(v), budget=1)
+        except UnstableEvidence:
+            pass
+        view, streak = (view, streak + 1) if frames[0] == view else (frames[0], 1)
+        if count >= _ESC_HOLD and streak >= _ESC_QUIET:
+            return view.page == HOME
+    return False
+
+
 def recover_pc(module, stable, send, already_exited):
     """普通失败只走已知的退出路线；未知页、结算弹窗与战斗不在允许集合。"""
+    if getattr(module, '_esc_unsettled', False):
+        module._esc_unsettled = False
+        return _recover_after_retry(stable)
     routes = {**_RETREAT.get(module.mode, {}), MENU: {HOME}}
     current = stable(lambda v: v.page in routes or v.page == HOME, budget=8)
     if current.page == MENU:
@@ -113,6 +137,8 @@ def recover_pc(module, stable, send, already_exited):
 def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_menu=False):
     notes = []
     partial = False
+    if module.mode in _ESC_RETRY:
+        module._esc_unsettled = False  # 只管本次运行的补按
 
     def goto(view, key, pages):
         send(view, key)
@@ -341,7 +367,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             if _ESC_RETRY.get(module.mode) != source:
                 current = goto(current, ESC, destinations)
                 continue
-            current, pressed = leave_with_retry(current, destinations, stable, send, gateway)
+            current, pressed = leave_with_retry(current, destinations, stable, send, gateway, module)
             if pressed:
                 notes.append(f'Esc 后未及时切页，补按 {pressed} 次后返回')
     if current.page == MENU and (not keep_menu or partial):
