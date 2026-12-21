@@ -83,6 +83,20 @@ class EstateRun:
     def _entry(self):
         return self.expected == ESTATE and not self.returning and not self.pending
 
+    def _count(self, view, now, stage):
+        if view.page == UNKNOWN or view == PARTIAL:
+            reason = self.reason or '未分类'
+            last = self.last_reject[1] if self.last_reject and self.rejected else None
+            self.same = self.same + 1 if reason == last else 1
+            self.rejected += 1
+            self.last_reject = (stage, reason, self.rejected, self.same, now - self.stage_start)
+        else:
+            self.rejected = self.same = 0
+
+    def checked(self, view, now):
+        """执行循环在发送前复读后调用：复读帧被拒时 tick 不会再运行，这里记下诊断（Codex #84）。"""
+        self._count(view, now, '发送前复核')
+
     def dispatched(self, action, now):
         """执行循环在驱动成功发送后调用。地产入页计时从实际点击起算，其他动作不变（#90）。"""
         if action == '地产' and self._entry():
@@ -138,14 +152,7 @@ class EstateRun:
         previous = self.session.last
         previous_time = self.session.last_time
         stable = self.session.feed(view, now).page
-        if view.page == UNKNOWN or view == PARTIAL:
-            reason = self.reason or '未分类'
-            last = self.last_reject[1] if self.last_reject and self.rejected else None
-            self.same = self.same + 1 if reason == last else 1
-            self.rejected += 1
-            self.last_reject = (self._stage(), reason, self.rejected, self.same, now - self.stage_start)
-        else:
-            self.rejected = self.same = 0
+        self._count(view, now, self._stage())
         while (now >= self.deadline and self._entry() and self.rounds < EXTRA_ROUNDS
                 and now < self.entry_end and stable not in (HOME, MENU)
                 and not (view.page == UNKNOWN and self.reason in STOP_REASONS and self.same >= 2)):

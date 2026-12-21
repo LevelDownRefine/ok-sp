@@ -722,6 +722,24 @@ class EntryModuleTests(unittest.TestCase):
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertIn('返回前页面变化', result.note)
 
+    def test_rejected_fresh_frame_before_claim_is_diagnosed(self):
+        # Codex（#84）：两帧可领取后，点击前复读变暗而取消；诊断须记下复读帧的分类。
+        task, driver, clock = self.make([(READY, None), (READY, None), (UNKNOWN_VIEW, DIM)])
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertEqual(result.status, ModuleStatus.FAILED)
+        self.assertIn(f'发送前复核最后拒绝：{DIM}', result.note)
+        self.assertIn(DIM, self.diagnosis_logged(task))
+
+    def test_rejected_fresh_frame_cancelling_exit_reports_its_category(self):
+        # 读数不全准备按 Esc 返回，按前复读变暗：说明写暗场，不写旧的「里程碑」。
+        script = [(UNKNOWN_VIEW, MILESTONE)] * (PARTIAL_FRAMES + 1) + [(UNKNOWN_VIEW, DIM)]
+        task, driver, clock = self.make(script)
+        result = self.run_module(task)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+        self.assertIn(f'发送前复核最后拒绝：{DIM}', result.note)
+        self.assertNotIn('最后拒绝：里程碑', result.note)
+
     def test_unknown_after_claim_keeps_pending_and_stops(self):
         task, driver, clock = self.make([(READY, None)])
         original = driver.screen.advance

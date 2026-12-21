@@ -95,6 +95,10 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                 def observe_fresh() -> tuple[Any, Any]:
                     if live:
                         current, fresh, _ = next_image()
+                        checked = getattr(flow, 'checked', None)
+                        if callable(checked):
+                            # 复读帧被拒会中止本轮，tick 不再运行；先记下它的分类再判断。
+                            checked(current, monotonic())
                         if monotonic() > flow.deadline:
                             raise RuntimeError('点击前复读超时（超过本步时限），本次未发送。')
                         if action == ESC:
