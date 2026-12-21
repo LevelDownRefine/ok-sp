@@ -24,6 +24,15 @@ MAX_RESUMES = 2
 _DONE = (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_COOLDOWN)
 
 
+def _receipts(result: ModuleResult) -> tuple[frozenset, frozenset] | None:
+    """模块结果另带的回执身份 (已提交, 已核验)。普通模块没有，计数交接保持原样。"""
+    submitted = getattr(result, 'submitted_receipts', None)
+    verified = getattr(result, 'verified_receipts', None)
+    if submitted is None or verified is None:
+        return None
+    return frozenset(submitted), frozenset(verified)
+
+
 class DailyOrchestrator:
     def __init__(self, task: Any, modules: Iterable[DailyModule], actions: ActionGateway, *,
                  config: dict | None = None, lease_manager: WindowLeaseManager | None = None,
@@ -81,9 +90,19 @@ class DailyOrchestrator:
         """
         wait = getattr(self.task, 'wait_window_ready', None)
         resumes = 0
+        seen = None  # 已出现过的回执身份 (提交, 核验)；只有带回执身份的模块（历练）才会有。
         while True:
             INTERRUPTIONS.clear()
             result = self._run_once(module, lease, keep_menu)
+            own = (result.actions, result.verified_actions)
+            receipts = _receipts(result)
+            if receipts is not None:
+                seen = receipts if seen is None else (seen[0] | receipts[0], seen[1] | receipts[1])
+            if seen is not None:
+                # 重进时模块会再次带上中断前的同一批回执：按身份取并集，只在本项最终结果里计一次。
+                extra = own if receipts is None else (0, 0)
+                result.actions = extra[0] + len(seen[0])
+                result.verified_actions = extra[1] + len(seen[1])
             reason = INTERRUPTIONS.blocked
             if INTERRUPTIONS.hard_stop is not None:
                 # 本轮已发生的手动停止信号不能被之后的检查替代，即使 F10 已松开。
@@ -105,8 +124,10 @@ class DailyOrchestrator:
                 report.notes.append(f'「{module.title}」被打断后窗口未恢复，停止后续自动输入。')
                 return result, True
             # 只有真正再进入一次时才把被打断那次计入报告；否则由调用方按最终结果计一次。
-            report.action_count += result.actions
-            report.verified_count += result.verified_actions
+            # 带回执身份的计数已并入之后的结果，这里不再先加，避免同一回执计两次（#105）。
+            if receipts is None:
+                report.action_count += own[0]
+                report.verified_count += own[1]
             report.notes.append(f'「{module.title}」被打断（{reason}），窗口恢复后从该项继续（第 {resumes} 次）。')
 
     def run(self) -> DailyReport:

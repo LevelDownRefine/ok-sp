@@ -1,4 +1,5 @@
 """用当前日常的窗口租约、超时和待核记录执行所选历练。"""
+from dataclasses import dataclass
 from src.daily_flow import battle_mode
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -33,6 +34,13 @@ def _back_in_world(task, native, lease, gateway):
     return False
 
 
+@dataclass
+class TrainingResult(ModuleResult):
+    """另带本模块全部回执的身份。窗口恢复后重进会再次带上同一批回执，编排器按身份合并只计一次。"""
+    submitted_receipts: frozenset = frozenset()
+    verified_receipts: frozenset = frozenset()
+
+
 class DailyTraining:
     module_id, config_key, order = 'training', training_run.TARGET, 35
     evidence_level = EvidenceLevel.PC_TEST
@@ -45,10 +53,14 @@ class DailyTraining:
 
     def run(self, task, lease, gateway, *, keep_menu=False):
         def result(status, note, home=False, menu=False):
-            return ModuleResult(self.module_id, status, self.title, self.evidence_level,
-                                actions=sum(r.submitted for r in self.receipt.rounds),
-                                verified_actions=sum(r.verified for r in self.receipt.rounds),
-                                returned_home=home, returned_menu=menu, note=note)
+            # 回执对象随本模块实例保留，id 在本轮日常内不变；同一回执重复出现也只算一次。
+            rounds = {id(r): r for r in self.receipt.rounds}
+            submitted = frozenset(key for key, r in rounds.items() if r.submitted)
+            verified = frozenset(key for key, r in rounds.items() if r.verified)
+            return TrainingResult(self.module_id, status, self.title, self.evidence_level,
+                                  actions=len(submitted), verified_actions=len(verified),
+                                  returned_home=home, returned_menu=menu, note=note,
+                                  submitted_receipts=submitted, verified_receipts=verified)
 
         lease.assert_valid()
         gateway.journal.assert_clear()
