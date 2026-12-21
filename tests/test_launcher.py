@@ -39,6 +39,21 @@ class LauncherTests(unittest.TestCase):
         enter.assert_called_once()
         executor.sleep.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "win32", "需要 Windows 和 OK 运行库")
+    def test_exit_after_daily_also_exits_on_launcher_failure(self):
+        from src.tasks import LauncherTask as module
+
+        daily = Mock(enabled=True, exit_after_task=True)
+        task = module.LauncherTask(Mock(onetime_tasks=[daily]), Mock())
+        with (
+            patch.object(module, "game_running", side_effect=RuntimeError("failed")),
+            patch.object(module, "communicate") as events,
+            patch.object(task, "log_error"),
+            self.assertRaises(module.FinishedException),
+        ):
+            task.run()
+        events.quit.emit.assert_called_once()
+
     def test_running_game_skips_launcher(self):
         with (
             patch.object(launcher, "game_running", return_value=True),

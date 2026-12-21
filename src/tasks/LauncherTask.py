@@ -1,6 +1,7 @@
 """普通桌面 CLI 的前置任务。"""
 
 from ok import BaseTask
+from ok.core.events import communicate
 from ok.task.exceptions import FinishedException
 
 from src.launcher import enter_game, game_running, start_game, wait_for_game
@@ -27,7 +28,14 @@ class LauncherTask(BaseTask):
             enter_game(interaction, self, already_running=running)
         except FinishedException:
             raise
-        except Exception:
+        except Exception as exc:
+            if self.exit_after_task or any(
+                task.enabled and task.exit_after_task
+                for task in self.executor.onetime_tasks
+            ):
+                self.log_error("启动游戏失败，按任务退出设置关闭助手", exc, notify=True)
+                communicate.quit.emit()
+                raise FinishedException() from exc
             # OK 默认会继续执行队列，登录失败时不能向后续任务放行。
             for task in self.executor.onetime_tasks:
                 if task is not self and task.enabled:
