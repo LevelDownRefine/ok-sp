@@ -29,8 +29,9 @@ class EstateModule:
     evidence_level = EvidenceLevel.LIVE_PARTIAL
 
     @staticmethod
-    def _next_image(task, driver):
+    def _next_image(task, driver, flow=None):
         gate = FrameGate()
+        observe = getattr(flow, 'observe', None)
 
         def next_image():
             driver.check()
@@ -41,7 +42,11 @@ class EstateModule:
                     or task.executor.method.hwnd_window is not driver.hwnd_window
                     or driver.hwnd_window.hwnd != driver.target):
                 raise RuntimeError('截图或绑定发生变化。')
-            return _read_estate(task, frame, .75)
+            view, boxes, logs = _read_estate(task, frame, .75)
+            if observe is not None:
+                # 记下本帧拒绝分类（只含分类）；标题已确认但读数不全时按地产页复核，不领取。
+                view = observe(view, logs)
+            return view, boxes, logs
         return next_image
 
     @staticmethod
@@ -60,16 +65,25 @@ class EstateModule:
             previous = view.page
         return previous
 
+    @staticmethod
+    def _record(task, flow):
+        # 脱敏诊断：阶段、拒绝分类和帧数，不含整帧、OCR 原文或个人信息。
+        text = getattr(flow, 'diagnosis', lambda: '')()
+        if text:
+            task.info_set('地产识别诊断', text)
+            task.log_info('城市地产识别诊断：' + text)
+
     def _result(self, cycle: EstateCycleResult, flow: EstateRun) -> ModuleResult:
         if cycle.pending:
             status = ModuleStatus.UNCERTAIN
             note = cycle.error or '存在未核验提交，停止领取，不重试。'
         elif cycle.error:
             status = ModuleStatus.PARTIAL if cycle.verified_actions else ModuleStatus.FAILED
-            note = cycle.error
+            diagnosis = getattr(flow, 'diagnosis', lambda: '')()
+            note = cycle.error + ('；' + diagnosis if diagnosis else '')
         elif not flow.home:
             status = ModuleStatus.NOT_RETURNED
-            note = '未确认返回主界面。'
+            note = '；'.join((*cycle.notes, '未确认返回主界面。'))
         elif cycle.incomplete_evidence:
             status = ModuleStatus.PARTIAL if cycle.verified_actions else ModuleStatus.UNCONFIRMED
             note = '；'.join(cycle.notes) or '收益或基线证据不完整。'
@@ -105,7 +119,7 @@ class EstateModule:
             if journal is not None:
                 journal.assert_clear()
             driver = task.executor.interaction.estate_input()
-            next_image = self._next_image(task, driver)
+            next_image = self._next_image(task, driver, flow)
             start = self._initial_page(task, next_image, lease)
             if start is None:
                 return ModuleResult(
@@ -121,8 +135,10 @@ class EstateModule:
                 task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,
                 scope='一键日常 · 游戏窗口', allowed_actions=ESTATE_ALLOWED_ACTIONS | {BONUS},
                 error_types=errors)
+            self._record(task, flow)
             return self._result(cycle, flow)
         except errors as error:
+            self._record(task, flow)
             note = str(error)
             status = ModuleStatus.UNCERTAIN if any(
                 word in note.lower() for word in ('未核验', '未核实', 'pending')) else ModuleStatus.FAILED
