@@ -71,3 +71,28 @@ class SignInModule(RewardModule):
         expected = list(before.payload)
         expected[expected.index(READY)] = DONE
         return after.payload == tuple(expected)
+
+
+# #93：活动页卡片未读全或下一入口未出现时的只读复核。每个活动页合计最多 3 次，
+# 只等待并重新取得两帧一致的同页画面，不发送任何输入，也不补发领取。
+RECHECKS = 3
+RECHECK_GAP = 1.0  # 两次复核之间的等待秒数，设计取值，未经实机标定。
+
+
+def readable(view):
+    """开幕签到 7 格或十四日推演第一页 7 格已全部读出。未读全与卡片状态冲突在读取层无法区分。"""
+    return len(view.payload) == 7
+
+
+def recheck(view, done, stable, sleep, used=0):
+    """返回 (最后确认的同页画面, 本页累计复核次数)。页面消失时由 stable 照常停止。"""
+    name = view.page
+    while not done(view) and used < RECHECKS:
+        sleep(RECHECK_GAP)
+        view = stable(lambda v: v.page == name, budget=18)
+        used += 1
+    return view, used
+
+
+def unread_note(title, used):
+    return f'{title}卡片{used}次复核仍未读全或状态冲突，未领取'
