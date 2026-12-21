@@ -86,3 +86,23 @@ def child_session_config(resolution=(1920, 1080)) -> dict:
 def config_from_env() -> dict:
     return build_config(os.getenv('OK_SP_GAME_EXE', ''), os.getenv('OK_SP_WINDOW_CLASS', ''),
                         os.getenv('OK_SP_WINDOW_TITLE', ''), diagnostics=True)
+
+
+def register_tasks(config, *, launcher=False, combat=False, activities=False):
+    tasks = config['onetime_tasks']
+    if not any(item[1] == 'GameEstateTask' for item in tasks):
+        return
+    if combat:
+        tasks[:] = [['src.tasks.CombatTask', 'CombatTask']]
+    else:
+        if activities:
+            tasks.clear()
+        # 入口不依赖目录扫描。各任务运行时仍由 OK 校验必需的模板。
+        for name in ('CoffeeTask', 'VineTask', 'RidingTask'):
+            tasks.append(['src.tasks.ActivityTask', name])
+        if not activities:
+            tasks.append(['src.tasks.CombatTask', 'CombatTask'])
+            tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
+            tasks.append(['src.tasks.HotelTask', 'HotelTask'])
+    if launcher:
+        tasks.insert(0, ['src.tasks.LauncherTask', 'LauncherTask'])

@@ -37,6 +37,7 @@ NEEDS_PLATFORM = {
     'src.tasks.DailyReadTask': 'OK BaseTask',
     'src.tasks.DailyRoundTask': 'OK BaseTask',
     'src.tasks.DailyUnifiedTask': 'OK BaseTask',
+    'src.tasks.LauncherTask': 'OK BaseTask',
     'src.tasks.EstateTask': 'OK BaseTask',
     'src.tasks.HotelTask': 'OK BaseTask',
     'src.tasks.MailReadTask': 'OK BaseTask',

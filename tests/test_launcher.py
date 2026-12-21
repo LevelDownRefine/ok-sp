@@ -14,6 +14,34 @@ from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
 
 class LauncherTests(unittest.TestCase):
+    def test_cli_runs_launcher_before_selected_task(self):
+        import main
+        from src.config import build_config
+
+        for flags, first in [
+            ([], "DailyUnifiedTask"),
+            (["--combat"], "CombatTask"),
+            (["--activities"], "CoffeeTask"),
+        ]:
+            config = build_config("test.exe")
+            with (
+                patch.object(sys, "argv", ["main.py", *flags, "-t", "2"]),
+                patch.dict(os.environ, OK_SP_GAME_EXE=""),
+                patch.dict(
+                    sys.modules,
+                    pyappify=Mock(is_package_install=lambda: False),
+                    **{"src.windows": Mock(launcher_config=lambda: config)},
+                ),
+                patch.object(main, "create_app") as app,
+                patch.object(os, "chdir"),
+            ):
+                main.main()
+            app.assert_called_once_with(config)
+            self.assertEqual(
+                [name for _, name in config["onetime_tasks"][:2]],
+                ["LauncherTask", first],
+            )
+
     def test_running_game_skips_launcher(self):
         with (
             patch.object(launcher, "game_running", return_value=True),
@@ -29,7 +57,6 @@ class LauncherTests(unittest.TestCase):
             patch.object(launcher, "game_running", return_value=False),
             patch.object(launcher, "launcher_path", return_value=Path("Launcher.exe")),
             patch.object(launcher.subprocess, "Popen") as spawn,
-            patch.object(launcher.time, "sleep"),
             patch.object(launcher, "restore", return_value=False),
             patch.object(launcher, "_launcher_control") as control,
         ):
@@ -40,7 +67,7 @@ class LauncherTests(unittest.TestCase):
                 ready,
                 {"invoked": True},
             ]
-            launcher.start_game()
+            launcher.start_game(Mock())
             spawn.assert_called_once()
             self.assertEqual(control.call_args_list, [call()] * 4 + [call(invoke=True)])
 

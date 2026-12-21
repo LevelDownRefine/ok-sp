@@ -1,4 +1,4 @@
-"""普通桌面的命令行任务在 OK 初始化前连接游戏。"""
+"""普通桌面启动器查找、窗口连接与登录。"""
 
 import logging
 import os
@@ -146,7 +146,7 @@ def restore(hwnd):
     return False
 
 
-def start_game():
+def start_game(sleep=time.sleep):
     opened = False
     deadline = time.monotonic() + 600
     while time.monotonic() < deadline:
@@ -173,7 +173,7 @@ def start_game():
                 if not result.get("invoked", False):
                     raise RuntimeError(result.get("reason", "启动器点击失败"))
                 return
-        time.sleep(1)
+        sleep(1)
     raise RuntimeError("启动器未就绪，请检查登录或更新进度")
 
 
@@ -192,14 +192,12 @@ def game_geometry():
     return None
 
 
-def connect_task():
-    from src.windows import connect_game, prepare_desktop
-
-    prepare_desktop()
+def connect_task(sleep):
+    from src.windows import connect_game
 
     running = game_running()
     if not running:
-        start_game()
+        start_game(sleep)
     deadline = time.monotonic() + (120 if running else 600)
     stable_since = None
     previous = None
@@ -209,10 +207,8 @@ def connect_task():
             previous = current
             stable_since = time.monotonic()
         if current and (running or time.monotonic() - stable_since >= 8):
-            config = connect_game()
-            install_task_entry(already_running=running)
-            return config
-        time.sleep(1)
+            return connect_game(), running
+        sleep(1)
     raise RuntimeError("等待白银之城窗口超时，未重复点击启动器")
 
 
@@ -294,30 +290,6 @@ def enter_game(interaction, task, *, already_running):
         monitors = driver.hwnd_window.visible_monitors
         if driver in monitors:
             monitors.remove(driver)
-
-
-def install_task_entry(*, already_running):
-    from ok.task.TaskExecutor import TaskExecutor
-    from src.child_session_runtime import _task_needs_title_entry
-    from src.windows import focus_game
-
-    original = TaskExecutor._prepare_task_for_run
-
-    def prepare(executor, is_trigger_task):
-        task = executor.current_task
-        if is_trigger_task or not _task_needs_title_entry(task):
-            return original(executor, is_trigger_task)
-        # 仅为本次命令行启动接管首个游戏任务，后续手动任务沿用 OK 原流程。
-        TaskExecutor._prepare_task_for_run = original
-        wait_for_capture(executor)
-        original(executor, is_trigger_task)
-        interaction = executor.interaction
-        hwnd = interaction.capture.hwnd_window.hwnd
-        task.log_info(f"游戏截图已连接，切换前台 hwnd={hwnd}")
-        focus_game(hwnd)
-        enter_game(interaction, task, already_running=already_running)
-
-    TaskExecutor._prepare_task_for_run = prepare
 
 
 def wait_for_capture(executor):

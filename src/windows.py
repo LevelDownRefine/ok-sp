@@ -106,6 +106,14 @@ def connect_child_session():
     return config
 
 
+def launcher_config():
+    from src.config import build_config, GAME_CLASS, GAME_EXE
+    prepare_desktop()
+    config = build_config(GAME_EXE, GAME_CLASS)
+    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
+    return config
+
+
 def connect_game(*, diagnostics=False):
     from src.config import build_config, game_window, GAME_CLASS
     from src.estate_live import bind
@@ -249,3 +257,32 @@ def choose(tools=False):
     dialog.exec()
     app.shutdown()
     return result
+
+
+def ensure_task_admin(script):
+    """保留命令行任务的等待语义和退出码。"""
+    import ctypes
+    import subprocess
+    import sys
+
+    if ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    import win32event
+    import win32process
+    from win32com.shell import shell, shellcon
+
+    result = shell.ShellExecuteEx(
+        fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
+        lpVerb='runas',
+        lpFile=sys.executable,
+        lpParameters=subprocess.list2cmdline([str(script), *sys.argv[1:]]),
+        lpDirectory=str(script.parent),
+        nShow=1,
+    )
+    assert 'hProcess' in result
+    process = result['hProcess']
+    try:
+        win32event.WaitForSingleObject(process, win32event.INFINITE)
+        raise SystemExit(win32process.GetExitCodeProcess(process))
+    finally:
+        process.Close()

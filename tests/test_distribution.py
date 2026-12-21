@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class DistributionTests(TestCase):
     def test_fresh_start_registers_all_tasks_even_if_templates_are_missing(self):
-        from main import register_tasks
+        from src.config import register_tasks
         activities = ['CoffeeTask', 'VineTask', 'RidingTask']
         for flags, names in [
                 ({}, ['DailyUnifiedTask', 'GameEstateTask', *activities, 'CombatTask', 'TrainingTask', 'HotelTask']),
