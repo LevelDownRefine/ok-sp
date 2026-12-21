@@ -581,8 +581,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                 try:
                     cost = reward.claim_once(task, native, lease, claim_journal, reward_frame, guard, budget)
                 except uncertain as error:
-                    raise RuntimeError(f'{error}。此前已核验领取 {completed}/{count}，'
-                                       f'已核验消耗 {spent} 点空闲行程，不含本笔') from error
+                    raise reward.RewardUncertain(error.detail, f'。此前已核验领取 {completed}/{count}，'
+                                                 f'已核验消耗 {spent} 点空闲行程，不含本笔') from error
                 if cost != reward.COST:
                     if mode == 'vine' and getattr(cost, 'text', ''):
                         return (f'红藤领奖{cost.text}。已核验领取 {completed}/{count}，'

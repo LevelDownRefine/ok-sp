@@ -316,7 +316,7 @@ class RewardReasonCampaignTests(unittest.TestCase):
                     (['round_win'], 'round_win', ''),
                     ([before, replace(before, energy=245)], 'unstable', ''),
                     ([None], 'unknown', ''),
-                    (['price_missing']*(REREADS+3), 'price_missing', f'复读 {REREADS} 帧')):
+                    (['price_missing']*(REREADS+3), 'price_missing', f'已重读 {REREADS} 次新画面')):
                 with self.subTest(won=won, code=code):
                     self.inputs.clear()
                     outcome, _ = self.run_reads(won, samples)
@@ -335,6 +335,9 @@ class RewardReasonCampaignTests(unittest.TestCase):
                 before, _ = self.ready(won)
                 with self.assertRaises(RuntimeError) as raised:
                     self.run_reads(won, [before]*4 + [None]*30)
+                from src.daily_flow.modules.vine_reward import PENDING, RewardUncertain
+                self.assertIsInstance(raised.exception, RewardUncertain)
+                self.assertEqual(raised.exception.stage, PENDING)
                 text = str(raised.exception)
                 for part in ('结果不明', '已提交待核验', '提交后回执不明', '不重发',
                              '本笔行程消耗未确认', '已核验领取 0/1', '不含本笔'):

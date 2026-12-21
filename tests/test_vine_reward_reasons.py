@@ -132,7 +132,7 @@ class ClaimReasonTest(unittest.TestCase):
                 self.assertEqual(result.stage, vine_reward.NOT_SUBMITTED)
                 self.assertEqual(result.reason, code)
                 self.assertIn(vine_reward.REASONS[code], result.text)
-                self.assertIn(f'复读 {vine_reward.REREADS} 帧', result.text)
+                self.assertIn(f'已重读 {vine_reward.REREADS} 次新画面仍未恢复', result.text)
                 self.assertEqual(self.reads.calls, vine_reward.REREADS + 1)
         self.native.click_client.assert_not_called()
         self.assertFalse(self.journal.has_pending())
@@ -189,6 +189,16 @@ class ClaimReasonTest(unittest.TestCase):
             self.attempt(self.before, self.before, self.before, replace(self.after, energy=240))
         self.assertIn('结果不明', str(raised.exception))
         self.assertTrue(self.journal.has_pending())
+
+    def test_claim_survives_copy_and_pickle(self):
+        import copy
+        import pickle
+        for value in (vine_reward._unsent('price'), vine_reward._unsent('energy_missing', '，备注'),
+                      vine_reward.Claim(5, vine_reward.VERIFIED, None, '已核验：完成')):
+            for clone in (copy.copy(value), copy.deepcopy(value), pickle.loads(pickle.dumps(value))):
+                self.assertIs(type(clone), vine_reward.Claim)
+                self.assertEqual((int(clone), clone.stage, clone.reason, clone.text),
+                                 (int(value), value.stage, value.reason, value.text))
 
     def test_reason_result_does_not_leak_into_next_call(self):
         self.native.point = None

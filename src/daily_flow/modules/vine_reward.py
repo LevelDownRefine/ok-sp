@@ -48,14 +48,18 @@ class Claim(int):
         value.stage, value.reason, value.text = stage, reason, text
         return value
 
+    def __reduce__(self):
+        # 复制和序列化时保留阶段与原因；默认的 int 归约会丢掉 __new__ 的必需参数。
+        return (type(self), (int(self), self.stage, self.reason, self.text))
+
 
 class RewardUncertain(RuntimeError):
     """已写待核记录并交给输入驱动，但未核验到账。记录保留，不重发。"""
     stage = PENDING
 
-    def __init__(self, detail):
+    def __init__(self, detail, note=''):
         self.reason, self.detail = 'receipt', detail
-        super().__init__(f'红藤领奖结果不明（{PENDING}：{detail}），保留待核记录，不重发；本笔行程消耗未确认')
+        super().__init__(f'红藤领奖结果不明（{PENDING}：{detail}），保留待核记录，不重发；本笔行程消耗未确认{note}')
 
 
 def _unsent(reason, note=''):
@@ -157,6 +161,7 @@ def _ready_reason(value, why):
     if value.state != 'ready':
         return 'unknown'
     if value.outcome not in OUTCOMES:
+        # 防御：真实 read_reward 的标题已限于 OUTCOMES，此分支只防替身或日后改动传入回合胜利。
         return 'round_win' if '回合' in str(value.outcome) else 'unknown'
     if type(value.energy) is not int or not 0 <= value.energy <= 300:
         return 'unknown'
@@ -190,7 +195,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         return _unsent('unauthorised')
     journal.assert_clear()
     # 提交前：首个可领读数再经两帧新画面复核。标价或行程读数短暂缺失时整段重来，
-    # 只取新帧，合计最多复读 REREADS 次；恢复后须与首次可领读数完全相同。
+    # 只取新帧，合计最多重读 REREADS 次；恢复后须与首次可领读数完全相同。
     before = None
     misses = 0
     while True:
@@ -214,7 +219,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         if reason not in TRANSIENT:
             return _unsent(reason)
         if misses >= REREADS:
-            return _unsent(reason, f'，已复读 {REREADS} 帧新画面仍未恢复')
+            return _unsent(reason, f'，已重读 {REREADS} 次新画面仍未恢复')
         misses += 1
         task.sleep(.12)
     if not enabled():
