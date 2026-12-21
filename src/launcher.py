@@ -1,7 +1,10 @@
 """普通桌面启动器查找、窗口连接与登录。
 
-除另有说明外，上游行号均指 BnanZ0/ok-nte@7b768a5 的 LauncherTask。
+未标仓库的行号指 BnanZ0/ok-nte@7b768a5 的 LauncherTask。
 https://github.com/BnanZ0/ok-nte/blob/7b768a5/src/tasks/onetime/LauncherTask.py
+
+ok-ef 行号指 AliceJump/ok-end-field@cab6e298 的 official_launcher.py。
+https://github.com/AliceJump/ok-end-field/blob/cab6e2983e24ff3a1cc085d0037d48a7bf0b7579/src/core/official_launcher.py
 """
 
 import json
@@ -28,7 +31,10 @@ UNINSTALL_KEY = (
 def _registered_paths():
     """枚举官方启动器的注册表路径。
 
-    参考上游 _find_launcher_path_from_registry（L662–729），仅查 SP 卸载项。
+    参考 ok-ef 的 _registered_launchers（L167–182），在 HKCU、HKLM 的
+    64 位和 32 位视图中读取固定卸载项的 InstallLocation。
+    SP 使用 SilverPalaceLauncherCN 卸载项，并参考 ok-nte 的
+    _launcher_path_from_registry_values（L705–729）补查 DisplayIcon。
 
     Yields:
         Path: 尚未校验签名的候选路径，安装目录优先于图标路径。
@@ -137,7 +143,9 @@ def verify_launcher(path: Path) -> None:
 
 
 def _cache_path(path):
-    """缓存已核验的路径，参考上游 _update_launcher_path（L630–640）。
+    """缓存已核验的路径，写入失败时记录警告并继续启动。
+
+    参考 ok-ef 的 _save_cached_launcher（L157–165）。SP 沿用纯文本缓存。
 
     Args:
         path: 已通过官方身份核验的启动器路径。
@@ -152,8 +160,9 @@ def _cache_path(path):
 def launcher_path():
     """查找可执行的官方启动器。
 
-    参考上游 _get_launcher_path（L604–629）。SP 依次检查环境变量、
-    注册表和缓存，显式指定的路径无效时立即停止。
+    参考 ok-ef 的 installed_launcher（L212–243），注册表候选去重后
+    逐一验签，通过后缓存路径。SP 优先使用显式指定的环境变量，指定
+    无效时立即停止。未指定时先查注册表，再读取缓存并重新验签。
 
     Returns:
         Path: 已验证的官方启动器路径。
