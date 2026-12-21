@@ -226,6 +226,19 @@ class BarPrivacyTests(unittest.TestCase):
                     expected[t:b, l:r, :3] = 0
                     self.assertTrue(np.array_equal(out, expected))
 
+    def test_small_game_with_gray_borders_in_4k(self):
+        client = (3840, 2160)
+        for w, h in ((1280, 720), (1366, 768), (1600, 900)):
+            area = ((client[0]-w)//2, (client[1]-h)//2, w, h)
+            with self.subTest(area=area):
+                frame = recolour_bars(marked(client, area), area, 32)
+                expected = frame.copy()
+                l, t, r, b = Viewport(client, area).client_box(IDENTITY_BOXES[0])
+                expected[t:b, l:r] = 0
+                self.assertGreater(visible_marks(frame), 0)
+                self.assertTrue(np.array_equal(private_screenshot(frame), expected))
+                self.assertTrue(np.array_equal(ok_script_saved(frame), expected))
+
     def test_original_whole_frame_mask_leaked_these_frames(self):
         """反向对照：原实现按整帧比例遮挡时，左下 UID 区的标记会漏出。"""
         leaks = {}

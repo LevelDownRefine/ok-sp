@@ -31,7 +31,7 @@ def _picture_extent(lines):
 
 def _uid_viewport(frame):
     """只用于截图副本，不改变输入和识别侧的有效区域。每次从当前帧定位。"""
-    from src.resolution import Viewport, _aspect_16_9, detect_content_area
+    from src.resolution import MIN_SIZE, Viewport, _aspect_16_9, detect_content_area
     h, w = frame.shape[:2]
     full = (0, 0, w, h)
     if min(h, w) < 32 or frame.dtype.name != 'uint8':
@@ -46,8 +46,10 @@ def _uid_viewport(frame):
     top, bottom = rows or (0, h)
     left, right = cols or (0, w)
     width, height = right - left, bottom - top
-    if (width >= w//2 and height >= h//2 and _aspect_16_9(width, height)
-            and (width, height) != (w, h)):
+    # 4K 客户区内的 720p 有效画面不足半幅。按支持的最小画面限制，
+    # 避免把任意一小块有纹理的面板当成整幅游戏画面。
+    if (width >= min(w//2, MIN_SIZE[0]) and height >= min(h//2, MIN_SIZE[1])
+            and _aspect_16_9(width, height) and (width, height) != (w, h)):
         return left, top, width, height
     if area and area != full:
         return area
