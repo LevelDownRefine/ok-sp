@@ -80,7 +80,7 @@ class LauncherTests(unittest.TestCase):
             patch.object(task, "_sleep_for_window_poll"),
             patch.object(module, "game_running", return_value=False),
             patch.object(module, "launcher_path", return_value=Path("Launcher.exe")),
-            patch.object(module.subprocess, "Popen") as spawn,
+            patch.object(module, "execute", return_value=True) as spawn,
             patch.object(module, "restore", return_value=False),
             patch.object(module, "_launcher_control") as control,
         ):
@@ -92,7 +92,9 @@ class LauncherTests(unittest.TestCase):
                 {"invoked": True},
             ]
             task._start_game()
-            spawn.assert_called_once()
+            spawn.assert_called_once_with(
+                "Launcher.exe", start_method=module.WINDOWS_START_METHOD_OS_STARTFILE
+            )
             self.assertEqual(control.call_args_list, [call()] * 4 + [call(invoke=True)])
 
     def test_unsigned_launcher_rejected_from_every_source(self):

@@ -1,11 +1,11 @@
 """普通桌面 CLI 的前置任务。"""
 
-import subprocess
 import time
 
 from ok import BaseTask
 from ok.core.events import communicate
 from ok.task.exceptions import FinishedException
+from ok.util.process import WINDOWS_START_METHOD_OS_STARTFILE, execute, get_path
 
 from src.child_session_agent import _launcher_control
 from src.launcher import enter_game, game_geometry, game_running, launcher_path, restore
@@ -45,22 +45,11 @@ class LauncherTask(BaseTask):
             RuntimeError: 启动、截图或登录检查失败。
         """
         try:
-            running = game_running()
-            if not running:
-                self._start_game()
-            self._wait_for_game_and_capture(running)
-            interaction = self.executor.interaction
-            hwnd = interaction.capture.hwnd_window.hwnd
-            self.log_info(f"游戏截图已连接，切换前台 hwnd={hwnd}")
-            focus_game(hwnd)
-            enter_game(interaction, self, already_running=running)
+            self.do_run()
         except FinishedException:
             raise
         except Exception as exc:
-            if self.exit_after_task or any(
-                task.enabled and task.exit_after_task
-                for task in self.executor.onetime_tasks
-            ):
+            if self._has_exit_after_task():
                 self.log_error("启动游戏失败，按任务退出设置关闭助手", exc, notify=True)
                 communicate.quit.emit()
                 raise FinishedException() from exc
@@ -70,6 +59,35 @@ class LauncherTask(BaseTask):
                     task.disable()
             raise
 
+    def _has_exit_after_task(self):
+        """检查退出设置，参考上游 _has_exit_after_task（L88–95）。
+
+        Returns:
+            bool: 启动任务或任一已启用的一次性任务是否要求结束后退出。
+        """
+        return self.exit_after_task or any(
+            task.enabled and task.exit_after_task
+            for task in self.executor.onetime_tasks
+        )
+
+    def do_run(self):
+        """按上游 do_run（L97–124）复用游戏进程或启动官方程序。
+
+        SP 在截图就绪后集中处理登录，避免各业务任务重复判断标题页。
+
+        Raises:
+            RuntimeError: 启动器操作、截图绑定或登录确认失败。
+        """
+        running = game_running()
+        if not running:
+            self._start_game()
+        self._wait_for_game_and_capture(running)
+        interaction = self.executor.interaction
+        hwnd = interaction.capture.hwnd_window.hwnd
+        self.log_info(f"游戏截图已连接，切换前台 hwnd={hwnd}")
+        focus_game(hwnd)
+        enter_game(interaction, self, already_running=running)
+
     def _start_game(self):
         """复用或打开官方启动器，最多点击一次开始游戏。
 
@@ -78,7 +96,6 @@ class LauncherTask(BaseTask):
 
         Raises:
             RuntimeError: 启动器不可信、窗口不唯一、点击失败或等待超时。
-            OSError: 无法创建启动器进程。
         """
         opened = False
         deadline = time.monotonic() + 600
@@ -90,8 +107,12 @@ class LauncherTask(BaseTask):
                 raise RuntimeError(info.get("reason", "无法确认启动器窗口"))
             if not info["launcher_found"]:
                 if not opened and not game_running():
-                    path = launcher_path()
-                    subprocess.Popen([str(path)], cwd=path.parent)
+                    path = str(launcher_path())
+                    # OK 会拆分命令行，确保执行目标仍是刚核验的文件。
+                    if get_path(path) != path or not execute(
+                        path, start_method=WINDOWS_START_METHOD_OS_STARTFILE
+                    ):
+                        raise RuntimeError(f"无法启动官方启动器：{path}")
                     opened = True
             else:
                 opened = True
@@ -157,6 +178,17 @@ class LauncherTask(BaseTask):
                 seconds -= step
         self.executor.check_enabled(check_pause=False)
 
+    def _capture_game(self, title):
+        """切换至游戏截图，参考上游 _capture_game（L161–166）。
+
+        Args:
+            title: 已绑定的游戏窗口原始标题。
+        """
+        window = game_config(title)["windows"]
+        for key in ("capture_method", "interaction"):
+            window[key] = window[key][0]
+        self.ensure_capture({"windows": window})
+
     def _wait_for_game_and_capture(self, running):
         """绑定游戏窗口并切换截图，窗口重建时最多尝试三次。
 
@@ -171,11 +203,8 @@ class LauncherTask(BaseTask):
         """
         for attempt in range(3):
             title = self._wait_for_game(running)
-            window = game_config(title)["windows"]
-            for key in ("capture_method", "interaction"):
-                window[key] = window[key][0]
             try:
-                self.ensure_capture({"windows": window})
+                self._capture_game(title)
                 break
             except Exception as exc:
                 # OK 3.0.26 在窗口重建时只抛出普通 Exception。
