@@ -277,14 +277,13 @@ class VineReplayTests(unittest.TestCase):
         for secret in (case.tmp.name, 'frames.csv', '.png', '我方', '对方', '1200', ',8000', 'jY', 'aR'):
             self.assertNotIn(secret, text)
 
-    def test_audit_hook_sees_no_input_network_subprocess_or_stray_files(self):
-        # 新进程、-I 隔离模式，用 sys.addaudithook 记录真实 I/O：除事件文件外不写文件，不读素材与运行环境以外的路径，
-        # 不开套接字、不起子进程、不加载 ctypes 库（键鼠驱动需要）。
+    def audit(self, root):
+        """在 root 的代码上运行 AUDIT_RUNNER；-B 不写字节码，延迟导入的模块也不会被计为写文件。"""
         case = VineReplay(self, [('hand0', 0, 1), ('hand1', 1, 2), ('hand2', 2, 3), ('blank', 3, 4)])
         self.addCleanup(case.close)
         with tempfile.TemporaryDirectory() as out:
             events = Path(out, 'events.csv')
-            done = subprocess.run([sys.executable, '-I', '-c', AUDIT_RUNNER, str(replay.ROOT), case.tmp.name,
+            done = subprocess.run([sys.executable, '-I', '-B', '-c', AUDIT_RUNNER, str(root), case.tmp.name,
                                    str(case.manifest), str(events)],
                                   capture_output=True, text=True, encoding='utf-8', timeout=300)
             self.assertEqual(done.returncode, 0, done.stderr[-3000:])
@@ -292,6 +291,21 @@ class VineReplayTests(unittest.TestCase):
             self.assertEqual(report['bad'], [])
             self.assertEqual(report['actions'], 3)
             self.assertEqual(sorted(p.name for p in Path(out).iterdir()), ['events.csv'])
+
+    def test_audit_hook_sees_no_input_network_subprocess_or_stray_files(self):
+        # 新进程、-I 隔离模式，用 sys.addaudithook 记录真实 I/O：除事件文件外不写文件，不读素材与运行环境以外的路径，
+        # 不开套接字、不起子进程、不加载 ctypes 库（键鼠驱动需要）。
+        self.audit(replay.ROOT)
+
+    def test_audit_holds_without_any_bytecode_cache(self):
+        # 全新检出或 CI 首跑时没有 __pycache__：-I 不认 PYTHONDONTWRITEBYTECODE，延迟导入的 tools.combat_replay
+        # 会在审计钩子安装后写 pyc。复制一份不含 __pycache__ 的代码，审计仍须通过，且不产生字节码。
+        import shutil
+        with tempfile.TemporaryDirectory() as copy:
+            for name in ('src', 'tools', 'tests', 'assets'):
+                shutil.copytree(replay.ROOT / name, Path(copy, name), ignore=shutil.ignore_patterns('__pycache__'))
+            self.audit(copy)
+            self.assertEqual(list(Path(copy).rglob('__pycache__')), [])
 
 
 AUDIT_RUNNER = r"""
