@@ -27,6 +27,23 @@ class WindowsStartupBindingTest(unittest.TestCase):
         chdir.assert_called_once_with(exe.parent)
         startup.assert_called_once_with(exe)
 
+    def test_cli_daily_starts_with_hidden_launcher(self):
+        with (
+            patch.object(sys, "argv", ["main.py", "-t", "2"]),
+            patch.dict(os.environ, OK_SP_GAME_EXE=""),
+            patch("os.chdir"),
+            patch("pyappify.is_package_install", return_value=False),
+            patch.object(windows, "ensure_task_admin") as admin,
+            patch.object(windows, "prepare_desktop"),
+            patch.object(windows, "choose", side_effect=AssertionError("unexpected GUI")),
+            patch("ok.OK") as create,
+        ):
+            main.main()
+        admin.assert_called_once()
+        tasks = create.call_args.args[0]["onetime_tasks"]
+        self.assertEqual([name for _, name in tasks[:2]], ["LauncherTask", "DailyUnifiedTask"])
+        create.return_value.start.assert_called_once_with()
+
     def test_packaged_main_binds_and_registers_without_sending_input(self):
         path = "C:/mock/bin/" + GAME_EXE
         row = (100, "SilverPalace ", GAME_EXE, path)
@@ -42,7 +59,7 @@ class WindowsStartupBindingTest(unittest.TestCase):
                  patch.object(windows.win32gui, "GetClassName", return_value=GAME_CLASS), \
                  patch.object(windows.win32process, "GetWindowThreadProcessId", return_value=(1, 88)), \
                  patch.object(live.Window, "identify", return_value=target), \
-                 patch.object(live, "_selected", None), patch.object(main, "create_app", return_value=app) as create:
+                 patch.object(live, "_selected", None), patch("ok.OK", return_value=app) as create:
                 main.main()
                 self.assertEqual(live._selected, target)
             install.assert_called_once()

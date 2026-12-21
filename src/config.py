@@ -1,6 +1,8 @@
 """纯视觉测试配置，按 ok-script 3.0.26 接口构造。"""
 import os
 import re
+import sys
+from pathlib import Path
 
 from src.vision import private_screenshot
 
@@ -103,17 +105,85 @@ def register_tasks(config, *, launcher=False, combat=False, activities=False):
     tasks = config['onetime_tasks']
     if not any(item[1] == 'GameEstateTask' for item in tasks):
         return
+    launch = [['src.tasks.LauncherTask', 'LauncherTask']] if launcher else []
+    battle = ['src.tasks.CombatTask', 'CombatTask']
+    events = [['src.tasks.ActivityTask', name] for name in ('CoffeeTask', 'VineTask', 'RidingTask')]
     if combat:
-        tasks[:] = [['src.tasks.CombatTask', 'CombatTask']]
+        config['onetime_tasks'] = [*launch, battle]
+    elif activities:
+        config['onetime_tasks'] = [*launch, *events]
     else:
-        if activities:
-            tasks.clear()
-        # 入口不依赖目录扫描。各任务运行时仍由 OK 校验必需的模板。
-        for name in ('CoffeeTask', 'VineTask', 'RidingTask'):
-            tasks.append(['src.tasks.ActivityTask', name])
-        if not activities:
-            tasks.append(['src.tasks.CombatTask', 'CombatTask'])
-            tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
-            tasks.append(['src.tasks.HotelTask', 'HotelTask'])
-    if launcher:
-        tasks.insert(0, ['src.tasks.LauncherTask', 'LauncherTask'])
+        config['onetime_tasks'] = [
+            *launch, *tasks, *events, battle,
+            ['src.tasks.TrainingTask', 'TrainingTask'],
+            ['src.tasks.HotelTask', 'HotelTask'],
+        ]
+
+
+def startup_config(script):
+    """按启动模式准备任务和窗口配置。
+
+    参考 ok-nte@7b768a5 src/config.py 的 onetime_tasks（L237–242）。
+    SP 只给普通桌面 CLI 添加启动任务，避免操作子会话的宿主窗口。
+
+    Args:
+        script: 源码入口或打包程序的绝对路径，用于提权重启。
+
+    Returns:
+        dict | None: 应用配置。用户取消选窗时返回 None。
+
+    Raises:
+        RuntimeError: 子会话与所选启动模式冲突。
+    """
+    from ok.util.process import parse_arguments_to_map
+    from src.windows import (choose, configure, connect_child_session, ensure_task_admin,
+                             game_config, prepare_desktop)
+
+    def flag(name):
+        if name not in sys.argv:
+            return False
+        sys.argv.remove(name)
+        return True
+
+    child_session = flag('--child-session')
+    tools = flag('--tools')
+    diagnostic = os.getenv('OK_SP_GAME_EXE', '').strip()
+    if child_session and (tools or diagnostic):
+        raise RuntimeError('--child-session 不能与只读诊断入口同时使用')
+    if tools:
+        config = choose(tools=True)
+    elif diagnostic:
+        config = config_from_env()
+    else:
+        args = parse_arguments_to_map()
+        launcher = bool(args['task']) and not child_session
+        if child_session:
+            if args['headless']:
+                raise RuntimeError('--child-session 需要图形界面来显示 Child Session 页并启动子会话 agent')
+            config = connect_child_session()
+        elif launcher:
+            if sys.platform == 'win32':
+                ensure_task_admin(script)
+            prepare_desktop()
+            config = game_config()
+        else:
+            config = choose()
+        if config:
+            register_tasks(config, launcher=launcher, combat=flag('--combat'),
+                           activities=flag('--activities'))
+
+    if not config:
+        return None
+    configure(config)
+    from ok import ConfigOption
+    from ok.ui.qt.common.config import cfg, Language
+    config['global_configs'] = [ConfigOption(
+        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2},
+        description='重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
+        config_type={'红藤重试次数': {'min': 1, 'max': 5},
+                     '红藤重新识别次数': {'min': 1, 'max': 5},
+                     '红藤重试间隔（秒）': {'min': 1, 'max': 5}},
+    )]
+    if not Path(cfg.path).exists():
+        cfg.set_language(Language.CHINESE_SIMPLIFIED)
+    return config

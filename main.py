@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-from src.app import create_app, startup_config
+from src.config import startup_config
 
 
 def main():
@@ -15,9 +15,31 @@ def main():
     multiprocessing.freeze_support()
     script = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve()
     os.chdir(script.parent)
+    import pyappify
+    if pyappify.is_package_install():
+        pyappify.install_portable_launcher()
+    elif not Path('.git').exists() and not (os.getenv('PYAPPIFY_VERSION') or os.getenv('PYAPPIFY_APP_VERSION')):
+        os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
+
     config = startup_config(script)
-    if config:
-        create_app(config).start()
+    if not config:
+        return
+
+    import ok
+    from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
+
+    first = not Path(config['config_folder'], basic_options.name + '.json').exists()
+    app = ok.OK(config)
+    if config.get('child_session'):
+        from src.child_session_runtime import prepare_device_manager
+        prepare_device_manager(app.device_manager)
+    if first:
+        options = app.global_config.get_config(basic_options)
+        options['Start/Stop'] = 'None'
+        options['Auto Resize Game Window'] = False
+        options[CREATE_DESKTOP_SHORTCUT] = False
+        options[CREATE_START_MENU_SHORTCUT] = False
+    app.start()
 
 
 if __name__ == '__main__':

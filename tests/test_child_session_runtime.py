@@ -1,4 +1,5 @@
 """Offline tests for the host-side child-session driver. No real agent or desktop input."""
+import os
 import sys
 import tempfile
 import unittest
@@ -1409,57 +1410,35 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             self.assertNotIn('launcher_start', calls)
         self.assertTrue(any('多个白银之城启动器窗口' in str(item) for item in emitted))
 
-    def test_create_app_does_not_require_host_game_window_in_child_mode(self):
-        import importlib
-        main = importlib.import_module("main")
-        seen = {}
-        class App:
-            def __init__(self, config):
-                self.config = config
-                self.device_manager = SimpleNamespace(
-                    child_session_config=config.get("child_session"), interaction=None,
-                    capture_method=None, hwnd_window=None, _temp_capture=None,
-                    _temp_interaction=None, get_exe_path=lambda device: None)
-                self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"})
-        def fake_ok(config):
-            seen["config"] = config
-            from ok.child_session import host
-            seen["agent"] = host.agent_script()
-            return App(config)
-        basic = SimpleNamespace(name="ok-sp")
-        with patch("pyappify.is_package_install", return_value=True), \
-             patch("ok.OK", side_effect=fake_ok), patch("ok.ConfigOption"), \
-             patch("ok.util.GlobalConfig.basic_options", basic), \
-             patch("ok.util.GlobalConfig.CREATE_DESKTOP_SHORTCUT", "d"), \
-             patch("ok.util.GlobalConfig.CREATE_START_MENU_SHORTCUT", "m"), \
-             patch("ok.ui.qt.common.config.cfg", SimpleNamespace(path="exists")), \
-             patch("ok.ui.qt.common.config.Language", SimpleNamespace(CHINESE_SIMPLIFIED=1)), \
-             patch.object(Path, "exists", return_value=True):
-            app = main.create_app(build_config("x.exe", child_session=child_session_config()))
-        self.assertTrue(seen["agent"].endswith("child_session_agent.py"))
+    def test_main_child_session_flag_skips_host_window_discovery(self):
+        import main
+        from ok.child_session import host
+
+        app = Mock()
+        app.device_manager = SimpleNamespace(
+            child_session_config=child_session_config(), interaction=None,
+            capture_method=None, hwnd_window=None, _temp_capture=None,
+            _temp_interaction=None, get_exe_path=lambda device: None)
+        argv = ["main.py", "--child-session", "--activities"]
+        with (
+            patch.object(sys, "argv", argv),
+            patch.dict(os.environ, OK_SP_GAME_EXE=""),
+            patch("os.chdir"),
+            patch("pyappify.is_package_install", return_value=False),
+            patch("src.windows.choose", side_effect=AssertionError("must not choose host window")),
+            patch("ok.OK", return_value=app) as create,
+        ):
+            main.main()
+        config = create.call_args.args[0]
+        self.assertTrue(host.agent_script().endswith("child_session_agent.py"))
+        self.assertEqual(config["windows"]["capture_method"], ["ChildSession"])
+        self.assertIn(["src.tasks.ActivityTask", "CoffeeTask"], config["onetime_tasks"])
+        self.assertNotIn(["src.tasks.LauncherTask", "LauncherTask"], config["onetime_tasks"])
+        self.assertNotIn("--child-session", argv)
         self.assertEqual(app.device_manager._temp_capture, "ChildSession")
         self.assertEqual(app.device_manager._temp_interaction, "ChildSession")
         self.assertIs(app.device_manager.win_interaction_class, rt.ChildSessionAdapter)
-
-    def test_main_child_session_flag_skips_host_window_discovery(self):
-        import importlib
-        main = importlib.import_module("main")
-        argv = ["main.py", "--child-session", "--activities"]
-        launched = {}
-        class FakeApp:
-            def start(self):
-                launched["started"] = True
-        with patch.object(sys, "argv", argv), \
-             patch("pyappify.is_package_install", return_value=False), \
-             patch("src.windows.choose", side_effect=AssertionError("must not choose host window")), \
-             patch.object(main, "create_app", return_value=FakeApp()) as create:
-            with patch("os.chdir"):
-                main.main()
-        config = create.call_args.args[0]
-        self.assertEqual(config["windows"]["capture_method"], ["ChildSession"])
-        self.assertIn(["src.tasks.ActivityTask", "CoffeeTask"], config["onetime_tasks"])
-        self.assertNotIn("--child-session", sys.argv)
-        self.assertTrue(launched.get("started"))
+        app.start.assert_called_once_with()
 
     def test_install_provides_probe_and_monitor_list(self):
         import numpy as np

@@ -101,8 +101,6 @@ def configure(config):
     if config.get('child_session'):
         from src.child_session_runtime import install as install_child_session
         install_child_session()
-        config['windows']['interaction'] = [只读]
-        config['windows']['capture_method'] = ['ChildSession']
     win32_window.get_exe_by_hwnd = image_path
     config['windows'].setdefault('interaction', [只读])
 
