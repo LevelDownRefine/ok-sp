@@ -101,28 +101,20 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         logs.append(REJECT + reason)
         return View()
 
-    def target(key, action, dx, dy, width, height):
-        # 从唯一图标换算同帧按钮区域，仍由 estate_run.button 校验点击范围。
-        icon = icons[key]
-        h, w = image.shape[:2]
-        box = Box(icon.x + round(dx*w), icon.y + round(dy*h),
-                  round(width*w), round(height*h), icon.confidence, action)
-        boxes.append(box)
-        return box
-
     def result():
         if hud_only:
             return View(HOME) if 'estate_hud' in hits else View()
+        h, w = image.shape[:2]
         pages = hits & {'sp_estate', 'estate_city', 'estate_menu', 'estate_hud'}
         if len(pages) > 1:
             return reject(MARKER)
         if 'estate_hud' in pages:
             return View(HOME)
         if 'estate_menu' in pages:
-            target('estate_menu', CITY, 0.05104, 0.03889, 0.04115, 0.02593)
+            boxes.append(icons['estate_menu'].copy(name=CITY))
             return View(MENU)
         if 'estate_city' in pages:
-            target('estate_city', '地产', 0.01771, 0.06019, 0.02292, 0.02222)
+            boxes.append(icons['estate_city'].copy(y_offset=.046*h, name='地产'))
             return View(CITY)
         if 'sp_estate' not in pages:
             return reject(TITLE_MISSING)
@@ -151,7 +143,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
             minutes, seconds = timers[0]
             cd = int(minutes)*60 + int(seconds)
         if ready:
-            target('sp_income_ready', INCOME, 0.02187, 0.0, 0.05312, 0.02130)
+            boxes.append(icons['sp_income_ready'].copy(x_offset=.04*w, name=INCOME))
         panel = scan(42, 132, 442, 217)
 
         def recognize_line(x, y, r, b):
@@ -192,7 +184,8 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         claim = None
         rewards = EMPTY
         if 'reward' in icons:
-            preview = target('reward', BONUS, 0.01667, 0.0, 0.05729, 0.025)
+            preview = icons['reward'].copy(x_offset=.038*w, name=BONUS)
+            boxes.append(preview)
             y = round(preview.y + preview.height/2)
             rewards = tuple(numbers(scan(x, y+27, r, y+65, 3, True), x, y+26, r, y+66)
                             for x, r in ((211, 302), (337, 379)))

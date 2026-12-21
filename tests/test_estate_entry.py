@@ -1228,11 +1228,13 @@ class InspectRejectionTests(unittest.TestCase):
         try:
             import cv2
             import numpy as np
+            from ok import Box
             from src.estate_reader import inspect
         except ModuleNotFoundError as error:
             if error.name not in ('numpy', 'cv2', 'ok'):
                 raise
             raise unittest.SkipTest(f'需要本机 OK 识别环境：{error.name}')
+        cls.Box = Box
         cls.cv2, cls.np, cls.inspect = cv2, np, staticmethod(inspect)
 
     def shape(self, region):
@@ -1266,8 +1268,7 @@ class InspectRejectionTests(unittest.TestCase):
     def check(self, hits, *, image=None, timer=(), rates=True):
         icons = {'sp_auto_hud_h' if name == 'hud' else 'sp_auto_estate_' + name for name in hits}
         def match(_image, key, **kwargs):
-            x, y = (38, 438) if key.endswith('_reward') else (277, 103)
-            return [SimpleNamespace(x=x, y=y, height=27, confidence=.99)]
+            return [self.Box(38, 438, 27, 27) if key.endswith('_reward') else self.Box(277, 103, 35, 23)]
 
         features = SimpleNamespace(check_size=lambda _: True, feature_exists=icons.__contains__,
                                    find_feature=match)
@@ -1292,13 +1293,12 @@ class InspectRejectionTests(unittest.TestCase):
         from src.estate_run import button
         for page, keys, action, point in (
             (HOME, ('hud',), None, None),
-            (MENU, ('menu',), CITY, (452, 601)),
-            (CITY, ('city_entry',), '地产', (518, 588)),
+            (MENU, ('menu',), CITY, (344, 574)),
+            (CITY, ('city_entry',), '地产', (500, 588)),
         ):
             with self.subTest(page=page):
                 hits = {'sp_auto_hud_h'} if page == HOME else {'sp_auto_estate_' + key for key in keys}
-                x, y = (314, 545) if page == MENU else (462, 511)
-                icon = SimpleNamespace(x=x, y=y, confidence=.99)
+                icon = self.Box(314, 545, 61, 59) if page == MENU else self.Box(462, 511, 77, 54)
                 features = SimpleNamespace(
                     check_size=lambda _: True, feature_exists=hits.__contains__,
                     find_feature=lambda *args, **kwargs: [icon])
@@ -1321,8 +1321,8 @@ class InspectRejectionTests(unittest.TestCase):
         self.assertEqual((view.page, view.amount, view.rate, view.stage), (ESTATE, (33, 0), (1, 0), 1))
         self.assertTrue(view.ready)
         self.assertFalse(view.milestone_ready)
-        self.assertEqual(button(BONUS, boxes), (125, 452))
-        self.assertEqual(button(INCOME, boxes), (370, 114))
+        self.assertEqual(button(BONUS, boxes), (124, 452))
+        self.assertEqual(button(INCOME, boxes), (372, 114))
         view, reason, boxes = self.check(self.BASE | {'cooldown'}, timer=['04:54'])
         self.assertEqual((view.page, view.cooldown, reason), (ESTATE, 294, None))
         self.assertIsNone(button(INCOME, boxes))
@@ -1332,7 +1332,7 @@ class InspectRejectionTests(unittest.TestCase):
         self.assertEqual((view.page, reason), (ESTATE, None))
         self.assertTrue(view.ready)
         self.assertIsNone(view.milestone_ready)
-        self.assertEqual(estate_run.button(INCOME, boxes), (370, 114))
+        self.assertEqual(estate_run.button(INCOME, boxes), (372, 114))
         self.assertIsNone(estate_run.button(estate_run.BONUS, boxes))
 
     def test_each_rejection_category(self):
