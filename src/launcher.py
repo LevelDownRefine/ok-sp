@@ -247,47 +247,56 @@ def enter_game(interaction, task, *, already_running):
             if not _title_entry_snapshot(next_frame(), task):
                 raise RuntimeError("登录画面已变化，取消点击")
 
+        # 只有 WindowTemporarilyBlocked 可在原窗口恢复后继续；F10、用户接管、窗口身份
+        # 变化等其他异常直接向外抛出。暂停与恢复沿用同一截止时间和点击次数。
         while time.monotonic() < deadline:
             try:
                 driver.check()
+                if paused:
+                    paused = False
+                    task.sleep(3)
+                    continue
+                frame = next_frame()
+                # 游戏已运行时，仅在标题页进入登录流程。
+                if already_running:
+                    if not _title_entry_snapshot(frame, task):
+                        return
+                    already_running = False
+                page = _task_start_page(frame, task)
+                if page and page == previous:
+                    driver.check()
+                    task.log_info(f"已确认游戏页面 {page}")
+                    return
+                previous = page
+                if (
+                    not page
+                    and attempts < 2
+                    and time.monotonic() >= retry_at
+                    and _title_entry_snapshot(frame, task)
+                ):
+                    task.log_info("识别到标题页，等待 3 秒复核")
+                    task.sleep(3)
+                    driver.check()
+                    if not _title_entry_snapshot(next_frame(), task):
+                        continue
+                    # 先计次：点击中途失焦时无法确认是否已派发，不立即补点。
+                    attempts += 1
+                    try:
+                        driver.click_client("title_entry", TITLE_ENTRY_CENTER, guard)
+                    except WindowTemporarilyBlocked:
+                        task.log_info("进入点击期间失焦，无法确认是否已发出，不立即补点")
+                        raise
+                    finally:
+                        retry_at = time.monotonic() + 10
+                    task.log_info(f"已发送第 {attempts} 次进入点击，等待大世界或主菜单")
             except WindowTemporarilyBlocked:
                 if not paused:
                     task.log_info("登录期间暂时失焦，等待原游戏窗口恢复")
                 paused = True
+                # 失焦前的识别作废，恢复后重新核对窗口并取新帧。
                 previous = None
                 task.sleep(1)
                 continue
-            if paused:
-                paused = False
-                task.sleep(3)
-                continue
-            frame = next_frame()
-            # 游戏已运行时，仅在标题页进入登录流程。
-            if already_running:
-                if not _title_entry_snapshot(frame, task):
-                    return
-                already_running = False
-            page = _task_start_page(frame, task)
-            if page and page == previous:
-                driver.check()
-                task.log_info(f"已确认游戏页面 {page}")
-                return
-            previous = page
-            if (
-                not page
-                and attempts < 2
-                and time.monotonic() >= retry_at
-                and _title_entry_snapshot(frame, task)
-            ):
-                task.log_info("识别到标题页，等待 3 秒复核")
-                task.sleep(3)
-                driver.check()
-                if not _title_entry_snapshot(next_frame(), task):
-                    continue
-                driver.click_client("title_entry", TITLE_ENTRY_CENTER, guard)
-                attempts += 1
-                retry_at = time.monotonic() + 10
-                task.log_info(f"已发送第 {attempts} 次进入点击，等待大世界或主菜单")
             task.sleep(1)
         raise RuntimeError("未确认大世界或主菜单，请检查登录或加载状态")
     finally:
