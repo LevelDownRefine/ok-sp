@@ -41,6 +41,8 @@ VINE_CONFIG = {'总超时（秒）': 900, '末关额外次数': 0, '当前关为
 VINE_FORCED = {'领取次数': 0, '使用秘密线索升级牌型': False}
 # 素材时间上限（秒）。超出时时间戳精度不足以区分帧，任务总超时也会失效。
 MAX_SECONDS = 24 * 3600
+# 真实驱动点击的按下时长（child_session_runtime / estate_live 的 down_time）。
+CLICK_HOLD = .06
 # 清单中最近用过的已解码图片数（1080p 每张约 6 MB）。
 MANIFEST_CACHE = 4
 
@@ -214,6 +216,7 @@ class Capture:
         if self._pending is None:
             raise ReplayError('所选时间段内没有可用帧')
         self.clock = Clock(self._pending[1])
+        self.first_image = self._pending[2]
         self.current = (self._pending[0], self._pending[1])
         self.read = self.skipped = 0
         self._last = self._pending[1]
@@ -295,6 +298,7 @@ class Native:
         self.clock.sleep(.045 if action == 'activity_hand' and y in (780, 938, 965) else .09)
         guard()
         self.last_action = self.recorder.add('action', action.removeprefix('activity_'), f'@{x},{y}', merge=False)
+        self.clock.sleep(CLICK_HOLD)  # 两种真实驱动都按住 0.06 秒再松开
         return True
 
     def activity_keys(self, keys, seconds, guard, release_when=None):
@@ -338,7 +342,10 @@ def run_vine(frames, features, *, config=None, text=None):
             native.last_action['detail'] = f"{value} {native.last_action['detail']}"
             native.last_action = None
 
+    # 回放不加载 OCR 模型。给出「读不到文字」的 ocr，使业务代码按实机 OCR 无结果时的规则处理
+    # （如手牌分数未确认时不出牌），而不是走无 OCR 的离线兼容分支。
     task = NS(executor=executor, next_frame=capture.next_frame, info_set=info_set, sleep=capture.clock.sleep,
+              ocr=lambda *args, **kwargs: [],
               vine_retry={}, config={**VINE_CONFIG, **(config or {}), **VINE_FORCED})
 
     def make_player():
@@ -354,20 +361,33 @@ def run_vine(frames, features, *, config=None, text=None):
 
     # 领取与商店记录只用内存替身；领取次数固定为 0，不会进入领奖。
     journal = NS(assert_clear=lambda: None, has_pending=lambda: False)
+    templates = ['sp_auto_'+k for k in vine.NEEDS]
+    _check_templates(features, capture.first_image, templates)
     with acquire_window_lease() as lease, \
             patch.object(activities, 'monotonic', capture.clock.monotonic), \
             patch.object(activity_nav, 'monotonic', capture.clock.monotonic), \
             patch.object(activities, 'sleep', capture.clock.sleep), \
             (patch.object(vine, '_text', side_effect=text) if text else nullcontext()):
         try:
-            status = activities.run_activity(task, native, lease, journal, 'vine', make_player,
-                                             ['sp_auto_'+k for k in vine.NEEDS])
+            status = activities.run_activity(task, native, lease, journal, 'vine', make_player, templates)
             recorder.add('stop', 'result', str(status), merge=False)
         except MaterialEnd:
             recorder.add('end', '', '', merge=False)
         except RuntimeError as error:
+            if str(error).startswith('缺少活动识别模板'):
+                raise ReplayError('识别模板不可用：' + str(error)) from None
             recorder.add('stop', 'error', str(error), merge=False)
     return recorder, capture
+
+
+def _check_templates(features, image, templates):
+    """回放开始前核对模板与画面尺寸。失败属于环境问题（退出码 2），不是业务上的停止，不能当作对照基线。"""
+    try:
+        ready = bool(features.check_size(image)) and all(features.feature_exists(k) for k in templates)
+    except Exception as error:
+        raise ReplayError(f'识别模板不可用：检查模板时出错（{type(error).__name__}）') from None
+    if not ready:
+        raise ReplayError('识别模板不可用：缺少红藤模板或画面尺寸不符，请用完整的仓库或安装目录运行')
 
 
 def run_combat(frames, features, config):
@@ -562,8 +582,21 @@ def main(argv=None, *, features=None, text=None):
         return 2
     finally:
         ok_log.disabled = was_disabled
-    print(json.dumps(result, ensure_ascii=False, indent=1))
+    _emit(json.dumps(result, ensure_ascii=False, indent=1))
     return 1 if expected is not None and not result['matched'] else 0
+
+
+def _emit(text):
+    """摘要一律以 UTF-8 写出。Windows 管道的标准输出常为 cp1252/cp936，-I 下 PYTHONIOENCODING 不生效，
+    直接 print 中文会 UnicodeEncodeError；ok-script 又把未捕获异常写进日志，表现为退出码 1、标准错误为空。"""
+    stream = sys.stdout
+    buffer = getattr(stream, 'buffer', None)
+    if buffer is None:  # StringIO 等文本流
+        stream.write(text + '\n')
+        return
+    stream.flush()
+    buffer.write((text + '\n').encode('utf-8'))
+    buffer.flush()
 
 
 if __name__ == '__main__':

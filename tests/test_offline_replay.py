@@ -42,6 +42,27 @@ def scene_id(frame):
     return int(round((float(frame[STAMP].mean()) - 40) / 20))
 
 
+def video_backend():
+    """当前 OpenCV 能否写出并读回一段 MJPG/AVI。Windows CI 的 ok-opencv-minimal 不带视频模块。"""
+    if not all(callable(getattr(cv2, n, None)) for n in ('VideoCapture', 'VideoWriter', 'VideoWriter_fourcc')):
+        return False
+    with tempfile.TemporaryDirectory() as path:
+        video = str(Path(path, 'probe.avi'))
+        writer = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*'MJPG'), 10, (64, 64))
+        try:
+            if not writer.isOpened():
+                return False
+            for _ in range(2):
+                writer.write(np.zeros((64, 64, 3), np.uint8))
+        finally:
+            writer.release()
+        capture = cv2.VideoCapture(video)
+        try:
+            return bool(capture.isOpened() and capture.read()[0])
+        finally:
+            capture.release()
+
+
 def read_rows(path):
     with open(path, encoding='utf-8', newline='') as stream:
         return list(csv.DictReader(stream))
@@ -253,7 +274,7 @@ class VineReplayTests(unittest.TestCase):
             case.run('--events', str(events))
             text += events.read_text(encoding='utf-8')
             self.assertEqual(sorted(p.name for p in Path(path).iterdir()), ['events.csv'])
-        for secret in (case.tmp.name, 'frames.csv', '.png', '我方', '1200', '8000', 'jY', 'aR'):
+        for secret in (case.tmp.name, 'frames.csv', '.png', '我方', '对方', '1200', ',8000', 'jY', 'aR'):
             self.assertNotIn(secret, text)
 
     def test_audit_hook_sees_no_input_network_subprocess_or_stray_files(self):
@@ -370,8 +391,13 @@ class MaterialTests(unittest.TestCase):
             cases['wrong size'] = (['vine', str(small)], '1920×1080')
             video = folder / 'v.mp4'
             video.write_bytes(b'\0' * 64)
-            cases['video without client'] = (['vine', str(video)], '--client')
-            cases['undecodable video'] = (['vine', str(video), '--client', '0', '0', '1920', '1080'], '录像无法完整解码')
+            # 有视频解码后端时核对 --client 与损坏录像两个分支；没有时（如 Windows CI 的 ok-opencv-minimal）
+            # 两种输入都应先给出缺少视频解码功能的提示。
+            backend = video_backend()
+            cases['video without client'] = (['vine', str(video)],
+                                             '--client' if backend else '缺少视频解码功能')
+            cases['undecodable video'] = (['vine', str(video), '--client', '0', '0', '1920', '1080'],
+                                          '录像无法完整解码' if backend else '缺少视频解码功能')
             cases['other file'] = (['vine', str(folder / 'a.png')], '录像、图片目录或清单')
             cases['range'] = (['vine', str(manifest), '--start', '3', '--end', '2'], '起止时间')
             for name, (argv, message) in cases.items():
@@ -724,6 +750,74 @@ class ReviewFollowUpTests(unittest.TestCase):
         result = json.loads(out)
         self.assertEqual((result['source'], actions(result)), ('video', [ROUND_WIN]))
         self.assertEqual(result['outcome']['kind'], 'end')
+
+
+@unittest.skipIf(replay is None, '需要 NumPy 和 OpenCV')
+class PullRequestReviewTests(unittest.TestCase):
+    """PR #111 维护者与 Codex 审查后的回归。"""
+
+    def test_json_reaches_a_non_utf8_console_as_utf8(self):
+        # Windows CI：-I 忽略 PYTHONIOENCODING，管道标准输出为 cp1252/cp936，中文 JSON 编码失败；
+        # ok-script 又把未捕获异常改记到日志（标准输出），于是退出码 1 且标准错误为空。
+        with tempfile.TemporaryDirectory() as path:
+            manifest = write_manifest(path, {'plain': stamp(np.zeros((1080, 1920, 3), np.uint8), 0)},
+                                      [('plain', 0, 1)])
+            code = ("import io, sys; sys.path.insert(0, sys.argv[1]); "
+                    "sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='cp1252'); "
+                    "from tools import offline_replay as r; from tests.test_vine_redeal import Features, BLANK; "
+                    "sys.exit(r.main(['vine', sys.argv[2]], features=Features(lambda f: BLANK)))")
+            done = subprocess.run([sys.executable, '-I', '-c', code, str(replay.ROOT), str(manifest)],
+                                  capture_output=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', 'replace')[-2000:])
+        result = json.loads(done.stdout.decode('utf-8'))
+        self.assertEqual(result['frame_unit'], '解码帧序号，从 0 起')
+
+    def test_complete_hand_without_ocr_is_not_played(self):
+        # 默认命令行不接 OCR：与实机 OCR 读不出文字时一样，分数未确认的手牌不点选。
+        case = VineReplay(self, [('hand0', 0, 8)])
+        self.addCleanup(case.close)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(Strategy, 'decide', lambda self, *a: CHOICE), redirect_stdout(out), redirect_stderr(err):
+            code = replay.main(['vine', str(case.manifest)], features=Features(vine_scene))
+        self.assertEqual(code, 0, err.getvalue())
+        result = json.loads(out.getvalue())
+        self.assertEqual(result['actions'], [])
+        self.assertIn('我方或对方分数未确认', result['outcome']['detail'])
+
+    def test_click_hold_advances_the_clock_at_60_fps(self):
+        executor = NS(_last_frame_time=0)
+        frames = [(i, round(i / 60, 6), np.zeros((2, 2, 3), np.uint8)) for i in range(30)]
+        capture = replay.Capture(iter(frames), executor)
+        native = replay.Native(replay.Recorder(lambda: capture.current), capture.clock, NS(hwnd=1))
+        native.click_client('activity_round_win', (971, 961), lambda: capture.next_frame())
+        # 落位复核读到 0.1 秒（第 6 帧）后点击；按下 0.06 秒，下一帧不早于 0.16 秒，即第 10 帧。
+        self.assertEqual(native.recorder.events[-1]['frame'], 6)
+        capture.next_frame()
+        self.assertEqual(capture.current[0], 10)
+
+    def test_template_or_size_failures_are_errors_not_baselines(self):
+        class Missing(Features):
+            def feature_exists(self, name):
+                return name != 'sp_auto_vine_notice'
+
+        class BadSize(Features):
+            def check_size(self, frame):
+                return False
+
+        class Broken(Features):
+            def check_size(self, frame):
+                raise RuntimeError('FeatureSet 尺寸检查失败')
+        case = VineReplay(self, [('hand0', 0, 1)])
+        self.addCleanup(case.close)
+        for features in (Missing(vine_scene), BadSize(vine_scene), Broken(vine_scene)):
+            with self.subTest(type(features).__name__), tempfile.TemporaryDirectory() as path:
+                events = Path(path, 'events.csv')
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = replay.main(['vine', str(case.manifest), '--events', str(events)], features=features)
+                self.assertEqual((code, out.getvalue()), (2, ''))
+                self.assertIn('识别模板', err.getvalue())
+                self.assertFalse(events.exists())
 
 
 if __name__ == '__main__':
