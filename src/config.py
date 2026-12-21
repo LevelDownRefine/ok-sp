@@ -98,9 +98,6 @@ def config_from_env() -> dict:
 def register_tasks(config, *, combat=False, activities=False):
     """按所选模式设置一次性任务，保留原有编号与只读诊断列表。
 
-    参考 ok-nte@7b768a5 src/config.py L237 和 ok-end-field@cab6e298
-    src/config.py L138 的 onetime_tasks。SP 还支持独立战斗和活动列表。
-
     Args:
         config: 将要传给 OK 的配置。
         combat: 仅注册战斗任务，优先于活动模式。
@@ -135,6 +132,13 @@ def startup_config(script: Path) -> dict | None:
     Raises:
         RuntimeError: 子会话与诊断模式或无界面模式冲突。
     """
+    os.chdir(script.parent)
+    import pyappify
+    if pyappify.is_package_install():
+        pyappify.install_portable_launcher()
+    elif not Path('.git').exists() and not (os.getenv('PYAPPIFY_VERSION') or os.getenv('PYAPPIFY_APP_VERSION')):
+        os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
+
     from src.windows import choose, ensure_task_admin, game_config
     child_session = '--child-session' in sys.argv
     if child_session:
@@ -172,16 +176,17 @@ def startup_config(script: Path) -> dict | None:
     return config
 
 
-def configure_app(config: dict) -> None:
+def configure_app(config: dict) -> bool:
     """为当前配置注册全局选项并设置首次运行语言。
-
-    参考 ok-nte@7b768a5 src/config.py L112 和 ok-end-field@cab6e298
-    src/config.py L58 的 global_configs。延迟导入以支持离线测试。
 
     Args:
         config: 传给 OK 的配置，原地更新。
+
+    Returns:
+        是否首次运行。必须在 OK 创建基础配置文件之前判断。
     """
     from ok import ConfigOption
+    from ok.util.GlobalConfig import basic_options
     from ok.ui.qt.common.config import cfg, Language
 
     config['global_configs'] = [ConfigOption(
@@ -193,3 +198,19 @@ def configure_app(config: dict) -> None:
     )]
     if not Path(cfg.path).exists():
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
+    return not Path(config['config_folder'], basic_options.name + '.json').exists()
+
+
+def apply_first_run_defaults(app) -> None:
+    """仅在首次运行时设置快捷键、窗口大小和快捷方式选项。
+
+    Args:
+        app: 已初始化全局配置的 OK 实例。
+    """
+    from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
+
+    options = app.global_config.get_config(basic_options)
+    options['Start/Stop'] = 'None'
+    options['Auto Resize Game Window'] = False
+    options[CREATE_DESKTOP_SHORTCUT] = False
+    options[CREATE_START_MENU_SHORTCUT] = False

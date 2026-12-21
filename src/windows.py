@@ -102,7 +102,6 @@ def focus_game(hwnd):
 def install_startup_patches(config):
     """在创建 OK 实例前安装窗口查询和子会话适配。
 
-    参考 ok-end-field@cab6e298 src/patches/startup_patches.py L6–62。
     WGC 兼容判断必须在本模块导入 OK 截图组件前安装。GUI 的 start_device
     依赖控制器实例，仍由 Preview.on_show_main_window 安装。
 
