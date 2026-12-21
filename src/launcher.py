@@ -188,12 +188,12 @@ def game_geometry():
     if window and not restore(window[0]):
         _, _, width, height = win32gui.GetClientRect(window[0])
         if min(width, height) > 200:
-            return window[0], width, height
+            return window, width, height
     return None
 
 
 def connect_task(sleep):
-    from src.windows import connect_game
+    from src.windows import bind_game
 
     running = game_running()
     if not running:
@@ -207,7 +207,7 @@ def connect_task(sleep):
             previous = current
             stable_since = time.monotonic()
         if current and (running or time.monotonic() - stable_since >= 8):
-            return connect_game(), running
+            return bind_game(current[0]), running
         sleep(1)
     raise RuntimeError("等待白银之城窗口超时，未重复点击启动器")
 
@@ -290,13 +290,3 @@ def enter_game(interaction, task, *, already_running):
         monitors = driver.hwnd_window.visible_monitors
         if driver in monitors:
             monitors.remove(driver)
-
-
-def wait_for_capture(executor):
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        executor.check_enabled()
-        if executor.interaction is not None and executor.connected():
-            return
-        time.sleep(0.1)
-    raise RuntimeError("等待游戏截图连接超时，未发送输入")

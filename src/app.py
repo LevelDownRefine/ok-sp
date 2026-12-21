@@ -46,40 +46,40 @@ def startup_config(script):
     import pyappify
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()
-    from src.windows import choose
-    child_session = '--child-session' in sys.argv
+    from ok.util.process import parse_arguments_to_map
+    from src.windows import (choose, connect_child_session, ensure_task_admin,
+                             game_config, prepare_desktop)
+
+    def flag(name):
+        if name not in sys.argv:
+            return False
+        sys.argv.remove(name)
+        return True
+
+    child_session = flag('--child-session')
+    tools = flag('--tools')
+    diagnostic = os.getenv('OK_SP_GAME_EXE', '').strip()
+    if child_session and (tools or diagnostic):
+        raise RuntimeError('--child-session 不能与只读诊断入口同时使用')
+    if tools:
+        return choose(tools=True)
+    if diagnostic:
+        return config_from_env()
+
+    args = parse_arguments_to_map()
+    launcher = bool(args['task']) and not child_session
     if child_session:
-        sys.argv.remove('--child-session')
-        if '--tools' in sys.argv or os.getenv('OK_SP_GAME_EXE', '').strip():
-            raise RuntimeError('--child-session 不能与只读诊断入口同时使用')
-        if '-h' in sys.argv or '--headless' in sys.argv:
+        if args['headless']:
             raise RuntimeError('--child-session 需要图形界面来显示 Child Session 页并启动子会话 agent')
-    if '--tools' in sys.argv:
-        sys.argv.remove('--tools')
-        config = choose(tools=True)
-    elif os.getenv('OK_SP_GAME_EXE', '').strip():
-        config = config_from_env()
-    else:
-        task = '-t' in sys.argv or '--task' in sys.argv or any(
-            arg.startswith('--task=') for arg in sys.argv)
-        if task and not child_session and sys.platform == 'win32':
-            from src.windows import ensure_task_admin
+        config = connect_child_session()
+    elif launcher:
+        if sys.platform == 'win32':
             ensure_task_admin(script)
-        combat = '--combat' in sys.argv
-        if combat:
-            sys.argv.remove('--combat')
-        activities = '--activities' in sys.argv
-        if activities:
-            sys.argv.remove('--activities')
-        if child_session:
-            from src.windows import connect_child_session
-            config = connect_child_session()
-        elif task:
-            from src.windows import launcher_config
-            config = launcher_config()
-        else:
-            config = choose()
-        if config:
-            register_tasks(config, launcher=task and not child_session,
-                           combat=combat, activities=activities)
+        prepare_desktop()
+        config = game_config()
+    else:
+        config = choose()
+    if config:
+        register_tasks(config, launcher=launcher, combat=flag('--combat'),
+                       activities=flag('--activities'))
     return config

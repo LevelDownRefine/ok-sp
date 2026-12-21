@@ -19,10 +19,12 @@ class DistributionTests(TestCase):
         for flags, names in [
                 ({}, ['DailyUnifiedTask', 'GameEstateTask', *activities, 'CombatTask', 'TrainingTask', 'HotelTask']),
                 ({'activities':True}, activities), ({'combat':True}, ['CombatTask'])]:
-            config = build_config('test.exe')
-            with patch.object(Path, 'glob', return_value=iter(())):
-                register_tasks(config, **flags)
-            self.assertEqual([name for _, name in config['onetime_tasks']], names)
+            for launcher in (False, True):
+                config = build_config('test.exe')
+                with patch.object(Path, 'glob', return_value=iter(())):
+                    register_tasks(config, launcher=launcher, **flags)
+                expected = ['LauncherTask', *names] if launcher else names
+                self.assertEqual([name for _, name in config['onetime_tasks']], expected)
         tools = build_config('test.exe', diagnostics=True)
         expected = list(tools['onetime_tasks'])
         register_tasks(tools)

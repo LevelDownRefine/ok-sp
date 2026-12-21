@@ -106,24 +106,27 @@ def connect_child_session():
     return config
 
 
-def launcher_config():
+def game_config(title=''):
     from src.config import build_config, GAME_CLASS, GAME_EXE
-    prepare_desktop()
-    config = build_config(GAME_EXE, GAME_CLASS)
+    config = build_config(GAME_EXE, GAME_CLASS, title)
     config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
     return config
+
+
+def bind_game(window):
+    from src.estate_live import bind
+    hwnd, title, _, path = window
+    bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
+    return title
 
 
 def connect_game(*, diagnostics=False):
     from src.config import build_config, game_window, GAME_CLASS
-    from src.estate_live import bind
-    hwnd, title, exe, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
+    window = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
     if diagnostics:
+        _, title, exe, _ = window
         return build_config(exe, GAME_CLASS, title, diagnostics=True)
-    bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
-    config = build_config(exe, GAME_CLASS, title)
-    config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
-    return config
+    return game_config(bind_game(window))
 
 
 def choose(tools=False):

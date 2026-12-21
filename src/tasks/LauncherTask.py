@@ -2,8 +2,8 @@
 
 from ok import BaseTask
 
-from src.launcher import connect_task, enter_game, wait_for_capture
-from src.windows import focus_game, 地产前台键鼠
+from src.launcher import connect_task, enter_game
+from src.windows import focus_game, game_config
 
 
 class LauncherTask(BaseTask):
@@ -15,11 +15,14 @@ class LauncherTask(BaseTask):
 
     def run(self):
         try:
-            config, running = connect_task(self.sleep)
-            # ensure_capture 接受单个截图方式和交互类，区别于应用的候选列表。
-            config["windows"].update(capture_method="WGC", interaction=地产前台键鼠)
-            self.ensure_capture(config)
-            wait_for_capture(self.executor)
+            title, running = connect_task(self.sleep)
+            # OK 初始化用候选列表，切换截图时使用具体的截图方式和交互类。
+            window = game_config(title)["windows"]
+            for key in ("capture_method", "interaction"):
+                window[key] = window[key][0]
+            self.ensure_capture({"windows": window})
+            if self.executor.next_frame(time_out=10) is None:
+                raise RuntimeError("等待游戏截图超时，未发送输入")
             interaction = self.executor.interaction
             hwnd = interaction.capture.hwnd_window.hwnd
             self.log_info(f"游戏截图已连接，切换前台 hwnd={hwnd}")
