@@ -192,12 +192,9 @@ def game_geometry():
     return None
 
 
-def connect_task(sleep):
+def wait_for_game(sleep, *, running):
     from src.windows import bind_game
 
-    running = game_running()
-    if not running:
-        start_game(sleep)
     deadline = time.monotonic() + (120 if running else 600)
     stable_since = None
     previous = None
@@ -207,7 +204,7 @@ def connect_task(sleep):
             previous = current
             stable_since = time.monotonic()
         if current and (running or time.monotonic() - stable_since >= 8):
-            return bind_game(current[0]), running
+            return bind_game(current[0])
         sleep(1)
     raise RuntimeError("等待白银之城窗口超时，未重复点击启动器")
 

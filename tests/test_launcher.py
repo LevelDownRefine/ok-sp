@@ -14,6 +14,31 @@ from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
 
 class LauncherTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "需要 Windows 和 OK 运行库")
+    def test_window_retry_does_not_start_game_twice(self):
+        from src.tasks import LauncherTask as module
+
+        executor = Mock(paused=False)
+        executor.exit_event.wait.return_value = False
+        task = module.LauncherTask(executor, Mock())
+        with (
+            patch.object(module, "game_running", return_value=False),
+            patch.object(module, "start_game") as start,
+            patch.object(module, "wait_for_game", return_value="SilverPalace "),
+            patch.object(module, "focus_game"),
+            patch.object(module, "enter_game") as enter,
+            patch.object(task, "log_info"),
+            patch.object(
+                task,
+                "ensure_capture",
+                side_effect=[Exception("Cannot find window"), None],
+            ),
+        ):
+            task.run()
+        start.assert_called_once()
+        enter.assert_called_once()
+        executor.sleep.assert_not_called()
+
     def test_running_game_skips_launcher(self):
         with (
             patch.object(launcher, "game_running", return_value=True),
