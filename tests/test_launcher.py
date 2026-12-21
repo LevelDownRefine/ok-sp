@@ -106,7 +106,11 @@ class LauncherTests(unittest.TestCase):
                         "_registered_paths",
                         return_value=[path] if source == "registry" else [],
                     ),
-                    patch.object(launcher, "_official", return_value=False) as verify,
+                    patch.object(
+                        launcher,
+                        "verify_launcher",
+                        side_effect=RuntimeError("invalid signature"),
+                    ) as verify,
                     self.assertRaises(RuntimeError),
                 ):
                     launcher.launcher_path()

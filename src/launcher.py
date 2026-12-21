@@ -4,6 +4,7 @@
 https://github.com/BnanZ0/ok-nte/blob/7b768a5/src/tasks/onetime/LauncherTask.py
 """
 
+import json
 import logging
 import os
 import subprocess
@@ -15,6 +16,9 @@ from src.config import GAME_EXE, game_window
 
 
 LOG = logging.getLogger(__name__)
+# 来自本机通过 Authenticode 验证的 SilverPalace Launcher.exe。
+OFFICIAL_SIGNERS = {"F995197F1C229ECB7C19EB75D1C1B9093633A61F"}
+LAUNCHER_PRODUCT = "SilverPalace Launcher"
 CACHE = Path("configs/official_launcher.txt")
 UNINSTALL_KEY = (
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SilverPalaceLauncherCN"
@@ -76,48 +80,60 @@ def _valid_path(path):
     )
 
 
-def _official(path):
-    """校验启动器的签名、发布者和产品名。
+def verify_launcher(path: Path) -> None:
+    """校验启动器签名、签名证书指纹和产品名。
 
-    这是 SP 额外的保护，上游 _is_launcher_exe_path（L761–764）不含此校验。
+    参考 AliceJump/ok-end-field 的 verify_launcher，仅信任白银之城的证书。
+    https://github.com/AliceJump/ok-end-field/blob/cab6e2983e24ff3a1cc085d0037d48a7bf0b7579/src/core/official_launcher.py#L106-L143
 
     Args:
-        path: 准备执行的启动器路径。
+        path: 待执行的启动器绝对路径。
 
-    Returns:
-        bool: 是否通过校验。核验失败或超时返回 False。
+    Raises:
+        RuntimeError: 无法取得签名信息、签名无效或产品身份不匹配。
     """
-    # 自动发现的路径可能来自用户可写的注册表或缓存。
     script = """
     $ErrorActionPreference = 'Stop'
-    $file = Get-Item -LiteralPath $env:SP_LAUNCHER_CHECK
-    $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
-    if ($sig.Status -ne 'Valid' -or $file.VersionInfo.ProductName -ne 'SilverPalace Launcher' -or
-        $sig.SignerCertificate.Subject -notmatch 'SERIALNUMBER=91310104MA7GFL126H(,|$)') { exit 1 }
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+    $sig = Get-AuthenticodeSignature -LiteralPath $env:SP_LAUNCHER_CHECK
+    $product = (Get-Item -LiteralPath $env:SP_LAUNCHER_CHECK).VersionInfo.ProductName
+    @{status=[int]$sig.Status; signer=$sig.SignerCertificate.Thumbprint; product=$product} | ConvertTo-Json -Compress
     """
-    shell = (
-        Path(os.environ["SystemRoot"])
-        / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    )
-    # 避免 Windows PowerShell 加载 pwsh 的不兼容模块。
-    env = os.environ.copy()
-    env.pop("PSMODULEPATH", None)
-    env["SP_LAUNCHER_CHECK"] = str(path)
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0"
     try:
         result = subprocess.run(
-            [str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
-            env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            [
+                str(shell / "powershell.exe"),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ],
+            env={
+                **os.environ,
+                "SP_LAUNCHER_CHECK": str(path),
+                "PSModulePath": str(shell / "Modules"),
+            },
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
             timeout=15,
-            check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        LOG.warning("无法核验启动器 %s: %s", path, exc)
-        return False
-    if result.returncode:
-        LOG.warning("启动器签名或产品身份不匹配 %s", path)
-        return False
-    return True
+        signature = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError(f"无法核验启动器 {path}") from exc
+    if (
+        not isinstance(signature, dict)
+        or signature.get("status", -1) != 0
+        or str(signature.get("signer", "")).upper() not in OFFICIAL_SIGNERS
+    ):
+        raise RuntimeError(f"启动器签名无效或证书不受信任：{path}")
+    if (
+        str(signature.get("product", "")).strip().casefold()
+        != LAUNCHER_PRODUCT.casefold()
+    ):
+        raise RuntimeError(f"启动器产品名不匹配：{path}")
 
 
 def _cache_path(path):
@@ -150,16 +166,19 @@ def launcher_path():
         path = Path(override)
         if not _valid_path(path):
             raise RuntimeError("OK_SP_LAUNCHER_PATH 必须指向官方启动器的完整路径")
-        if not _official(path):
-            raise RuntimeError(
-                "OK_SP_LAUNCHER_PATH 指定的启动器未通过签名或产品身份验证"
-            )
+        verify_launcher(path)
         return path
 
     for path in dict.fromkeys(_registered_paths()):
-        if _valid_path(path) and _official(path):
-            _cache_path(path)
-            return path
+        if not _valid_path(path):
+            continue
+        try:
+            verify_launcher(path)
+        except RuntimeError as exc:
+            LOG.warning("%s", exc)
+            continue
+        _cache_path(path)
+        return path
     try:
         path = Path(CACHE.read_text(encoding="utf8").strip())
     except FileNotFoundError:
@@ -167,7 +186,8 @@ def launcher_path():
     except (OSError, UnicodeError) as exc:
         LOG.warning("无法读取启动器缓存 %s", exc)
     else:
-        if _valid_path(path) and _official(path):
+        if _valid_path(path):
+            verify_launcher(path)
             return path
     raise RuntimeError("未找到可验证的官方启动器，请设置 OK_SP_LAUNCHER_PATH")
 
