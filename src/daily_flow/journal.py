@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import time
 
 from src.daily_flow.contracts import ActionPlan
@@ -584,10 +585,28 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
         _clear_resolved_guards(journal)
         _crash_point('verified')
         folder = path.parent / ARCHIVE_DIR_NAME
-        stamp = datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
-        target = folder / f'{path.stem}-{stamp}{path.suffix}'
-        released = folder / f'{path.stem}-{stamp}.released{path.suffix}'
-        result_path = folder / f'{path.stem}-{stamp}.result.json'
+        keep = '原记录保留在原位，保护仍有效。'
+        try:
+            folder.mkdir(exist_ok=True)
+            # 时间戳加随机后缀，副本用独占创建占名：重名就换名重试，绝不覆盖已有文件。
+            for _ in range(_NAME_ATTEMPTS):
+                stamp = _new_stamp()
+                target = folder / f'{path.stem}-{stamp}{path.suffix}'
+                released = folder / f'{path.stem}-{stamp}.released{path.suffix}'
+                result_path = folder / f'{path.stem}-{stamp}.result.json'
+                if any(p.exists() for p in (target, released, result_path)):
+                    continue
+                try:
+                    _write_new_bytes(target, verified)
+                except FileExistsError:
+                    continue
+                break
+            else:
+                raise PendingArchiveError('归档文件名冲突，未归档，请稍后重试。' + keep)
+            if _digest(target.read_bytes()) != record.digest:
+                raise PendingArchiveError('归档副本复核不一致，未归档。' + keep)
+        except OSError as error:
+            raise PendingArchiveError(f'无法写入归档副本（{type(error).__name__}），未归档。' + keep) from error
         result = {
             'original_file': path.name,
             'archived_file': target.name,
@@ -601,16 +620,6 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             'status': '已归档',
             'status_note': f'本文件写入后才移出原记录；若 configs 中仍有 {path.name} 且内容相同，说明移出未完成，保护仍有效。',
         }
-        keep = '原记录保留在原位，保护仍有效。'
-        try:
-            folder.mkdir(exist_ok=True)
-            if any(p.exists() for p in (target, released, result_path)):
-                raise PendingArchiveError('归档文件名冲突，未归档，请稍后重试。' + keep)
-            _write_new_bytes(target, verified)
-            if _digest(target.read_bytes()) != record.digest:
-                raise PendingArchiveError('归档副本复核不一致，未归档。' + keep)
-        except OSError as error:
-            raise PendingArchiveError(f'无法写入归档副本（{type(error).__name__}），未归档。' + keep) from error
         _crash_point('copy_written')
         try:
             _write_new(result_path, result)
@@ -618,21 +627,37 @@ def archive_pending_record(record: PendingRecord, *, confirmed: bool,
             raise PendingArchiveError(f'无法写入归档结果（{type(error).__name__}），未归档。' + keep) from error
         _crash_point('result_written')
         # 移出原记录前先落盘归档进行中标记：之后任何时刻进程被杀，重启时都由它判断是否仍需阻止。
-        guard = _write_guard(journal, path, released, target, result_path, record.digest)
+        try:
+            guard = _write_guard(journal, path, released, target, result_path, record.digest)
+        except PendingArchiveError:
+            # 结果文件已写成「已归档」，它的摘要会被当作玩家核对过的内容：必须改掉再报错。
+            _mark_result(result_path, result, '未归档：无法写入归档进行中标记，原记录保留在原位')
+            raise
         _IN_FLIGHT.add(guard.name)
         _crash_point('guard_written')
+        if released.exists():  # 选名之后被占用：POSIX 的 rename 会覆盖，所以不移动
+            _release_guard(guard)  # 原记录未移动，标记无意义
+            _mark_result(result_path, result, '未归档：移出用的文件名已被占用，原记录保留在原位')
+            raise PendingArchiveError('归档文件名冲突，未归档，请稍后重试。' + keep)
         try:
             path.rename(released)
         except OSError as error:
-            # 网络盘或过滤驱动可能在改名已完成后仍报错：先看移出文件是否已在，在就按已移出继续复核。
-            moved_out = _exists(released)
-            if moved_out is not True:
-                original = _exists(path) if moved_out is False else None
+            original, moved_out = _exists(path), _exists(released)
+            if isinstance(error, FileExistsError) and original is True:
+                # Windows：目标名在检查之后被占用，rename 拒绝执行，没有移动任何文件。
+                _release_guard(guard)
+                _mark_result(result_path, result, '未归档：移出用的文件名已被占用，原记录保留在原位')
+                raise PendingArchiveError('归档文件名冲突，未归档，请稍后重试。' + keep) from error
+            # 网络盘或过滤驱动可能在改名已完成后仍报错：原位已空、移出文件已在，才按已移出继续复核。
+            if not (original is False and moved_out is True):
+                if original is True and moved_out is True:
+                    raise PendingArchiveError(f'无法确认原记录是否已移出（{type(error).__name__}）。归档进行中标记 '
+                                              f'{guard.name} 保留，由它判断是否继续阻止；请刷新后核对。') from error
                 if original is True:
                     _release_guard(guard)  # 没有移动任何文件，标记已无意义
                     _mark_result(result_path, result, '未归档：无法移出原记录，原记录保留在原位')
                     raise PendingArchiveError(f'无法移出原记录（{type(error).__name__}），未归档。' + keep) from error
-                if original is False:
+                if original is False and moved_out is False:
                     # 改名前一刻原文件被移走（如任务线程把旧记录迁移到咖啡或红藤文件），本次没有移动任何文件。
                     _release_guard(guard)
                     _mark_result(result_path, result, '未归档：原文件已被移走（可能迁移到对应类型的记录文件），本次未移动')
@@ -700,6 +725,48 @@ def _write_new_bytes(path: Path, data: bytes) -> None:
         os.fsync(handle.fileno())
 
 
+_NAME_ATTEMPTS = 8
+
+
+def _name_suffix() -> str:
+    return secrets.token_hex(3)
+
+
+def _new_stamp() -> str:
+    """归档相关文件名的时间戳。Windows 上 time_ns 精度粗，连续两次可能相同，所以再加随机后缀；
+    真正防覆盖靠独占创建和存在检查，后缀只是让重名极少发生。"""
+    return (datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
+            + '-' + _name_suffix())
+
+
+def _file_id(path: Path):
+    """(设备, inode/文件索引)，用来确认某个名字上的文件就是本次写的那一个。读不到返回 None。"""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def _publish_exclusive(tmp: Path, final: Path) -> bool:
+    """把临时文件发布到正式名且绝不覆盖：先用 os.link（目标已存在即失败），再删临时名。
+    不支持硬链接的文件系统才退回「检查不存在 + os.replace」。返回 False 表示正式名已被占用。"""
+    try:
+        os.link(tmp, final)
+    except FileExistsError:
+        return False
+    except OSError:
+        if final.exists():
+            return False
+        os.replace(tmp, final)
+        return True
+    try:
+        tmp.unlink()
+    except OSError:
+        pass  # 遗留的临时名不参与判断，下次归档清理
+    return True
+
+
 def _crash_point(step: str) -> None:
     """测试注入点：模拟进程在这一步之后被杀。正常运行时什么也不做。"""
 
@@ -729,29 +796,45 @@ _GUARD_NAME = re.compile(r'[A-Za-z0-9_.-]{1,120}')
 def _write_guard(journal: 'ActionJournal', path: Path, released: Path, target: Path, result_path: Path,
                  digest: str) -> Path:
     """写入并复核归档进行中标记。失败时抛 PendingArchiveError，此时原记录尚未移动。"""
-    stamp = datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
-    guard = journal._root.with_name(journal._root.stem + GUARD_INFIX + stamp + '.json')
+    guard = journal._root.with_name(journal._root.stem + GUARD_INFIX + _new_stamp() + '.json')
     payload = {'kind': 'archive_guard', 'created_at': _now(), 'pid': os.getpid(), 'original_file': path.name,
                'record_files': [p.name for _, p in _record_paths(journal)],
                'unverified_file': released.name, 'archived_file': target.name, 'result_file': result_path.name,
                'sha256': digest,
                'note': '归档进行中：移出的记录与 sha256 一致即视为完成；不一致或无法读取时阻止所有新的自动输入。'}
     keep = '原记录保留在原位，保护仍有效。'
+    owner = None
     try:
         # 先写临时文件再原子改名：标记要么完整存在，要么不存在（临时名不匹配 *.json，不参与判断）。
-        tmp = guard.with_name(guard.name + '.tmp')
-        _write_new(tmp, payload)
+        for _ in range(_NAME_ATTEMPTS):
+            tmp = guard.with_name(guard.name + '.tmp')
+            if guard.exists():
+                guard = guard.with_name(journal._root.stem + GUARD_INFIX + _new_stamp() + '.json')
+                continue
+            try:
+                _write_new(tmp, payload)
+            except FileExistsError:
+                guard = guard.with_name(journal._root.stem + GUARD_INFIX + _new_stamp() + '.json')
+                continue
+            break
+        else:
+            raise PendingArchiveError('归档进行中标记文件名冲突，未归档。' + keep)
         _crash_point('guard_tmp_written')
-        if guard.exists():
-            raise FileExistsError(guard.name)
-        os.replace(tmp, guard)
+        owner = _file_id(tmp)  # 本次写的文件身份；之后只删身份相同的标记
+        if not _publish_exclusive(tmp, guard):  # 正式名已被占用：不替换已有标记
+            if owner is not None and _file_id(guard) == owner:
+                _release_guard(guard)
+            _release_guard(tmp)
+            raise PendingArchiveError('归档进行中标记文件名冲突，未归档。' + keep)
         _fsync_dir(guard.parent)
         written = json.loads(guard.read_bytes().decode('utf8'))
     except (OSError, ValueError, UnicodeDecodeError) as error:
-        _release_guard(guard)  # 原记录尚未移动，标记无意义；删不掉时它按未解决处理，只会多阻止
+        if owner is not None and _file_id(guard) == owner:
+            _release_guard(guard)  # 原记录尚未移动，标记无意义；删不掉时它按未解决处理，只会多阻止
         raise PendingArchiveError(f'无法写入归档进行中标记（{type(error).__name__}），未归档。' + keep) from error
     if written != payload:
-        _release_guard(guard)
+        if owner is not None and _file_id(guard) == owner:
+            _release_guard(guard)  # 是本次发布的文件（内容损坏）才删；被别人顶替的名字不动
         raise PendingArchiveError('归档进行中标记复核不一致，未归档。' + keep)
     return guard
 
@@ -892,16 +975,19 @@ def _put_back(path: Path, moved: Path) -> bool:
 
 def _write_blocker(journal: 'ActionJournal', released: Path, result_path: Path) -> Path | None:
     """写全局保护记录；has_pending() 在所有作用域都认它，_scope_legacy_records 不会迁移它。"""
-    stamp = datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{time.time_ns() % 1_000_000_000:09d}'
-    blocker = journal._root.with_name(journal._root.stem + BLOCKER_INFIX + stamp + '.json')
     payload = {'kind': 'archive_blocker', 'created_at': _now(), 'unverified_file': released.name,
                'result_file': result_path.name,
                'note': '归档复核失败时写下，阻止所有新的自动输入；人工核对未核对的记录后由维护者移走。'}
-    try:
-        _write_new(blocker, payload)
-    except OSError:
-        return None
-    return blocker
+    for _ in range(_NAME_ATTEMPTS):
+        blocker = journal._root.with_name(journal._root.stem + BLOCKER_INFIX + _new_stamp() + '.json')
+        try:
+            _write_new(blocker, payload)  # 独占创建：已有同名保护记录时换名，不覆盖
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        return blocker
+    return None
 
 def _mark_result(path: Path, result: dict, status: str) -> None:
     try:
