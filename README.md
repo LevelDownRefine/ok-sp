@@ -15,7 +15,7 @@
   <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3777af">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-76a9ce">
   <img alt="ok-script 3.0.26" src="https://img.shields.io/badge/ok--script-3.0.26-b56c26">
-  <img alt="v0.0.31 正式版" src="https://img.shields.io/badge/stable-v0.0.31-238636">
+  <img alt="v0.0.33 正式版" src="https://img.shields.io/badge/stable-v0.0.33-238636">
 </p>
 
 <p align="center"><a href="docs/README.en.md">English</a> · <strong>简体中文</strong></p>
@@ -65,11 +65,11 @@
 
 ## 功能
 
-- **一键日常**：城市地产、活动签到、邮件、城中漫游与足迹，可选侦探行令及历练。
-- **独立任务**：[自动战斗、历练](docs/combat.md)，以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛](docs/activities.md)。
+- **一键日常**：城市地产、邮件、城中漫游与足迹，可选侦探行令及历练。
+- **独立任务**：[自动战斗、历练](docs/combat.md)，以及[咖啡工坊、红藤秘弈、皇家骑术竞技赛（测试）](docs/activities.md)。
 - **实验与可选**：希尔伯特旅馆仍在测试；[Windows 子会话](docs/child-session.md)是可选功能，默认关闭。
 
-> 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。反馈问题时不要公开含账号信息的截图、配置或日志。
+> 本项目为非官方工具，通过截图、模板和本地 OCR 识别画面。自动化可能受游戏规则限制，请先核实使用授权。诊断截图只固定遮挡左下 UID 区域。反馈问题前请检查昵称和账号信息，不要公开个人配置或原始日志。
 
 ## 反馈与开发
 

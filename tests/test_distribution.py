@@ -97,6 +97,6 @@ class DistributionTests(TestCase):
             raw = frame.copy()
             visible = mask(frame)
             self.assertTrue(np.array_equal(frame,raw))
-            for x,y in ((110,1055),(600,220),(1780,55)):
-                self.assertTrue(np.all(visible[y*h//1080,x*w//1920,:3]==0))
+            self.assertTrue(np.array_equal(visible[:h//3], raw[:h//3]))
+            self.assertTrue(np.all(visible[1055*h//1080,110*w//1920,:3]==0))
             self.assertTrue(np.array_equal(visible[h//2,w//2],frame[h//2,w//2]))
