@@ -274,6 +274,34 @@ class DailyTaskDisplayTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6（Windows 运行环境自带）')
 class OverviewOffscreenTests(unittest.TestCase):
+    def test_one_previous_claim_blocks_six_modules_without_repeating_it(self):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        from src.overview import Overview, PENDING_ENTRY
+        app = QApplication.instance() or QApplication([])
+        message = PreviousPendingTests.MESSAGE.replace('mail:mail_all', 'training:training_reward')
+        report = DailyReport.create()
+        report.pending = True
+        report.notes.extend([message, '报告保存失败：OSError'])
+        names = ['城市地产', '活动签到', '邮件', '历练 · 资金筹集', '城中漫游/足迹', '侦探行令']
+        report.modules = [ModuleResult(str(i), ModuleStatus.UNCERTAIN, name, note=message)
+                          for i, name in enumerate(names)]
+        report.finish('uncertain')
+        original = report.as_dict()
+        view = Overview()
+        self.addCleanup(view.deleteLater)
+        view.show_observation(report.to_observation())
+        app.processEvents()
+        text = view.toPlainText()
+        for part in ('上轮操作待核验', '历练领奖', 'daily-pending.json', '09:15:42', '未开始（6 项）',
+                     '报告保存失败', PENDING_ENTRY, *names):
+            self.assertEqual(text.count(part), 1, part)
+        for part in ('someone', '待核账', 'training:training_reward', '领取全部邮件'):
+            self.assertNotIn(part, text)
+        self.assertEqual(report.as_dict(), original)
+        self.assertEqual(format_results(report).count('daily-pending.json'), 1)
+
     def test_overview_window_lists_each_item_without_raw_text(self):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
