@@ -418,7 +418,10 @@ def _controller(native, guard, on_attempt=None):
     # inside the child session; host Win32 helpers must not be called for it.
     guard()
     native.point = None
-    native.clickable()
+    if hasattr(native, '_wait_keys_clear'):
+        native._wait_keys_clear(guard)
+    else:
+        native.clickable()
     if getattr(native, 'is_child_session', False):
         def child_controller(button):
             pair = native._key_controller(button)
@@ -437,11 +440,27 @@ def _controller(native, guard, on_attempt=None):
             pair = native._key_controller(button)
         else:
             from pynput import mouse
+            import time
             pair = mouse.Controller(), native.get_mouse_button(button)
-            pos = win32gui.GetCursorPos()
-            x, y = win32gui.ScreenToClient(native.target, pos)
-            if (win32gui.WindowFromPoint(pos) != native.target
-                    or not (0 <= x < native.size[0] and 0 <= y < native.size[1])):
+            for attempt in range(4):
+                pos = win32gui.GetCursorPos()
+                x, y = win32gui.ScreenToClient(native.target, pos)
+                in_client = 0 <= x < native.size[0] and 0 <= y < native.size[1]
+                if in_client:
+                    if win32gui.WindowFromPoint(pos) != native.target:
+                        raise RuntimeError('鼠标所在位置被其他窗口遮挡，停止战斗任务')
+                    break
+                if attempt < 3 and hasattr(native, 'move'):
+                    cx, cy = native.size[0] // 2, native.size[1] // 2
+                    center = win32gui.ClientToScreen(native.target, (cx, cy))
+                    get_abs = getattr(getattr(native, 'capture', None), 'get_abs_cords', None)
+                    if ((get_abs is None or tuple(get_abs(cx, cy)) == center)
+                            and win32gui.WindowFromPoint(center) == native.target):
+                        native.point = None
+                        native.move(cx, cy)
+                        time.sleep(.2)
+                        guard()
+                        continue
                 raise RuntimeError('鼠标不在游戏客户区，停止战斗任务')
         guard()
         if on_attempt:
