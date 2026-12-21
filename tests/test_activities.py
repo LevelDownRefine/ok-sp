@@ -283,8 +283,14 @@ class ActivityCases(unittest.TestCase):
                 clock = SimpleNamespace(now=0.)
                 with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now):
                     native, result = self.simulate([before]*2+[unread]*250, 'vine', clock=clock)
-                self.assertGreaterEqual(clock.now, 18)
-                self.assertLess(clock.now, 22)
+                # #65：手牌长时间未读全时，追加 3 轮 × 4 秒只读复核，自提交起约 30 秒封顶；
+                # 旧手牌未扣次数仍在原 18 秒处停止。
+                if unread is before:
+                    self.assertGreaterEqual(clock.now, 18)
+                    self.assertLess(clock.now, 22)
+                else:
+                    self.assertGreaterEqual(clock.now, 30)
+                    self.assertLess(clock.now, 30.5)
                 self.assertIn('停止', result)
                 native.click_client.assert_called_once()
 
@@ -314,6 +320,7 @@ class ActivityCases(unittest.TestCase):
         with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now):
             native, result = self.simulate(views, 'vine', clock=clock)
         self.assertIn('画面未恢复', result)
-        self.assertGreaterEqual(clock.now, 18)
-        self.assertLess(clock.now, 18.3)
+        # #65：旧手牌在临近 18 秒时才消失也不重置期限，仍按提交后 30 秒封顶。
+        self.assertGreaterEqual(clock.now, 30)
+        self.assertLess(clock.now, 30.3)
         native.click_client.assert_called_once()

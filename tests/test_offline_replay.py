@@ -165,11 +165,12 @@ class VineReplayTests(unittest.TestCase):
         self.assertEqual(actions(result), [SELECT_1, SELECT_2, PLAY, ROUND_WIN])
 
     def test_animation_beyond_wait_is_an_explicit_stop(self):
-        _, result = self.replay([('hand0', 0, 1), ('hand1', 1, 2), ('hand2', 2, 3), ('blank', 3, 25)])
+        # #65：牌桌一直收起时追加 3 轮 × 4 秒只读复核，自出牌起约 30 秒停止。
+        _, result = self.replay([('hand0', 0, 1), ('hand1', 1, 2), ('hand2', 2, 3), ('blank', 3, 40)])
         self.assertEqual(actions(result), [SELECT_1, SELECT_2, PLAY])
         self.assertEqual(result['outcome']['kind'], 'stop')
         self.assertIn('画面未恢复', result['outcome']['detail'])
-        self.assertGreaterEqual(result['outcome']['t_s'] - result['actions'][-1]['t_s'], 18)
+        self.assertGreaterEqual(result['outcome']['t_s'] - result['actions'][-1]['t_s'], 30)
 
     def test_play_is_not_resent_while_old_hand_still_shows(self):
         case, result = self.replay([('hand0', 0, 1), ('hand1', 1, 2), ('hand2', 2, 6), ('blank', 6, 9),
@@ -183,7 +184,7 @@ class VineReplayTests(unittest.TestCase):
         played = next(i for i, r in enumerate(rows) if r['kind'] == 'action' and r['detail'] == PLAY)
         after = rows[played+1:]
         self.assertEqual(after[0]['kind'], 'waiting')
-        self.assertIn('牌局状态：等待新手牌：过场，复核 0 次，期间不点击', [r['detail'] for r in after])
+        self.assertIn('牌局状态：等待演出，已等 0 秒，期间不点击', [r['detail'] for r in after])
         old_hand = [r for r in after if r['page'] == 'transition']
         self.assertGreaterEqual(float(old_hand[-1]['last_t_s']), 5.5)
 

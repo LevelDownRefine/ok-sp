@@ -245,13 +245,14 @@ class RedealLoopTests(unittest.TestCase):
                 result = h.run()
                 self.assertEqual(h.inputs, [DISCARD_CLICK])
                 self.assertIn('停止', result)
-                self.assertLess(h.clock.now - h.submitted_at, 25)
+                # #65：牌桌未见新手牌时等待追加至提交后 30 秒封顶。
+                self.assertLess(h.clock.now - h.submitted_at, 30.5)
         with self.subTest('flash'):
             h = Harness(self, lambda t: Scene(H1, (), dict(AFTER, d3=.9)) if 17.6 <= t < 17.8 else BLANK)
             result = h.run()
             self.assertEqual(h.inputs, [DISCARD_CLICK])
             self.assertIn('画面未恢复', result)
-            self.assertIn('过场', result)
+            self.assertIn('追加复核 3 轮', result)
 
     def test_alternating_reads_time_out_as_waiting_for_second_frame(self):
         one, two = Scene(H1, (), dict(AFTER, d3=.9)), Scene(H2, (), dict(AFTER, d3=.9))
