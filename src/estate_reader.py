@@ -7,7 +7,7 @@ from ok import Box
 from ok.feature.FeatureSet import TemplateFormatError
 
 from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY, UNKNOWN
-from src.estate_run import BONUS, REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
+from src.estate_run import BONUS, INCOME, REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
 
 # 名称、参考像素搜索区。内置模板和本地模板共用搜索区。
 CROPS = {
@@ -23,7 +23,10 @@ CROPS = {
 
 # 内置图标复用本地模板的证据名，保留原有离线裁图类别。
 ICONS = {
+    'sp_auto_estate_esc': ('esc', '主界面 Esc', (1780, 77, 1895, 135)),
     'sp_auto_estate_hud': ('estate_hud', '主界面四角星', (243, 10, 370, 110)),
+    'sp_auto_estate_todo': ('todo', '待办事项图标', (510, 400, 604, 480)),
+    'sp_auto_estate_bag': ('bag', '背包图标', (510, 521, 604, 590)),
     'sp_auto_estate_menu': ('estate_menu', '城中动向图标', (260, 485, 545, 663)),
     'sp_auto_estate_city_title': ('city_title', '城中动向页标', (10, 15, 130, 110)),
     'sp_auto_estate_city_entry': ('estate_city', '地产入口插画', (353, 510, 701, 666)),
@@ -78,26 +81,27 @@ def numbers(words, left, top, right, bottom):
 def inspect(frame, features, read, recognize=None, *, hud_only=False):
     image = client(frame)
     boxes, logs, hits = [], [], set()
-    reward_icon = None
+    icons = {}
     if image is None:
         return View(), boxes, ['请使用完整的 16:9 客户区。', REJECT + FRAME]
     try:
         if features and features.check_size(image):
             for key, (evidence, label, (x, y, r, b)) in TEMPLATES.items():
-                if evidence in hits or (hud_only and evidence != 'estate_hud'):
+                if evidence in hits or (hud_only and evidence not in ('estate_hud', 'esc')):
                     continue
                 if not features.feature_exists(key):
                     continue
                 matches = features.find_feature(
                     image, key, threshold=.92, x=x/1920, y=y/1080, to_x=r/1920, to_y=b/1080,
-                    limit=2 if evidence == 'reward' else 1)
+                    limit=2)
                 if matches and len(matches) == 1:
-                    if evidence == 'reward':
-                        reward_icon = matches[0]
+                    if key in ICONS:
+                        icons[evidence] = matches[0]
                     hits.add(evidence)
                     logs.append('模板命中 · ' + label)
     except (TemplateFormatError, OSError, ValueError, cv2.error):
         hits.clear()
+        icons.clear()
         logs = ['模板无效，使用 OCR。']
 
     def scan(x, y, r, b, zoom=2, pad=False):
@@ -120,7 +124,8 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         # 日常模块的回退识别只看两侧按键，避免在未知画面上扫描列表或正文。
         left = (243, 10, 370, 100) if hud_only else (20, 10, 380, 230)
         right = (1780, 77, 1895, 135) if hud_only else (1700, 0, 1915, 150)
-        if ('estate_hud' in hits or 'H' in names(scan(*left))) and names(scan(*right)) & {'Esc', 'Alt'}:
+        if ('estate_hud' in hits or 'H' in names(scan(*left))) and (
+                'esc' in hits or names(scan(*right)) & {'Esc', 'Alt'}):
             return View(HOME)
         return View()
 
@@ -128,9 +133,28 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         logs.append(REJECT + reason)
         return View()
 
+    def target(key, action, dx, dy, width, height):
+        # 从唯一图标换算同帧按钮区域，仍由 estate_run.button 校验点击范围。
+        icon = icons[key]
+        box = Box(icon.x + dx, icon.y + dy, width, height, icon.confidence, action)
+        boxes.append(box)
+        return box
+
     def result():
         if hud_only:
             return home()
+        pages = hits & {'sp_estate', 'city_title', 'estate_menu', 'estate_hud'}
+        if len(pages) > 1:
+            return reject(MARKER)
+        if 'sp_estate' not in hits:
+            if {'estate_hud', 'esc'} <= icons.keys():
+                return View(HOME)
+            if {'city_title', 'estate_city'} <= icons.keys():
+                target('estate_city', '地产', 34, 65, 44, 24)
+                return View(CITY)
+            if {'estate_menu', 'todo', 'bag'} <= icons.keys():
+                target('estate_menu', CITY, 98, 42, 79, 28)
+                return View(MENU)
         panel = scan(16, 32, 490, 251)
         title = names([a for a in panel if a.y < 86])
         if ESTATE not in title and 'sp_estate' not in hits:
@@ -157,7 +181,9 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         labels = [a.name for a in panel if 94 < a.y+a.height/2 < 131]
         if _income_flying(image, '当前可领取' in labels):
             return reject(DIM)
-        timers = [m.groups() for t in labels if (m := re.fullmatch(r'(\d{1,2}):([0-5]\d)后可领取收益', t))]
+        timer = r'(\d{1,2}):([0-5]\d)'
+        suffix = r'(?:后可领取收益)?' if 'cooldown' in hits else '后可领取收益'
+        timers = [m.groups() for t in labels if (m := re.fullmatch(timer + suffix, t))]
         ready = '当前可领取' in labels or 'sp_income_ready' in hits
         # 冷却图标只用于排除矛盾，倒计时仍须读到实际数值。
         if ready and 'cooldown' in hits:
@@ -167,11 +193,18 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         cd = int(timers[0][0])*60 + int(timers[0][1]) if timers else None
         if not ready and cd is None:
             return reject(INCOME_STATE)
-        side = scan(22, 246, 482, 512, 1.65)
-        plan = scan(810, 10, 1120, 215)
-        if '里程碑' not in names(side) and 'estate_milestone' not in hits:
+        if 'sp_income_ready' in icons and INCOME not in names(panel):
+            target('sp_income_ready', INCOME, 42, 0, 102, 23)
+        reward_icon = icons.get('reward')
+        if reward_icon is not None and 'estate_milestone' in hits:
+            y = round(reward_icon.y + reward_icon.height/2)
+            side = scan(170, y+20, 460, y+72, 1.65)
+        else:
+            side = scan(22, 246, 482, 512, 1.65)
+        plan = [] if 'estate_plan' in hits else scan(810, 10, 1120, 215)
+        if 'estate_milestone' not in hits and '里程碑' not in names(side):
             return reject(MILESTONE)
-        if '计划阶段' not in names(plan) and 'estate_plan' not in hits:
+        if 'estate_plan' not in hits and '计划阶段' not in names(plan):
             return reject(PLAN)
 
         def recognize_line(x, y, r, b):
@@ -215,9 +248,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         preview = unique(previews)
         if not previews and 'reward' in hits:
             # 1920×1080 下标题在菱形右侧，同一行随里程碑内容上下移动。
-            preview = Box(reward_icon.x + 32, reward_icon.y, 110, reward_icon.height,
-                          reward_icon.confidence, BONUS)
-            boxes.append(preview)
+            preview = target('reward', BONUS, 32, 0, 110, reward_icon.height)
         if not preview and not any(a.y > 286 for a in side):
             return reject(MILESTONE)  # 里程碑面板正在重排
         if preview:

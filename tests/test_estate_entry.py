@@ -1287,6 +1287,25 @@ class InspectRejectionTests(unittest.TestCase):
             self.assertNotIn('UID', line)
         return view, rejection(logs), logs
 
+    def test_navigation_icons_skip_ocr_and_keep_click_targets(self):
+        from src.estate_run import button
+        for page, keys, action, point in (
+            (HOME, ('hud', 'esc'), None, None),
+            (MENU, ('menu', 'todo', 'bag'), CITY, (452, 601)),
+            (CITY, ('city_title', 'city_entry'), '地产', (518, 588)),
+        ):
+            with self.subTest(page=page):
+                hits = {'sp_auto_estate_' + key for key in keys}
+                x, y = (314, 545) if page == MENU else (462, 511)
+                icon = SimpleNamespace(x=x, y=y, confidence=.99)
+                features = SimpleNamespace(
+                    check_size=lambda _: True, feature_exists=hits.__contains__,
+                    find_feature=lambda *args, **kwargs: [icon])
+                view, boxes, _ = self.inspect(self.image(), features, lambda _: self.fail('重复 OCR'))
+                self.assertEqual(view.page, page)
+                if action:
+                    self.assertEqual(button(action, boxes), point)
+
     def test_estate_hud_star_still_requires_right_prompt(self):
         hits = ('sp_auto_estate_hud',)
         right = {'right': [('Esc', 1810, 91, 56, 27)]}
@@ -1298,6 +1317,8 @@ class InspectRejectionTests(unittest.TestCase):
         self.assertEqual(self.check(self.image(), self.words(), hits)[1], CONFLICT)
         panel = [w for w in self.words()['panel'] if w[0] != '当前可领取']
         self.assertEqual(self.check(self.image(), self.words(panel=panel), hits)[1], INCOME_STATE)
+        panel.append(('04:54', 245, 100, 50, 20))
+        self.assertEqual(self.check(self.image(), self.words(panel=panel), hits)[0].cooldown, 294)
 
     def test_reward_icon_locates_row_without_title_but_needs_claim_evidence(self):
         from src.estate_run import BONUS, button
