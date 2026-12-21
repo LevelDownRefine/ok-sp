@@ -1299,6 +1299,18 @@ class InspectRejectionTests(unittest.TestCase):
         panel = [w for w in self.words()['panel'] if w[0] != '当前可领取']
         self.assertEqual(self.check(self.image(), self.words(panel=panel), hits)[1], INCOME_STATE)
 
+    def test_reward_icon_locates_row_without_title_but_needs_claim_evidence(self):
+        from src.estate_run import BONUS, button
+        icon = SimpleNamespace(x=38, y=438, height=27, confidence=.99)
+        features = SimpleNamespace(
+            check_size=lambda _: True, feature_exists=lambda k: k == 'sp_auto_estate_reward',
+            find_feature=lambda *args, **kwargs: [icon])
+        words = self.words(side=[('里程碑', 40, 260, 60, 20),
+                                 ('200,000', 215, 490, 70, 20), ('50', 340, 490, 20, 20)])
+        view, boxes, _ = self.inspect(self.image(), features, self.read(words))
+        self.assertEqual(button(BONUS, boxes), (125, 452))
+        self.assertFalse(view.milestone_ready)
+
     def test_ready_and_cooldown_pages_have_no_rejection(self):
         view, reason, logs = self.check(self.image(), self.words())
         self.assertEqual((view.page, view.amount, view.rate, view.stage), (ESTATE, (33, 0), (1, 0), 1))

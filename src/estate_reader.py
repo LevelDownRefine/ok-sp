@@ -7,7 +7,7 @@ from ok import Box
 from ok.feature.FeatureSet import TemplateFormatError
 
 from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY, UNKNOWN
-from src.estate_run import REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
+from src.estate_run import BONUS, REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
 
 # 名称、参考像素搜索区。内置模板和本地模板共用搜索区。
 CROPS = {
@@ -31,6 +31,7 @@ ICONS = {
     'sp_auto_estate_ready': ('sp_income_ready', '可领收益图标', (260, 90, 323, 138)),
     'sp_auto_estate_cooldown': ('cooldown', '冷却收益图标', (180, 90, 250, 138)),
     'sp_auto_estate_milestone': ('estate_milestone', '里程碑四瓣花', (22, 235, 100, 311)),
+    'sp_auto_estate_reward': ('reward', '奖励行四菱形', (24, 330, 80, 480)),
     'sp_auto_estate_plan': ('estate_plan', '计划阶段徽章', (890, 20, 1030, 80)),
 }
 TEMPLATES = {**ICONS, **{key: (key, *item) for key, item in CROPS.items()}}
@@ -77,6 +78,7 @@ def numbers(words, left, top, right, bottom):
 def inspect(frame, features, read, recognize=None, *, hud_only=False):
     image = client(frame)
     boxes, logs, hits = [], [], set()
+    reward_icon = None
     if image is None:
         return View(), boxes, ['请使用完整的 16:9 客户区。', REJECT + FRAME]
     try:
@@ -86,8 +88,12 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
                     continue
                 if not features.feature_exists(key):
                     continue
-                if features.find_feature(image, key, threshold=.92, x=x/1920, y=y/1080,
-                                         to_x=r/1920, to_y=b/1080, limit=1):
+                matches = features.find_feature(
+                    image, key, threshold=.92, x=x/1920, y=y/1080, to_x=r/1920, to_y=b/1080,
+                    limit=2 if evidence == 'reward' else 1)
+                if matches and len(matches) == 1:
+                    if evidence == 'reward':
+                        reward_icon = matches[0]
                     hits.add(evidence)
                     logs.append('模板命中 · ' + label)
     except (TemplateFormatError, OSError, ValueError, cv2.error):
@@ -205,7 +211,13 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
                                  and (m := re.fullmatch(r'\+?(\d{1,6})/分钟', a.name))]))
         rewards = EMPTY
         claim = None
-        preview = unique([a for a in side if a.name == '可获得奖励'])
+        previews = [a for a in side if a.name == BONUS]
+        preview = unique(previews)
+        if not previews and 'reward' in hits:
+            # 1920×1080 下标题在菱形右侧，同一行随里程碑内容上下移动。
+            preview = Box(reward_icon.x + 32, reward_icon.y, 110, reward_icon.height,
+                          reward_icon.confidence, BONUS)
+            boxes.append(preview)
         if not preview and not any(a.y > 286 for a in side):
             return reject(MILESTONE)  # 里程碑面板正在重排
         if preview:
