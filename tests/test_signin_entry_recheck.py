@@ -96,8 +96,7 @@ class Driver:
         self.screens.advance()
 
 
-@unittest.skipUnless(np is not None, 'NumPy required for FrameGate frames')
-class SigninEntryRecheckTests(unittest.TestCase):
+class Harness(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -123,6 +122,9 @@ class SigninEntryRecheckTests(unittest.TestCase):
     def rechecks(self):
         return self.sleeps.count(GAP)
 
+
+@unittest.skipUnless(np is not None, 'NumPy required for FrameGate frames')
+class SigninEntryRecheckTests(Harness):
     # 入口第 3 次复核才出现：只重读，出现后按已确认入口导航一次。
     def test_entry_appears_on_third_recheck(self):
         result = self.run_flow([MENU_V], [EV_DONE_NO_ENTRY] * 6 + [EV_DONE], [SG_DONE], [HOME_V])
@@ -142,7 +144,7 @@ class SigninEntryRecheckTests(unittest.TestCase):
         self.assertEqual(self.rechecks(), 3)
         self.assertEqual(result.status, ModuleStatus.PARTIAL)
         self.assertTrue(result.returned_home)
-        self.assertIn('开幕签到入口未匹配，未点击（3次复核；入口缺失不能证明活动已结束）', result.note)
+        self.assertIn('开幕签到入口未匹配，未点击（入口复核3次；入口缺失不能证明活动已结束）', result.note)
         self.assertFalse(self.journal.has_pending())
 
     # 日历一直未读全且入口缺失：两处在总览分别说明，复核仍只 3 次。
@@ -152,7 +154,7 @@ class SigninEntryRecheckTests(unittest.TestCase):
         self.assertEqual(self.rechecks(), 3)
         self.assertEqual(result.status, ModuleStatus.PARTIAL)
         self.assertIn('十四日推演卡片3次复核仍未读全或状态冲突，未领取', result.note)
-        self.assertIn('开幕签到入口未匹配，未点击（3次复核', result.note)
+        self.assertIn('开幕签到入口未匹配，未点击（入口复核3次', result.note)
 
     # 两个活动页都打开了但卡片都未读全或冲突：各页各自最多 3 次，不领取，仍按入口切页一次。
     def test_both_pages_open_but_cards_conflict(self):
@@ -164,11 +166,11 @@ class SigninEntryRecheckTests(unittest.TestCase):
         self.assertIn('开幕签到卡片3次复核仍未读全或状态冲突，未领取', result.note)
         self.assertTrue(result.returned_home)
 
-    # 日历迟到：第 2 次复核读全后照常判断，不再多等。
+    # 日历迟到：读全后照常判断，不再多等。
     def test_calendar_read_late_then_no_work(self):
         result = self.run_flow([MENU_V], [EV_UNREAD] * 22 + [EV_DONE], [SG_DONE], [HOME_V])
         self.assertEqual(self.driver.sent, ['events_entry', 'sign_entry', ESC])
-        self.assertEqual(self.rechecks(), 2)
+        self.assertEqual(self.rechecks(), 1)  # 首次复核耐心等到卡片读全
         self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
         self.assertNotIn('未确认', result.note)
 
@@ -206,7 +208,7 @@ class SigninEntryRecheckTests(unittest.TestCase):
         self.assertEqual(self.driver.sent, ['events_entry', 'calendar_claim', ESC])
         self.assertEqual(self.rechecks(), 3)
         self.assertEqual(result.verified_actions, 1)
-        self.assertIn('开幕签到入口未匹配，未点击（3次复核', result.note)
+        self.assertIn('开幕签到入口未匹配，未点击（入口复核3次', result.note)
 
     # 复核中页面换成另一页：不沿用新页的目标，停止并只走已知退出路线。
     def test_page_change_during_recheck_stops_without_click(self):
@@ -252,6 +254,132 @@ class SigninEntryRecheckTests(unittest.TestCase):
         self.assertEqual(mail.status, ModuleStatus.SKIPPED_NO_WORK)
         self.assertTrue(report.returned_home)
         self.assertFalse(report.pending)
+
+
+# 本页三次复核都花在卡片上、第三次才读全所需的未读全帧数（新设计：首次复核耐心等待）。
+UNREAD_READS = 11 + 63 + 11 + 9
+
+
+class TimedScreens:
+    """按合成时钟给出画面：点进开幕签到后页头立即出现，卡片在 load 秒后才读全。
+    每次读取耗时 READ 秒（假设值），每帧经真实 FrameGate。"""
+    READ = .30
+
+    def __init__(self, clock, load, ready=True, never=False):
+        self.clock, self.load, self.ready, self.never = clock, load, ready, never
+        self.gate, self.executor = FrameGate(), SimpleNamespace(_last_frame_time=0)
+        self.screen, self.t0, self.claimed = 'menu', None, False
+
+    def view(self):
+        if self.screen == 'menu':
+            return MENU_V
+        if self.screen == 'home':
+            return HOME_V
+        if self.screen == 'events':
+            return EV_DONE
+        if self.never or self.clock() - self.t0 < self.load:
+            return SG_UNREAD
+        return SG_READY if self.ready and not self.claimed else SG_DONE
+
+    def __call__(self):
+        self.clock.now += self.READ
+        self.executor._last_frame_time = self.clock.now
+        self.gate.accept(np.zeros((1080, 1920, 3), dtype=np.uint8), self.executor)
+        return self.view()
+
+    def advance(self, action):
+        if action == 'events_entry':
+            self.screen, self.t0 = 'sign', self.clock()
+        elif action == 'signin_claim':
+            self.claimed = True
+        elif action == 'calendar_entry':
+            self.screen = 'events'
+        elif action == ESC:
+            self.screen = 'home'
+
+
+class TimedDriver(Driver):
+    def send(self, action, boxes):
+        check_task_runtime(self.task)
+        matches = [t for t in boxes if isinstance(t, Target) and t.key == action]
+        if len(matches) != 1 or (action == ESC) != (matches[0].point is None):
+            raise RuntimeError('目标不唯一或非法')
+        self.sent.append(action)
+        self.screens.advance(action)
+
+
+class Features:
+    def __init__(self, missing=()):
+        self.missing = set(missing)
+
+    def feature_exists(self, name):
+        return name not in self.missing
+
+
+@unittest.skipUnless(np is not None, 'NumPy required for FrameGate frames')
+class SigninReviewRegressionTests(Harness):
+    """独立审查 6cc9960 后的回归：卡片慢加载、入口复核计数、可选入口模板未加载。"""
+
+    def run_timed(self, load, **options):
+        self.screens = TimedScreens(self.clock, load, **options)
+        self.driver = TimedDriver(self.screens, self.task)
+        start = self.clock()
+        with WindowLeaseManager().acquire() as lease:
+            result = SignInModule(Profile(execution_scope=PC)).execute(
+                self.task, lease, self.gateway, self.driver, self.screens)
+        return result, self.clock() - start
+
+    # F1：卡片在点击后 L 秒才读全，耐心至少与主线一致（主线约 52 帧），领取不丢失。
+    def test_slow_sign_cards_still_claim_once(self):
+        for load in (0.5, 5, 6, 7, 10, 20):
+            with self.subTest(load=load):
+                result, _ = self.run_timed(load)
+                self.assertEqual(self.driver.sent, ['events_entry', 'signin_claim', 'calendar_entry', ESC])
+                self.assertEqual(result.status, ModuleStatus.COMPLETED)
+                self.assertEqual(result.verified_actions, 1)
+                self.assertFalse(self.journal.has_pending())
+
+    # F1：L=6 时旧版会在卡片加载中点十四日推演入口，被网关拒绝后失败。卡片未读全时绝不切页。
+    def test_never_navigates_while_sign_cards_loading(self):
+        result, _ = self.run_timed(6)
+        self.assertNotIn('RuntimeError', result.note)
+        self.assertEqual(self.driver.sent[:2], ['events_entry', 'signin_claim'])
+        result, elapsed = self.run_timed(0, never=True)
+        self.assertEqual(self.driver.sent, ['events_entry', ESC])
+        self.assertEqual(result.status, ModuleStatus.PARTIAL)
+        self.assertIn('开幕签到卡片', result.note)
+        self.assertIn('十四日推演未检查', result.note)
+        # 主线 goto 的 52 帧（每帧读 .30 + 等 .15 秒）是下限。
+        self.assertGreaterEqual(elapsed, 52 * (TimedScreens.READ + .15))
+
+    # F2：领取前的复核花在卡片上，入口复核次数只计入口缺失时的复核。
+    def test_entry_count_excludes_card_rechecks(self):
+        result = self.run_flow([MENU_V], [EV_UNREAD] * 22 + [EV_READY],
+                               [EV_DONE_NO_ENTRY] * 4 + [EV_DONE], [SG_DONE], [HOME_V])
+        self.assertEqual(self.driver.sent, ['events_entry', 'calendar_claim', 'sign_entry', ESC])
+        self.assertIn('开幕签到入口复核2次后出现', result.note)
+
+    # F2：本页次数已用在卡片上时，如实说明入口没有复核。
+    def test_entry_note_never_counts_rechecks_that_did_not_run(self):
+        result = self.run_flow([MENU_V], [EV_UNREAD] * UNREAD_READS + [EV_READY], [EV_DONE_NO_ENTRY], [HOME_V])
+        self.assertEqual(self.rechecks(), 3)  # 三次都花在卡片上，第三次才读全
+        self.assertIn('开幕签到入口未匹配，未点击', result.note)
+        self.assertNotIn('入口复核3次', result.note)
+        self.assertNotIn('（3次复核', result.note)
+        self.assertIn('本页复核次数已用完，入口未复核', result.note)
+
+    # F3：可选的十四日推演入口模板未加载时不复核，立即说明。
+    def test_missing_optional_entry_template_reports_at_once(self):
+        self.task.executor = SimpleNamespace(feature_set=Features({'sp_auto_calendar_menu'}))
+        no_entry = page(SIGN, (), TAKEN7)
+        result = self.run_flow([MENU_V], [no_entry], [HOME_V])
+        self.assertEqual(self.driver.sent, ['events_entry', ESC])
+        self.assertEqual(self.rechecks(), 0)
+        self.assertIn('十四日推演入口模板未加载，未点击', result.note)
+        self.task.executor = SimpleNamespace(feature_set=Features())
+        self.sleeps.clear()
+        self.run_flow([MENU_V], [no_entry], [HOME_V])
+        self.assertEqual(self.rechecks(), 3)
 
 
 @unittest.skipUnless(np is not None, 'NumPy required for 1920×1080 sample')
