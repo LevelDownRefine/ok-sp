@@ -139,7 +139,7 @@ def _view(report: 'DailyReport') -> tuple[str | None, list[tuple[ModuleResult, s
     view = []
     for module in final_modules(report.modules):
         if blocked and module.status is ModuleStatus.UNCERTAIN:
-            view.append((module, NOT_STARTED, '未开始', '上轮操作待核验，本轮未执行。'))
+            view.append((module, NOT_STARTED, '未开始', ''))
         else:
             group, label = status_label(module)
             view.append((module, group, label, display_reason(module)))
@@ -153,7 +153,7 @@ def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
     rows = [(PENDING_ROW, blocked)] if blocked else []
     for module, group, label, reason in view:
         counts[group] += 1
-        value = label if module.status is ModuleStatus.COMPLETED else f'{label}：{reason}'
+        value = label if not reason or module.status is ModuleStatus.COMPLETED else f'{label}：{reason}'
         rows.append((RESULT_PREFIX + module.display_name(), value))
     total = ' · '.join(f'{group} {counts[group]}' for group in GROUPS) if view else '本轮没有项目结果'
     if blocked:
@@ -211,16 +211,18 @@ class DailyReport:
                 f'已核验 {self.verified_count} · 返回主界面 {home}')
 
     def to_observation(self) -> Observation:
-        note = self.summary() + '；' + result_rows(self)[0][1]
-        notes = [text for text in (_clean(text, None) for text in self.notes) if text]
+        blocked, view = _view(self)
+        # 旧记录的完整摘要只放在单独的记录行。仍保留保存报告异常等独立提示。
+        note = '本轮未执行任何操作。' if blocked else self.summary() + '；' + result_rows(self)[0][1]
+        notes = [text for text in (_clean(text, None) for text in self.notes) if text and text != blocked]
         if notes:
             note += '；' + '；'.join(dict.fromkeys(notes))
-        blocked, view = _view(self)
         items = tuple(Item(module.display_name(), 'pending' if group == NOT_STARTED else module.status.value,
                            reason, DONE if module.status is ModuleStatus.COMPLETED else UNKNOWN, '模块')
                       for module, group, label, reason in view)
         if blocked:
-            items = (Item(PENDING_ROW, ModuleStatus.UNCERTAIN.value, blocked, UNKNOWN, '记录'), *items)
+            detail = blocked.replace('操作 training:training_reward ·', '历练领奖 ·')
+            items = (Item(PENDING_ROW, ModuleStatus.UNCERTAIN.value, detail, UNKNOWN, '记录'), *items)
         return Observation('一键日常', items, 'OK BaseTask · 自动执行', note)
 
     def as_dict(self) -> dict:
