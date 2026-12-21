@@ -365,6 +365,9 @@ def check_templates(folder=TEMPLATE_DIR, manifest=TEMPLATE_MANIFEST, audited_dig
             raise ValueError
     except ValueError:
         return Templates(manifest='unreadable', audited=audited)
+    keys = {name.rsplit('_1920x1080_', 1)[0].casefold() for _, name in rows}
+    if len(keys) != len(rows):
+        return Templates(manifest='unreadable', audited=audited)
     missing = mismatched = 0
     for digest, name in rows:
         try:
