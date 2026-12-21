@@ -1,5 +1,6 @@
 """国服历练。一键日常和独立入口都按场数与总预算连续挑战；独立入口默认单场。"""
 from dataclasses import dataclass, field, replace
+from itertools import count
 from time import monotonic
 import re
 from types import SimpleNamespace
@@ -91,6 +92,9 @@ class TrainingReceipt:
     energy_before: int | None = None
     planned_runs: int | None = 1  # 独立入口在读出策略前为 None
     later_rounds: list['TrainingReceipt'] = field(default_factory=list)
+    # 进程内唯一序号，供一键日常按回执身份去重（#105）。不随对象地址变化，不参与相等比较和 repr；
+    # 不能由调用方指定，replace 出的新回执另取序号。
+    serial: int = field(default_factory=count(1).__next__, init=False, repr=False, compare=False)
 
     @property
     def rounds(self):
