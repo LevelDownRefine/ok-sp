@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from tempfile import TemporaryDirectory
 
 
-TEMPLATE_MANIFEST = 'd407f9a4f0a8252db8abeab22989164e2c733a997d447e1b14393c74dd372828'
+TEMPLATE_MANIFEST = '6ba2d82148f665fcc4723912983a7571da326ab9f16c68a3c3f3cc873827d2d6'
 
 
 def verify_admin_launcher(data):

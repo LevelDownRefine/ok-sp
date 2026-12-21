@@ -6,25 +6,18 @@ import cv2
 from ok import Box
 from ok.feature.FeatureSet import TemplateFormatError
 
-from src.estate import View, CITY, ESTATE, HOME, MENU
-from src.estate_run import BONUS, INCOME, REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
+from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY
+from src.estate_run import BONUS, INCOME, REJECT, TITLE_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, RATE, FRAME
 
 # 内置图标的搜索区按客户区宽高归一化，顺序为左、上、右、下。
 ICONS = {
-    'sp_auto_hud_alt': ('esc', '主界面 Alt', (0.9270, 0.0712, 0.9870, 0.1250)),
-    'sp_auto_estate_esc': ('esc', '主界面 Esc', (0.9270, 0.0712, 0.9870, 0.1250)),
-    'sp_auto_estate_hud': ('estate_hud', '主界面四角星', (0.1265, 0.0092, 0.1928, 0.1019)),
-    'sp_auto_estate_todo': ('todo', '待办事项图标', (0.2656, 0.3703, 0.3146, 0.4445)),
-    'sp_auto_estate_bag': ('bag', '背包图标', (0.2656, 0.4824, 0.3146, 0.5463)),
+    'sp_auto_hud_h': ('estate_hud', '主界面 H', (0.1614, 0.0231, 0.1902, 0.0815)),
     'sp_auto_estate_menu': ('estate_menu', '城中动向图标', (0.1354, 0.4490, 0.2839, 0.6139)),
-    'sp_auto_estate_city_title': ('city_title', '城中动向页标', (0.0052, 0.0138, 0.0678, 0.1019)),
     'sp_auto_estate_city_entry': ('estate_city', '地产入口插画', (0.1838, 0.4722, 0.3652, 0.6167)),
     'sp_auto_estate_title': ('sp_estate', '城市地产页标', (0.0052, 0.0138, 0.0678, 0.1019)),
     'sp_auto_estate_ready': ('sp_income_ready', '可领收益图标', (0.1354, 0.0833, 0.1683, 0.1278)),
     'sp_auto_estate_cooldown': ('cooldown', '冷却收益图标', (0.0937, 0.0833, 0.1303, 0.1278)),
-    'sp_auto_estate_milestone': ('estate_milestone', '里程碑四瓣花', (0.0114, 0.2175, 0.0521, 0.2880)),
     'sp_auto_estate_reward': ('reward', '奖励行四菱形', (0.0125, 0.3055, 0.0417, 0.4445)),
-    'sp_auto_estate_plan': ('estate_plan', '计划阶段徽章', (0.4635, 0.0185, 0.5365, 0.0741)),
 }
 
 
@@ -77,7 +70,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
     try:
         if features and features.check_size(image):
             for key, (evidence, label, (x, y, r, b)) in ICONS.items():
-                if evidence in hits or (hud_only and evidence not in ('estate_hud', 'esc')):
+                if hud_only and evidence != 'estate_hud':
                     continue
                 if not features.feature_exists(key):
                     continue
@@ -119,22 +112,20 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
 
     def result():
         if hud_only:
-            return View(HOME) if {'estate_hud', 'esc'} <= hits else View()
-        pages = hits & {'sp_estate', 'city_title', 'estate_menu', 'estate_hud'}
+            return View(HOME) if 'estate_hud' in hits else View()
+        pages = hits & {'sp_estate', 'estate_city', 'estate_menu', 'estate_hud'}
         if len(pages) > 1:
             return reject(MARKER)
-        if 'sp_estate' not in hits:
-            if {'estate_hud', 'esc'} <= hits:
-                return View(HOME)
-            if {'city_title', 'estate_city'} <= hits:
-                target('estate_city', '地产', 0.01771, 0.06019, 0.02292, 0.02222)
-                return View(CITY)
-            if {'estate_menu', 'todo', 'bag'} <= hits:
-                target('estate_menu', CITY, 0.05104, 0.03889, 0.04115, 0.02593)
-                return View(MENU)
-            return reject(ENTRY_MISSING if 'city_title' in hits else TITLE_MISSING)
-        if 'estate_city' in hits:
-            return reject(MARKER)
+        if 'estate_hud' in pages:
+            return View(HOME)
+        if 'estate_menu' in pages:
+            target('estate_menu', CITY, 0.05104, 0.03889, 0.04115, 0.02593)
+            return View(MENU)
+        if 'estate_city' in pages:
+            target('estate_city', '地产', 0.01771, 0.06019, 0.02292, 0.02222)
+            return View(CITY)
+        if 'sp_estate' not in pages:
+            return reject(TITLE_MISSING)
 
         def bright(x, y, r, b):
             return int((image[y:b, x:r].min(axis=2) > 214).sum())
@@ -159,14 +150,8 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
                 return reject(INCOME_STATE)
             minutes, seconds = timers[0]
             cd = int(minutes)*60 + int(seconds)
-        if 'estate_milestone' not in hits or 'reward' not in icons:
-            return reject(MILESTONE)
-        if 'estate_plan' not in hits:
-            return reject(PLAN)
         if ready:
-            target('sp_income_ready', INCOME, 0.02187, 0.00000, 0.05312, 0.02130)
-        preview = target('reward', BONUS, 0.01667, 0.00000, 0.05729, 0.02500)
-        y = round(preview.y + preview.height/2)
+            target('sp_income_ready', INCOME, 0.02187, 0.0, 0.05312, 0.02130)
         panel = scan(42, 132, 442, 217)
 
         def recognize_line(x, y, r, b):
@@ -205,18 +190,22 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
             rates.append(unique([int(m[1]) for a in panel if x < a.x+a.width/2 < r and a.y > 171
                                  and (m := re.fullmatch(r'\+?(\d{1,6})/分钟', a.name))]))
         claim = None
-        rewards = tuple(numbers(scan(x, y+27, r, y+65, 3, True), x, y+26, r, y+66)
-                        for x, r in ((211, 302), (337, 379)))
-        # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
-        if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
-            patch = image[y-15:y+15, 177:221]
-            dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
-            band = image[y+14:y+31, 78:335].astype('int16')
-            gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
-            if dots > 60 and gold > .06 and None not in rewards and any(rewards):
-                claim = True
-            elif dots < 6 and gold < .03:
-                claim = False
+        rewards = EMPTY
+        if 'reward' in icons:
+            preview = target('reward', BONUS, 0.01667, 0.0, 0.05729, 0.025)
+            y = round(preview.y + preview.height/2)
+            rewards = tuple(numbers(scan(x, y+27, r, y+65, 3, True), x, y+26, r, y+66)
+                            for x, r in ((211, 302), (337, 379)))
+            # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
+            if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
+                patch = image[y-15:y+15, 177:221]
+                dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
+                band = image[y+14:y+31, 78:335].astype('int16')
+                gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
+                if dots > 60 and gold > .06 and None not in rewards and any(rewards):
+                    claim = True
+                elif dots < 6 and gold < .03:
+                    claim = False
         dot = image[51:89, 964:1008]
         red = int(((dot[:, :, 2] > 190) & (dot[:, :, 1] < 90) & (dot[:, :, 0] < 95)).sum()) > 40
         if cd is not None and None in rates:

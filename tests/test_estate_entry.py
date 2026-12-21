@@ -1221,7 +1221,7 @@ class InspectRejectionTests(unittest.TestCase):
         'plan': (918, 40, 1000, 120, 3, True),
         'wallet': (1420, 25, 1740, 110, 2.5, False),
     }
-    BASE = {'title', 'milestone', 'plan', 'reward'}
+    BASE = {'title', 'reward'}
 
     @classmethod
     def setUpClass(cls):
@@ -1264,7 +1264,7 @@ class InspectRejectionTests(unittest.TestCase):
         return read
 
     def check(self, hits, *, image=None, timer=(), rates=True):
-        icons = {'sp_auto_estate_' + name for name in hits}
+        icons = {'sp_auto_hud_h' if name == 'hud' else 'sp_auto_estate_' + name for name in hits}
         def match(_image, key, **kwargs):
             x, y = (38, 438) if key.endswith('_reward') else (277, 103)
             return [SimpleNamespace(x=x, y=y, height=27, confidence=.99)]
@@ -1291,12 +1291,12 @@ class InspectRejectionTests(unittest.TestCase):
     def test_navigation_icons_skip_ocr_and_keep_click_targets(self):
         from src.estate_run import button
         for page, keys, action, point in (
-            (HOME, ('hud', 'esc'), None, None),
-            (MENU, ('menu', 'todo', 'bag'), CITY, (452, 601)),
-            (CITY, ('city_title', 'city_entry'), '地产', (518, 588)),
+            (HOME, ('hud',), None, None),
+            (MENU, ('menu',), CITY, (452, 601)),
+            (CITY, ('city_entry',), '地产', (518, 588)),
         ):
             with self.subTest(page=page):
-                hits = {'sp_auto_estate_' + key for key in keys}
+                hits = {'sp_auto_hud_h'} if page == HOME else {'sp_auto_estate_' + key for key in keys}
                 x, y = (314, 545) if page == MENU else (462, 511)
                 icon = SimpleNamespace(x=x, y=y, confidence=.99)
                 features = SimpleNamespace(
@@ -1327,20 +1327,25 @@ class InspectRejectionTests(unittest.TestCase):
         self.assertEqual((view.page, view.cooldown, reason), (ESTATE, 294, None))
         self.assertIsNone(button(INCOME, boxes))
 
+    def test_estate_income_does_not_require_reward_icon(self):
+        view, reason, boxes = self.check({'title', 'ready'})
+        self.assertEqual((view.page, reason), (ESTATE, None))
+        self.assertTrue(view.ready)
+        self.assertIsNone(view.milestone_ready)
+        self.assertEqual(estate_run.button(INCOME, boxes), (370, 114))
+        self.assertIsNone(estate_run.button(estate_run.BONUS, boxes))
+
     def test_each_rejection_category(self):
         ready = self.BASE | {'ready'}
         cool = self.BASE | {'cooldown'}
         cases = [
-            (set(), TITLE, {}), ({'hud'}, TITLE, {}),
-            ({'city_title'}, ENTRY_MISSING, {}),
-            ({'city_title', 'menu'}, MARKER, {}), (ready | {'hud'}, MARKER, {}),
+            (set(), TITLE, {}),
+            ({'city_entry', 'menu'}, MARKER, {}), (ready | {'hud'}, MARKER, {}),
             (ready, DIM, {'image': self.image(dark=True)}),
             (ready, DIM, {'image': self.image(flying=True)}),
             (self.BASE, INCOME_STATE, {}), (cool, INCOME_STATE, {}),
             (cool | {'ready'}, CONFLICT, {}),
             (cool, CONFLICT, {'timer': ['04:59', '04:55']}),
-            (ready - {'milestone'}, MILESTONE, {}), (ready - {'reward'}, MILESTONE, {}),
-            (ready - {'plan'}, PLAN, {}),
             (cool, RATE, {'timer': ['04:59'], 'rates': False}),
             (ready, estate_run.FRAME, {'image': self.np.zeros((1000, 1000, 3), self.np.uint8)}),
         ]
