@@ -1,21 +1,25 @@
 # 交接
 
 - 记录时间：2026-12-21
-- 分支与核对过的提交：fix/launcher-focus-recheck，基于 origin/main `88e68c9`
-- 一行状态：`enter_game` 三处检查的短暂失焦统一可恢复，仅合成测试；未实机
+- 分支与核对过的提交：fix/launcher-focus-recheck，已变基到 origin/main `8120de7`；首个提交后补独立审查修正
+- 一行状态：`enter_game` 各检查点短暂失焦可恢复，独立审查一项建议修复与两项小问题已改；仅合成测试，未实机
 - 下一步具体动作：维护者合并后，在游戏关闭时命令行启动一键日常，标题页 3 秒复核期间切走窗口数秒再切回，看是否恢复并只点击一次
 - 阻塞或待维护者决定：无
 - 已做改动：
-  - `src/launcher.py` `enter_game`：整轮循环体（循环开头检查、3 秒复核后检查、点击及守卫、确认主界面前检查）都在同一 `except WindowTemporarilyBlocked` 内；暂停时丢弃上一帧页面识别，恢复后先等 3 秒、再检查窗口并取新帧
-  - 点击前先计次；`click_client` 中途失焦按派发结果不明处理，计入次数，10 秒后在新帧仍为标题页时才允许第 2 次点击（原上限 2 次）
-  - 截止时间、次数在暂停和恢复时都不重置；其他异常（F10、用户接管、窗口/进程/客户区变化、光标偏移）原样抛出
+  - 循环开头、3 秒复核后、点击守卫内、确认主界面前的 `WindowTemporarilyBlocked` 统一暂停；丢弃上一帧页面识别
+  - 恢复改用 `window_retry.wait_until_ready` + `estate_live.window_ready`（与一键日常相同：原窗口连续 2 秒可用，复查被遮挡的点击坐标）；等待时用 `driver.check` 只放过失焦，F10、用户接管、窗口身份变化仍抛出；等待上限为原截止时间剩余量
+  - 点击中途的 `WindowTemporarilyBlocked` 不计次：都发生在按下鼠标前（见下）；点击成功后才计次并设 10 秒间隔，上限 2 次
+  - 超时且从未发出点击时，错误文字写明「未发送进入点击」
+  - 退出（返回或抛出）时清除 `INTERRUPTIONS.blocked/blocked_point`，保留 `hard_stop`
 - 已核实结论：
-  - 原代码只有循环开头的检查可恢复；3 秒复核后、确认主界面前、点击守卫内的失焦直接抛出
-  - 硬停止在 `estate_live.LiveInput` 中是普通 `RuntimeError`（`hard_stop`），与 `WindowTemporarilyBlocked` 可区分
-  - 测试替身每次取帧给新数组且递增 `_last_frame_time`，符合 FrameGate 新帧规则（#69）
+  - `estate_live.LiveInput` 抛 `WindowTemporarilyBlocked` 的位置（`check`、`clickable` 遮挡、`click_client` 落点遮挡）都在 `self.click` 之前；ok-script 3.0.26 `PynputInteraction.click` 先调 `clickable()` 再 `controller.press`，按下后只有 sleep/release，不会抛失焦。`ChildInputBase` 不抛该异常。按下后可能出现的其他异常直接结束任务，不补点
+  - `INTERRUPTIONS` 的读者：orchestrator 每个模块前 `clear()`，detective/reward_cycle 在模块内读取，`window_ready` 只读 `blocked_point`；清除启动器留下的失焦记录对它们无影响
+  - 测试替身每次取帧给新数组并递增 `_last_frame_time`，符合 FrameGate 新帧规则（#69）
 - 跑过的检查与结果：
-  - 新增 `EnterGameFocusTests` 14 项；在 origin/main 上 13 处断言失败，无导入错误或异常错误
-  - 定向变异 13 个全部被杀
-  - 全量：普通 venv 1404 项通过（跳过 108）；OK venv offscreen 1409 项通过（跳过 73）
-- 待验证的假设：真实失焦时长、Windows 切回后前台稳定所需时间；LiveInput 中途失焦实际都发生在按下鼠标之前，但按「结果不明」保守计次
+  - `EnterGameFocusTests` 21 项；首轮 14 项在原 main 上 13 处断言失败；审查修正的回归在首个提交（6490675）上 9 处断言失败，均无导入错误
+  - 定向变异：首轮 13 个、审查后 18 个全部被杀
+  - 审查脚本 burn_attempts：两次按下前失焦后仍发出 2 次点击（原为 0 次）
+  - 全量：普通 venv 1445 项通过（跳过 108）；OK venv offscreen 1450 项通过（跳过 73）
+- 待验证的假设：真实失焦时长、切回后前台稳定时间
+- 已有行为（未改、未实机）：第一次点击实际生效但标题页超过 10 秒仍可见时，会在新帧复核后在 (960,660) 发出第 2 次点击
 - 等待的实机反馈：标题页复核期间短暂切走窗口后的恢复表现

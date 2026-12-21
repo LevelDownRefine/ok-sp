@@ -4,13 +4,14 @@ import unittest
 from itertools import chain, repeat
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import ModuleType
 from unittest.mock import Mock, call, patch
 
 import numpy as np
 
 from src import child_session_agent as agent
 from src import launcher
-from src.daily_flow.window_retry import WindowTemporarilyBlocked
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked, blocked
 
 
 class LauncherTests(unittest.TestCase):
@@ -130,7 +131,10 @@ class LauncherTests(unittest.TestCase):
         def elapsed():
             return sum(c.args[0] for c in task.sleep.call_args_list)
 
+        live = ModuleType("src.estate_live")
+        live.window_ready = lambda: None
         with (
+            patch.dict(sys.modules, {"src.estate_live": live}),
             patch.object(launcher.time, "monotonic", side_effect=elapsed),
             patch(
                 "src.child_session_runtime._title_entry_snapshot", return_value=True
@@ -177,6 +181,8 @@ class TitleHarness:
         self.faults = {}
         self.click_faults = []
         self.blocked_between = None
+        self.unready = lambda now: None  # 额外的未就绪原因（如反复抢焦点）
+        self.probe_errors = []
         self.title_logged = False
         self.pages = []
 
@@ -210,12 +216,30 @@ class TitleHarness:
         self.events.append(("check", self.now()))
         if self.blocked_between and self.blocked_between[0] <= self.now() < self.blocked_between[1]:
             self.events.append(("blocked", self.now()))
-            raise WindowTemporarilyBlocked("focus")
+            raise blocked("所选窗口不在前台，已停止输入。")
         pending = self.faults.get(where)
         if pending:
             error = pending.pop(0)
             self.events.append(("fault", where))
             raise error
+
+    @staticmethod
+    def make(fault):
+        """异常可延迟构造，使 blocked()/hard_stop() 的记录在运行时写入。"""
+        return fault() if callable(fault) else fault
+
+    def ready(self):
+        """替代 estate_live.window_ready：只读，返回未就绪原因或 None。"""
+        now = self.now()
+        if self.probe_errors:
+            self.events.append(("fault", "probe"))
+            raise self.make(self.probe_errors.pop(0))
+        reason = None
+        if self.blocked_between and self.blocked_between[0] <= now < self.blocked_between[1]:
+            reason = "游戏窗口不在前台"
+        reason = reason or self.unready(now)
+        self.events.append(("probe", now, reason, INTERRUPTIONS.blocked_point))
+        return reason
 
     def title(self, frame, task):
         if self.title_until is not None:
@@ -236,13 +260,17 @@ class TitleHarness:
         guard()
         if self.click_faults:
             self.events.append(("fault", "click"))
-            raise self.click_faults.pop(0)
+            raise self.make(self.click_faults.pop(0))
         self.clicks.append(self.now())
         self.events.append(("click", self.now()))
 
     def run(self):
         """返回 enter_game 抛出的异常；正常返回时为 None。"""
+        live = ModuleType("src.estate_live")
+        live.window_ready = self.ready
+        INTERRUPTIONS.clear()
         with (
+            patch.dict(sys.modules, {"src.estate_live": live}),
             patch.object(launcher.time, "monotonic", side_effect=self.now),
             patch(
                 "src.child_session_runtime._title_entry_snapshot", side_effect=self.title
@@ -259,6 +287,10 @@ class TitleHarness:
                 self.error = exc
             else:
                 self.error = None
+        self.interruptions = (
+            INTERRUPTIONS.blocked, INTERRUPTIONS.blocked_point, INTERRUPTIONS.hard_stop
+        )
+        INTERRUPTIONS.clear()
         self.shapes = {
             args[0].shape[:2] for m in (title, home) for args, _ in m.call_args_list
         }
@@ -361,6 +393,7 @@ class EnterGameFocusTests(unittest.TestCase):
                 self.assertIsInstance(error, RuntimeError)
                 self.assertNotIsInstance(error, WindowTemporarilyBlocked)
                 self.assertIn("未确认大世界或主菜单", str(error))
+                self.assertIn("未发送进入点击", str(error))
                 self.assertEqual(h.clicks, [])
                 self.assertLessEqual(h.now(), TITLE_LOAD_TIMEOUT + 3)
                 self.assertGreaterEqual(h.now(), TITLE_LOAD_TIMEOUT)
@@ -374,22 +407,102 @@ class EnterGameFocusTests(unittest.TestCase):
         error = h.run()
         self.assertIsInstance(error, RuntimeError)
         self.assertIn("未确认大世界或主菜单", str(error))
+        self.assertNotIn("未发送进入点击", str(error))
         self.assertEqual(len(h.clicks), 2)
         self.assertGreaterEqual(h.clicks[1] - h.clicks[0], 10)
         self.assertLessEqual(h.now(), TITLE_LOAD_TIMEOUT + 3)
 
-    def test_block_during_click_counts_attempt_and_does_not_reclick_at_once(self):
-        # 点击过程中失焦：派发结果不明，计入次数，恢复后不立即补点。
+    def test_pre_press_block_in_click_does_not_use_attempts(self):
+        # LiveInput 的失焦/遮挡都在按下鼠标前抛出：未发出的点击不计次（复审 burn_attempts）。
+        point = (640, 619)
+        h = TitleHarness()
+        h.click_faults = [lambda: blocked("所选窗口不在前台，已停止输入。"),
+                          lambda: blocked("点击位置被遮挡，未点击。", point)]
+        self.assertIsNone(h.run())
+        self.assertEqual(h.driver.click_client.call_count, 3)
+        self.assertEqual(len(h.clicks), 1)
+        # 恢复等待期间保留被遮挡坐标，供 window_ready 复查。
+        self.assertIn(point, [e[3] for e in h.events if e[0] == "probe"])
+        self.assert_clean(h)
+
+    def test_pre_press_blocks_keep_full_click_budget(self):
         h = TitleHarness(title_until=10**6, home_at=10**6)
-        h.click_faults = [WindowTemporarilyBlocked("covered")]
+        h.click_faults = [lambda: blocked("所选窗口不在前台，已停止输入。")] * 2
         error = h.run()
-        self.assertIsInstance(error, RuntimeError)
-        self.assertNotIsInstance(error, WindowTemporarilyBlocked)
-        fault = next(i for i, e in enumerate(h.events) if e == ("fault", "click"))
-        fault_time = max(e[1] for e in h.events[:fault] if e[0] in ("sleep", "check"))
-        self.assertEqual(len(h.clicks), 1)  # 两次尝试：一次结果不明，一次成功
-        self.assertGreaterEqual(h.clicks[0] - fault_time, 10)
+        self.assertIn("未确认大世界或主菜单", str(error))
+        self.assertNotIn("未发送进入点击", str(error))
+        self.assertEqual(h.driver.click_client.call_count, 4)
+        self.assertEqual(len(h.clicks), 2)
+        self.assertGreaterEqual(h.clicks[1] - h.clicks[0], 10)
+
+    def test_recovery_requires_two_seconds_stable_window(self):
+        h = TitleHarness()
+        h.faults["start"] = [WindowTemporarilyBlocked("focus")]
+        h.unready = lambda now: "游戏窗口不在前台" if 1 <= now < 1.5 else None
+        self.assertIsNone(h.run())
+        fault = h.events.index(("fault", "start"))
+        first = next(i for i in range(fault, len(h.events)) if h.events[i][0] == "frame")
+        probes = [e for e in h.events[fault:first] if e[0] == "probe"]
+        self.assertTrue(probes, "恢复前未用 window_ready 复查窗口")
+        unready = [e[1] for e in probes if e[2] is not None]
+        self.assertEqual(unready, [1.0])
+        self.assertGreaterEqual(h.events[first][1] - unready[-1], 2)
+        self.assertEqual(len(h.clicks), 1)
+
+    def test_flapping_window_never_resumes_before_deadline(self):
+        from src.child_session_runtime import TITLE_LOAD_TIMEOUT
+
+        h = TitleHarness(title_until=10**6)
+        h.faults["start"] = [WindowTemporarilyBlocked("focus")]
+        h.unready = lambda now: "游戏窗口不在前台" if int(now) % 2 else None
+        error = h.run()
+        self.assertIn("未发送进入点击", str(error))
+        self.assertEqual(h.clicks, [])
+        self.assertFalse(any(e[0] == "frame" for e in h.events))
+        self.assertLessEqual(h.now(), TITLE_LOAD_TIMEOUT + 1)
+
+    def test_probe_hard_stop_propagates(self):
+        from src.daily_flow.window_retry import hard_stop
+
+        h = TitleHarness()
+        h.faults["start"] = [WindowTemporarilyBlocked("focus")]
+        h.probe_errors = [lambda: hard_stop("按下 F10，停止本次前台操作")]
+        error = h.run()
+        self.assertEqual(str(error), "按下 F10，停止本次前台操作")
+        self.assertEqual(h.events[-1], ("fault", "probe"))
+        self.assertEqual(h.clicks, [])
+        self.assertEqual(h.interruptions[2], "按下 F10，停止本次前台操作")
+
+    def test_interruption_marks_cleared_on_exit(self):
+        point = (640, 619)
+        for title_until, expect_error in ((None, False), (10**6, True)):
+            with self.subTest(expect_error=expect_error):
+                h = TitleHarness(title_until=title_until, home_at=10**6 if expect_error else None)
+                h.blocked_between = (3, 10)
+                h.click_faults = [lambda: blocked("点击位置被遮挡，未点击。", point)]
+                error = h.run()
+                self.assertEqual(error is not None, expect_error)
+                self.assertTrue(any(e[0] == "blocked" for e in h.events))
+                self.assertEqual(h.interruptions, (None, None, None))
+
+    def test_block_after_clicks_does_not_restore_click_budget(self):
+        h = TitleHarness(title_until=10**6, home_at=10**6)
+        h.blocked_between = (30, 35)
+        error = h.run()
+        self.assertIn("未确认大世界或主菜单", str(error))
+        self.assertEqual(len(h.clicks), 2)
+        self.assertLess(h.clicks[1], 30)
         self.assertEqual(h.driver.click_client.call_count, 2)
+
+    def test_late_block_wait_ends_at_original_deadline(self):
+        from src.child_session_runtime import TITLE_LOAD_TIMEOUT
+
+        h = TitleHarness(title_until=10**6, home_at=10**6)
+        h.blocked_between = (50, 10**6)
+        error = h.run()
+        self.assertIn("未确认大世界或主菜单", str(error))
+        self.assertGreaterEqual(h.now(), TITLE_LOAD_TIMEOUT)
+        self.assertLessEqual(h.now(), TITLE_LOAD_TIMEOUT + 1)
 
     def test_block_during_click_then_title_leaves_never_reclicks(self):
         h = TitleHarness(title_until=6, home_at=20)
@@ -438,6 +551,11 @@ class EnterGameFocusTests(unittest.TestCase):
                         )
                         self.assertEqual(len(h.clicks), 0 if before_click else 1)
                         self.assertEqual(h.driver.hwnd_window.visible_monitors, [])
+                        if where == "paused":
+                            # 等待恢复期间的第一次检查即停止，不吞掉硬停止。
+                            fault = next(i for i, e in enumerate(h.events) if e[0] == "fault")
+                            checks = [e for e in h.events[fault:] if e[0] == "check"]
+                            self.assertEqual(len(checks), 1)
         finally:
             INTERRUPTIONS.clear()
 
