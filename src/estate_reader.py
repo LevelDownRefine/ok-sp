@@ -6,7 +6,7 @@ import cv2
 from ok import Box
 from ok.feature.FeatureSet import TemplateFormatError
 
-from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY, UNKNOWN
+from src.estate import View, CITY, ESTATE, HOME, MENU
 from src.estate_run import BONUS, INCOME, REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
 
 # 名称、参考像素搜索区。内置模板和本地模板共用搜索区。
@@ -23,6 +23,7 @@ CROPS = {
 
 # 内置图标复用本地模板的证据名，保留原有离线裁图类别。
 ICONS = {
+    'sp_auto_hud_alt': ('esc', '主界面 Alt', (1780, 77, 1895, 135)),
     'sp_auto_estate_esc': ('esc', '主界面 Esc', (1780, 77, 1895, 135)),
     'sp_auto_estate_hud': ('estate_hud', '主界面四角星', (243, 10, 370, 110)),
     'sp_auto_estate_todo': ('todo', '待办事项图标', (510, 400, 604, 480)),
@@ -102,7 +103,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
     except (TemplateFormatError, OSError, ValueError, cv2.error):
         hits.clear()
         icons.clear()
-        logs = ['模板无效，使用 OCR。']
+        logs = ['模板无效，停止页面识别。']
 
     def scan(x, y, r, b, zoom=2, pad=False):
         part = image[y:b, x:r]
@@ -114,20 +115,8 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         for a in read(part) or ():
             text = ''.join(normalize('NFKC', a.name).split())
             found.append(Box(x-dx+a.x/zoom, y-dy+a.y/zoom, a.width/zoom, a.height/zoom, a.confidence, text))
-        boxes.extend(found)
+        boxes.extend(a for a in found if any(c.isdigit() for c in a.name))
         return found
-
-    def names(words):
-        return {v.name for v in words}
-
-    def home():
-        # 日常模块的回退识别只看两侧按键，避免在未知画面上扫描列表或正文。
-        left = (243, 10, 370, 100) if hud_only else (20, 10, 380, 230)
-        right = (1780, 77, 1895, 135) if hud_only else (1700, 0, 1915, 150)
-        if ('estate_hud' in hits or 'H' in names(scan(*left))) and (
-                'esc' in hits or names(scan(*right)) & {'Esc', 'Alt'}):
-            return View(HOME)
-        return View()
 
     def reject(reason):
         logs.append(REJECT + reason)
@@ -142,12 +131,12 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
 
     def result():
         if hud_only:
-            return home()
+            return View(HOME) if {'estate_hud', 'esc'} <= hits else View()
         pages = hits & {'sp_estate', 'city_title', 'estate_menu', 'estate_hud'}
         if len(pages) > 1:
             return reject(MARKER)
         if 'sp_estate' not in hits:
-            if {'estate_hud', 'esc'} <= icons.keys():
+            if {'estate_hud', 'esc'} <= hits:
                 return View(HOME)
             if {'city_title', 'estate_city'} <= icons.keys():
                 target('estate_city', '地产', 34, 65, 44, 24)
@@ -155,21 +144,8 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
             if {'estate_menu', 'todo', 'bag'} <= icons.keys():
                 target('estate_menu', CITY, 98, 42, 79, 28)
                 return View(MENU)
-        panel = scan(16, 32, 490, 251)
-        title = names([a for a in panel if a.y < 86])
-        if ESTATE not in title and 'sp_estate' not in hits:
-            buttons = names(scan(238, 385, 811, 660, 1.4))
-            if CITY in title or 'city_title' in hits:
-                if 'estate_menu' in hits:
-                    return reject(MARKER)
-                if '地产' in buttons or 'estate_city' in hits:
-                    return View(CITY)
-                return reject(ENTRY_MISSING)
-            if (CITY in buttons or 'estate_menu' in hits) and {'待办事项', '背包'} <= buttons:
-                return View(MENU)
-            found = home()
-            return found if found.page != UNKNOWN else reject(TITLE_MISSING)
-        if CITY in title or hits & {'city_title', 'estate_hud', 'estate_menu', 'estate_city'}:
+            return reject(ENTRY_MISSING if 'city_title' in hits else TITLE_MISSING)
+        if 'estate_city' in hits:
             return reject(MARKER)
 
         def bright(x, y, r, b):
@@ -178,34 +154,32 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         # 暗场时 OCR 仍能读出底层。收益飞行动画会覆盖原本暗色的进度条。
         if bright(107, 42, 227, 88) < 60 or bright(145, 139, 221, 167) < 20:
             return reject(DIM)
-        labels = [a.name for a in panel if 94 < a.y+a.height/2 < 131]
-        if _income_flying(image, '当前可领取' in labels):
-            return reject(DIM)
-        timer = r'(\d{1,2}):([0-5]\d)'
-        suffix = r'(?:后可领取收益)?' if 'cooldown' in hits else '后可领取收益'
-        timers = [m.groups() for t in labels if (m := re.fullmatch(timer + suffix, t))]
-        ready = '当前可领取' in labels or 'sp_income_ready' in hits
-        # 冷却图标只用于排除矛盾，倒计时仍须读到实际数值。
+        ready = 'sp_income_ready' in icons
         if ready and 'cooldown' in hits:
             return reject(CONFLICT)
-        if len(timers) > 1 or (ready and any('后可' in s or ':' in s for s in labels)):
-            return reject(CONFLICT)
-        cd = int(timers[0][0])*60 + int(timers[0][1]) if timers else None
-        if not ready and cd is None:
-            return reject(INCOME_STATE)
-        if 'sp_income_ready' in icons and INCOME not in names(panel):
-            target('sp_income_ready', INCOME, 42, 0, 102, 23)
-        reward_icon = icons.get('reward')
-        if reward_icon is not None and 'estate_milestone' in hits:
-            y = round(reward_icon.y + reward_icon.height/2)
-            side = scan(170, y+20, 460, y+72, 1.65)
-        else:
-            side = scan(22, 246, 482, 512, 1.65)
-        plan = [] if 'estate_plan' in hits else scan(810, 10, 1120, 215)
-        if 'estate_milestone' not in hits and '里程碑' not in names(side):
+        if _income_flying(image, ready):
+            return reject(DIM)
+        cd = None
+        if not ready:
+            if 'cooldown' not in hits:
+                return reject(INCOME_STATE)
+            timers = [m.groups() for a in scan(241, 99, 301, 129, 3, True)
+                      if (m := re.fullmatch(r'(\d{1,2}):([0-5]\d)', a.name))]
+            if len(timers) > 1:
+                return reject(CONFLICT)
+            if not timers:
+                return reject(INCOME_STATE)
+            minutes, seconds = timers[0]
+            cd = int(minutes)*60 + int(seconds)
+        if 'estate_milestone' not in hits or 'reward' not in icons:
             return reject(MILESTONE)
-        if 'estate_plan' not in hits and '计划阶段' not in names(plan):
+        if 'estate_plan' not in hits:
             return reject(PLAN)
+        if ready:
+            target('sp_income_ready', INCOME, 42, 0, 102, 23)
+        preview = target('reward', BONUS, 32, 0, 110, icons['reward'].height)
+        y = round(preview.y + preview.height/2)
+        panel = scan(42, 132, 442, 217)
 
         def recognize_line(x, y, r, b):
             line = cv2.copyMakeBorder(image[y:b, x:r], 5, 5, 10, 10, cv2.BORDER_REPLICATE)
@@ -242,35 +216,24 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
             amounts.append(value)
             rates.append(unique([int(m[1]) for a in panel if x < a.x+a.width/2 < r and a.y > 171
                                  and (m := re.fullmatch(r'\+?(\d{1,6})/分钟', a.name))]))
-        rewards = EMPTY
         claim = None
-        previews = [a for a in side if a.name == BONUS]
-        preview = unique(previews)
-        if not previews and 'reward' in hits:
-            # 1920×1080 下标题在菱形右侧，同一行随里程碑内容上下移动。
-            preview = target('reward', BONUS, 32, 0, 110, reward_icon.height)
-        if not preview and not any(a.y > 286 for a in side):
-            return reject(MILESTONE)  # 里程碑面板正在重排
-        if preview:
-            y = round(preview.y + preview.height/2)
-            rewards = tuple(numbers(side, x, y+26, r, y+66) for x, r in [(183, 296), (319, 453)])
-            # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
-            if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
-                patch = image[y-15:y+15, 177:221]
-                dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
-                band = image[y+14:y+31, 78:335].astype('int16')
-                gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
-                if dots > 60 and gold > .06 and None not in rewards and any(rewards):
-                    claim = True
-                elif dots < 6 and gold < .03:
-                    claim = False
+        rewards = tuple(numbers(scan(x, y+27, r, y+65, 3, True), x, y+26, r, y+66)
+                        for x, r in ((211, 302), (337, 379)))
+        # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
+        if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
+            patch = image[y-15:y+15, 177:221]
+            dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
+            band = image[y+14:y+31, 78:335].astype('int16')
+            gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
+            if dots > 60 and gold > .06 and None not in rewards and any(rewards):
+                claim = True
+            elif dots < 6 and gold < .03:
+                claim = False
         dot = image[51:89, 964:1008]
         red = int(((dot[:, :, 2] > 190) & (dot[:, :, 1] < 90) & (dot[:, :, 0] < 95)).sum()) > 40
         if cd is not None and None in rates:
             return reject(RATE)  # 飞行图标仍可能遮挡速率
-        stage = numbers(plan, 918, 40, 1000, 120)
-        if stage is None:
-            stage = numbers(scan(918, 40, 1000, 120, 3, True), 918, 40, 1000, 120)
+        stage = numbers(scan(918, 40, 1000, 120, 3, True), 918, 40, 1000, 120)
         if stage is None and recognize and bright(930, 45, 990, 115) > 20:
             rows = recognize_line(930, 45, 990, 115)
             if len(rows) == 1 and rows[0][1] >= .93:

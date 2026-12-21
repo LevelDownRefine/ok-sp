@@ -1216,11 +1216,12 @@ class InspectRejectionTests(unittest.TestCase):
     """estate_reader.inspect：合成 16:9 画面和按区域应答的 OCR 替身。"""
 
     REGIONS = {
-        'panel': (16, 32, 490, 251, 2, False), 'buttons': (238, 385, 811, 660, 1.4, False),
-        'left': (20, 10, 380, 230, 2, False), 'right': (1700, 0, 1915, 150, 2, False),
-        'side': (22, 246, 482, 512, 1.65, False), 'plan': (810, 10, 1120, 215, 2, False),
+        'panel': (42, 132, 442, 217, 2, False),
+        'timer': (241, 99, 301, 129, 3, True),
+        'plan': (918, 40, 1000, 120, 3, True),
         'wallet': (1420, 25, 1740, 110, 2.5, False),
     }
+    BASE = {'title', 'milestone', 'plan', 'reward'}
 
     @classmethod
     def setUpClass(cls):
@@ -1238,19 +1239,6 @@ class InspectRejectionTests(unittest.TestCase):
         x, y, r, b, zoom, pad = region
         part = self.np.zeros((b - y + (10 if pad else 0), r - x + (20 if pad else 0), 3), self.np.uint8)
         return self.cv2.resize(part, None, fx=zoom, fy=zoom, interpolation=self.cv2.INTER_CUBIC).shape[:2]
-
-    def words(self, **changes):
-        words = {
-            'panel': [('城市地产', 40, 50, 120, 30), ('当前可领取', 330, 100, 90, 20),
-                      ('33', 120, 140, 40, 25), ('0', 350, 140, 20, 25),
-                      ('+1/分钟', 110, 180, 80, 20), ('+0/分钟', 330, 180, 80, 20),
-                      ('玩家甲UID123456', 300, 40, 150, 20)],
-            'side': [('里程碑', 40, 260, 60, 20), ('可获得奖励', 100, 400, 70, 20)],
-            'plan': [('计划阶段', 880, 130, 100, 25), ('1', 950, 70, 20, 30)],
-            'wallet': [('90', 1500, 50, 40, 22), ('40', 1650, 50, 40, 22)],
-        }
-        words.update(changes)
-        return words
 
     def image(self, dark=False, flying=False):
         image = self.np.zeros((1080, 1920, 3), self.np.uint8)
@@ -1275,17 +1263,24 @@ class InspectRejectionTests(unittest.TestCase):
                                     height=h * zoom, confidence=.99) for t, ax, ay, w, h in found]
         return read
 
-    def check(self, image, words, hits=()):
-        features = None
-        if hits:
-            features = SimpleNamespace(
-                check_size=lambda _: True, feature_exists=lambda key: key in hits,
-                find_feature=lambda _image, key, **_: [object()] if key in hits else [])
-        view, found, logs = self.inspect(image, features, self.read(words))
-        for line in logs:
-            self.assertNotIn('玩家甲', line)
-            self.assertNotIn('UID', line)
-        return view, rejection(logs), logs
+    def check(self, hits, *, image=None, timer=(), rates=True):
+        icons = {'sp_auto_estate_' + name for name in hits}
+        def match(_image, key, **kwargs):
+            x, y = (38, 438) if key.endswith('_reward') else (277, 103)
+            return [SimpleNamespace(x=x, y=y, height=27, confidence=.99)]
+
+        features = SimpleNamespace(check_size=lambda _: True, feature_exists=icons.__contains__,
+                                   find_feature=match)
+        panel = [('33', 120, 140, 40, 25), ('0', 350, 140, 20, 25)]
+        if rates:
+            panel.extend([('+1/分钟', 110, 180, 80, 20), ('+0/分钟', 330, 180, 80, 20)])
+        read = self.read({
+            'panel': panel, 'timer': [(t, 245, 100, 50, 20) for t in timer],
+            'plan': [('1', 950, 70, 20, 30)],
+            'wallet': [('90', 1500, 50, 40, 22), ('40', 1650, 50, 40, 22)],
+        })
+        view, boxes, logs = self.inspect(self.image() if image is None else image, features, read)
+        return view, rejection(logs), boxes
 
     def test_navigation_icons_skip_ocr_and_keep_click_targets(self):
         from src.estate_run import button
@@ -1306,86 +1301,47 @@ class InspectRejectionTests(unittest.TestCase):
                 if action:
                     self.assertEqual(button(action, boxes), point)
 
-    def test_estate_hud_star_still_requires_right_prompt(self):
-        hits = ('sp_auto_estate_hud',)
-        right = {'right': [('Esc', 1810, 91, 56, 27)]}
-        self.assertEqual(self.check(self.image(), right, hits)[0].page, HOME)
-        self.assertNotEqual(self.check(self.image(), {}, hits)[0].page, HOME)
+    def test_missing_templates_never_fall_back_to_ocr(self):
+        for features in (None, SimpleNamespace(check_size=lambda _: False)):
+            for hud_only in (False, True):
+                view, boxes, _ = self.inspect(self.image(), features,
+                                              lambda _: self.fail('不应回退 OCR'), hud_only=hud_only)
+                self.assertEqual((view, boxes), (UNKNOWN_VIEW, []))
 
-    def test_cooldown_icon_blocks_ready_but_cannot_supply_a_timer(self):
-        hits = ('sp_auto_estate_cooldown',)
-        self.assertEqual(self.check(self.image(), self.words(), hits)[1], CONFLICT)
-        panel = [w for w in self.words()['panel'] if w[0] != '当前可领取']
-        self.assertEqual(self.check(self.image(), self.words(panel=panel), hits)[1], INCOME_STATE)
-        panel.append(('04:54', 245, 100, 50, 20))
-        self.assertEqual(self.check(self.image(), self.words(panel=panel), hits)[0].cooldown, 294)
-
-    def test_reward_icon_locates_row_without_title_but_needs_claim_evidence(self):
+    def test_ready_and_cooldown_pages(self):
         from src.estate_run import BONUS, button
-        icon = SimpleNamespace(x=38, y=438, height=27, confidence=.99)
-        features = SimpleNamespace(
-            check_size=lambda _: True, feature_exists=lambda k: k == 'sp_auto_estate_reward',
-            find_feature=lambda *args, **kwargs: [icon])
-        words = self.words(side=[('里程碑', 40, 260, 60, 20),
-                                 ('200,000', 215, 490, 70, 20), ('50', 340, 490, 20, 20)])
-        view, boxes, _ = self.inspect(self.image(), features, self.read(words))
-        self.assertEqual(button(BONUS, boxes), (125, 452))
-        self.assertFalse(view.milestone_ready)
-
-    def test_ready_and_cooldown_pages_have_no_rejection(self):
-        view, reason, logs = self.check(self.image(), self.words())
+        view, reason, boxes = self.check(self.BASE | {'ready'})
+        self.assertIsNone(reason)
         self.assertEqual((view.page, view.amount, view.rate, view.stage), (ESTATE, (33, 0), (1, 0), 1))
         self.assertTrue(view.ready)
-        self.assertIsNone(reason)
-        self.assertEqual(logs, [])
-        panel = self.words()['panel']
-        cool = [w for w in panel if w[0] != '当前可领取'] + [('04:59后可领取收益', 330, 100, 150, 20)]
-        view, reason, _ = self.check(self.image(), self.words(panel=cool))
-        self.assertEqual((view.page, view.cooldown, reason), (ESTATE, 299, None))
+        self.assertFalse(view.milestone_ready)
+        self.assertEqual(button(BONUS, boxes), (125, 452))
+        self.assertEqual(button(INCOME, boxes), (370, 114))
+        view, reason, boxes = self.check(self.BASE | {'cooldown'}, timer=['04:54'])
+        self.assertEqual((view.page, view.cooldown, reason), (ESTATE, 294, None))
+        self.assertIsNone(button(INCOME, boxes))
 
     def test_each_rejection_category(self):
-        panel = self.words()['panel']
-        no_ready = [w for w in panel if w[0] != '当前可领取']
-        cool_no_rate = [w for w in no_ready if '分钟' not in w[0]] + [('04:59后可领取收益', 330, 100, 150, 20)]
-        cases = {
-            '相邻非地产页面': (self.image(), self.words(panel=[('其他页面', 40, 50, 120, 30)]), TITLE),
-            '标题冲突': (self.image(), self.words(panel=panel + [(CITY, 170, 50, 100, 30)]), MARKER),
-            '城中动向无地产入口': (self.image(), self.words(panel=[(CITY, 40, 50, 120, 30)]), ENTRY_MISSING),
-            '暗场或弹窗': (self.image(dark=True), self.words(), DIM),
-            '收益动画': (self.image(flying=True), self.words(), DIM),
-            '无可领取或冷却': (self.image(), self.words(panel=no_ready), INCOME_STATE),
-            '可领取与冷却冲突': (self.image(), self.words(
-                panel=panel + [('04:59后可领取收益', 330, 120, 150, 10)]), CONFLICT),
-            '两个冷却计时': (self.image(), self.words(panel=no_ready + [
-                ('04:59后可领取收益', 330, 100, 150, 10), ('03:00后可领取收益', 330, 115, 150, 10)]), CONFLICT),
-            '里程碑标题缺失': (self.image(), self.words(side=[('可获得奖励', 100, 400, 70, 20)]), MILESTONE),
-            '里程碑重排': (self.image(), self.words(side=[('里程碑', 40, 260, 60, 20)]), MILESTONE),
-            '计划阶段缺失': (self.image(), self.words(plan=[('1', 950, 70, 20, 30)]), PLAN),
-            '冷却时速率缺失': (self.image(), self.words(panel=cool_no_rate), RATE),
-        }
-        for name, (image, words, expected) in cases.items():
-            with self.subTest(name):
-                view, reason, logs = self.check(image, words)
-                self.assertEqual(view, UNKNOWN_VIEW)
-                self.assertEqual(reason, expected)
-                self.assertEqual(logs, [REJECT + expected])
-
-    def test_navigation_markers_conflict(self):
-        city_title = self.words(panel=[(CITY, 40, 50, 120, 30)], buttons=[('地产', 470, 570, 60, 20)])
-        self.assertEqual(self.check(self.image(), city_title, hits=('estate_menu',))[1], MARKER)
-        self.assertEqual(self.check(self.image(), self.words(), hits=('estate_hud',))[1], MARKER)
-        self.assertEqual(self.check(self.image(), self.words(), hits=('sp_estate',))[1], None)
-
-    def test_non_16_9_frame(self):
-        view, reason, _ = self.check(self.np.zeros((1000, 1000, 3), self.np.uint8), {})
-        self.assertEqual((view, reason), (UNKNOWN_VIEW, '画面比例'))
-
-    def test_navigation_pages_unchanged(self):
-        city = self.words(panel=[(CITY, 40, 50, 120, 30)], buttons=[('地产', 470, 570, 60, 20)])
-        self.assertEqual(self.check(self.image(), city)[:2], (View(CITY), None))
-        menu = self.words(panel=[], buttons=[(CITY, 300, 570, 80, 20), ('待办事项', 500, 450, 80, 20),
-                                             ('背包', 650, 450, 40, 20)])
-        self.assertEqual(self.check(self.image(), menu)[:2], (View(MENU), None))
+        ready = self.BASE | {'ready'}
+        cool = self.BASE | {'cooldown'}
+        cases = [
+            (set(), TITLE, {}), ({'hud'}, TITLE, {}),
+            ({'city_title'}, ENTRY_MISSING, {}),
+            ({'city_title', 'menu'}, MARKER, {}), (ready | {'hud'}, MARKER, {}),
+            (ready, DIM, {'image': self.image(dark=True)}),
+            (ready, DIM, {'image': self.image(flying=True)}),
+            (self.BASE, INCOME_STATE, {}), (cool, INCOME_STATE, {}),
+            (cool | {'ready'}, CONFLICT, {}),
+            (cool, CONFLICT, {'timer': ['04:59', '04:55']}),
+            (ready - {'milestone'}, MILESTONE, {}), (ready - {'reward'}, MILESTONE, {}),
+            (ready - {'plan'}, PLAN, {}),
+            (cool, RATE, {'timer': ['04:59'], 'rates': False}),
+            (ready, estate_run.FRAME, {'image': self.np.zeros((1000, 1000, 3), self.np.uint8)}),
+        ]
+        for hits, expected, kwargs in cases:
+            with self.subTest(hits=hits, expected=expected):
+                view, reason, _ = self.check(hits, **kwargs)
+                self.assertEqual((view, reason), (UNKNOWN_VIEW, expected))
 
 
 if __name__ == '__main__':
