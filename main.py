@@ -60,6 +60,35 @@ def register_tasks(config, *, combat=False, activities=False):
         tasks.append(['src.tasks.HotelTask', 'HotelTask'])
 
 
+def ensure_task_admin():
+    """保留命令行任务的等待语义和退出码。"""
+    import ctypes
+    import subprocess
+
+    if ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    import win32event
+    import win32process
+    from win32com.shell import shell, shellcon
+
+    script = Path(__file__).resolve()
+    result = shell.ShellExecuteEx(
+        fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
+        lpVerb='runas',
+        lpFile=sys.executable,
+        lpParameters=subprocess.list2cmdline([str(script), *sys.argv[1:]]),
+        lpDirectory=str(script.parent),
+        nShow=1,
+    )
+    assert 'hProcess' in result
+    process = result['hProcess']
+    try:
+        win32event.WaitForSingleObject(process, win32event.INFINITE)
+        raise SystemExit(win32process.GetExitCodeProcess(process))
+    finally:
+        process.Close()
+
+
 def main():
     os.chdir(Path(__file__).resolve().parent)
     import pyappify
@@ -79,6 +108,10 @@ def main():
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
     else:
+        task = '-t' in sys.argv or '--task' in sys.argv or any(
+            arg.startswith('--task=') for arg in sys.argv)
+        if task and not child_session and sys.platform == 'win32':
+            ensure_task_admin()
         combat = '--combat' in sys.argv
         if combat:
             sys.argv.remove('--combat')
@@ -88,6 +121,9 @@ def main():
         if child_session:
             from src.windows import connect_child_session
             config = connect_child_session()
+        elif task:
+            from src.launcher import connect_task
+            config = connect_task()
         else:
             config = choose()
         if config:
