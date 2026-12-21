@@ -1,5 +1,6 @@
 """Regression: follow the packaged app entry through normal window binding."""
 import os
+from dataclasses import replace
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -69,7 +70,7 @@ class GameDeviceStartTest(unittest.TestCase):
     def setUp(self):
         self.now = 0.0
         self.game = (42, 'SilverPalace', GAME_EXE, GAME_EXE)
-        self.target = SimpleNamespace(hwnd=42, title='SilverPalace', path=GAME_EXE, size=(1280, 720))
+        self.target = live.Window(42, 88, 1., GAME_EXE, 'SilverPalace', GAME_CLASS, (1280, 720))
         self.ctrl = SimpleNamespace(
             start_timeout=3.0, window_stable_seconds=.5, check_device_error=Mock(return_value=None),
             _cancelled=Mock(return_value=False),
@@ -87,7 +88,7 @@ class GameDeviceStartTest(unittest.TestCase):
         self.enterContext(patch.object(windows.time, 'monotonic', side_effect=lambda: self.now))
         self.enterContext(patch.object(windows, '_start_lock', return_value=self.lock))
         self.visible = self.enterContext(patch.object(windows, '_visible_game', return_value=self.game))
-        self.enterContext(patch.object(live.Window, 'identify', return_value=self.target))
+        self.identify = self.enterContext(patch.object(live.Window, 'identify', return_value=self.target))
         self.wgc = self.enterContext(patch.object(windows, '_capture_ready', return_value=True))
         self.dispatch = self.enterContext(patch.object(windows.os, 'startfile'))
         self.request = self.enterContext(patch('src.game_start.request_start', return_value='已请求启动'))
@@ -112,6 +113,47 @@ class GameDeviceStartTest(unittest.TestCase):
         self.request.assert_not_called()
         self.dispatch.assert_not_called()
         self.ctrl.check_device_error.assert_called_once_with()
+
+    def test_same_client_reconnects_after_wgc_gap_and_resize(self):
+        self.visible.side_effect = lambda: None if self.now == .75 else self.game
+        resized = replace(self.target, size=(1920, 1080))
+        self.identify.side_effect = lambda hwnd: resized if self.now >= 1 else self.target
+        self.wgc.side_effect = lambda *_: self.now >= 1
+        self.assertTrue(windows._start_game_device(self.ctrl))
+        self.assertGreaterEqual(self.now, 1.4)
+        self.ctrl.cancel_start.assert_not_called()
+
+    def test_replacement_during_wgc_wait_requires_new_start(self):
+        replacement = replace(self.target, pid=99)
+        self.visible.side_effect = lambda: None if self.now == .75 else self.game
+        self.identify.side_effect = lambda hwnd: replacement if self.now >= 1 else self.target
+        self.wgc.side_effect = lambda *_: self.now >= 1
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.ctrl.resize_to_requested_size.assert_not_called()
+        self.assertTrue(windows._start_game_device(self.ctrl))
+
+    def test_reused_pid_between_initial_check_and_first_poll_is_rejected(self):
+        replacement = replace(self.target, started=2.)
+        self.identify.side_effect = [self.target, replacement]
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.ctrl.check_device_error.assert_not_called()
+
+    def test_resize_cannot_complete_start_after_deadline(self):
+        self.ctrl.resize_to_requested_size.side_effect = lambda: self.advance(self.ctrl.start_timeout)
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.assertIn('超时', self.events.call_args.args[1])
+
+    def test_changed_path_during_resize_cancels_start(self):
+        other = 'D:/Other/' + GAME_EXE
+        def switch_client():
+            self.visible.return_value = (*self.game[:3], other)
+            self.identify.return_value = replace(self.target, path=other)
+        self.ctrl.resize_to_requested_size.side_effect = switch_client
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
 
     def test_closed_game_requests_one_launch_then_waits_for_wgc(self):
         self.visible.side_effect = lambda: self.game if self.now >= .75 else None

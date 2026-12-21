@@ -13,7 +13,7 @@ class GameStartTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.desktop = Path(temp.name)
+        self.desktop = Path(temp.name).resolve()
         self.shortcut = self.desktop / '白银之城.url'
         self.sent = []
 

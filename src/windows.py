@@ -297,6 +297,7 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     locked = False
     lock = None
     play = None
+    confirmed = None
     previous = None
     stable_since = 0.0
     next_refresh = 0.0
@@ -313,6 +314,28 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             return True
         return False
 
+    def verify_client(match):
+        nonlocal confirmed, reason
+        if not match:
+            return None
+        changed = '游戏客户端已变化，已取消本次启动。请确认窗口后重新点击开始。'
+        if confirmed and (match[0], match[3]) != (confirmed.hwnd, confirmed.path):
+            raise RuntimeError(changed)
+        try:
+            target = Window.identify(match[0])
+        except (RuntimeError, OSError, psutil.Error, pywintypes.error) as exc:
+            reason = str(exc)
+            return None
+        if confirmed and (target.pid, target.started, target.path) != (
+                confirmed.pid, confirmed.started, confirmed.path):
+            raise RuntimeError(changed)
+        if (target.title, target.path) != (match[1], match[3]):
+            return None
+        # 短暂失联和尺寸变化只重置稳定计时，不解除本次启动的绑定。
+        if confirmed is None:
+            confirmed = target
+        return target
+
     def dispatch(path, **options):
         if cancelled():
             return False
@@ -324,12 +347,14 @@ def _start_game_device(controller, *, initial_refresh_done=False):
         if cancelled():
             return False
         original = _visible_game()
+        match = original
         if original is None:
             lock = _start_lock()
             locked = lock.tryLock(0)
             if not locked:
                 raise RuntimeError('另一个助手正在等待白银之城，未重复启动。')
-            if _visible_game() is None and not cancelled():
+            match = _visible_game()
+            if match is None and not cancelled():
                 game_path = manager.config.get('pc_full_path')
                 launcher = native_launcher(game_path)
                 if launcher and time.monotonic() - getattr(controller, '_oksp_last_play', -999.0) >= 20:
@@ -346,13 +371,15 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                     message += '会尝试点击前台官方启动器的「开始游戏」，不处理登录或更新。'
                 communicate.notification.emit(message, '白银之城启动', False, True, 'start', None, None)
 
+        if match:
+            verify_client(match)
         stable_for = .4 if original else controller.window_stable_seconds
         while not cancelled():
             now = time.monotonic()
             if now >= deadline:
                 raise RuntimeError(f'等待白银之城超时，未运行任务。{reason}')
             match = _visible_game()
-            if not match and play:
+            if not match and play and confirmed is None:
                 result = play.poll(lambda: cancelled() or time.monotonic() >= deadline)
                 if result in ('invoked', 'uncertain'):
                     controller._oksp_last_play = time.monotonic()
@@ -363,13 +390,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                         'manual': '不能核验「开始游戏」按钮。请切到官方启动器手动继续。',
                     }
                     communicate.notification.emit(messages[result], '白银之城启动', False, True, 'start', None, None)
-            target = None
-            if match:
-                try:
-                    target = Window.identify(match[0])
-                except (RuntimeError, OSError, psutil.Error, pywintypes.error) as exc:
-                    reason = str(exc)
-            if target is None or (target.title, target.path) != (match[1], match[3]):
+            target = verify_client(match)
+            if target is None:
                 previous = None
             elif not supported_size(target.size):
                 reason = f'客户区 {target.size} 尚不受支持，请使用游戏内无黑边的 16:9 窗口。'
@@ -387,8 +409,14 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                         current_window = getattr(manager, 'hwnd_window', None)
                         if (getattr(current_window, 'hwnd', 0) == target.hwnd
                                 and _capture_ready(getattr(manager, 'capture_method', None), current_window)
-                                and _visible_game() == match and Window.identify(target.hwnd) == target):
+                                and verify_client(_visible_game()) == target):
                             controller.resize_to_requested_size()
+                            if cancelled():
+                                return False
+                            if verify_client(_visible_game()) is None:
+                                raise RuntimeError('调窗后无法确认游戏窗口，请重新点击开始。')
+                            if time.monotonic() >= deadline:
+                                raise RuntimeError('等待白银之城超时，未运行任务。')
                             if cancelled():
                                 return False
                             communicate.starting_emulator.emit(True, None, 0)
