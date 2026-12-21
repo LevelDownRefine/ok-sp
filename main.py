@@ -52,12 +52,31 @@ def register_tasks(config, *, combat=False, activities=False):
     if activities:
         tasks.clear()
     # 入口不依赖目录扫描。各任务运行时仍由 OK 校验必需的模板。
-    for name in ('CoffeeTask', 'VineTask', 'RidingTask'):
+    for name in ('CoffeeTask', 'VineTask'):
         tasks.append(['src.tasks.ActivityTask', name])
     if not activities:
         tasks.append(['src.tasks.CombatTask', 'CombatTask'])
         tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
         tasks.append(['src.tasks.HotelTask', 'HotelTask'])
+
+
+def resolve_task_args(argv, *, combat=False, activities=False):
+    """保留 v0.0.33 的外部编号，防止旧计划任务因列表缩短而启动另一项。"""
+    import argparse
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('-t', '--task')
+    args, rest = parser.parse_known_args(argv)
+    if args.task is None:
+        return False
+    value = args.task.strip()
+    number = int(value) if value.isdecimal() else None
+    if value in ('RidingTask', '皇家骑术竞技赛', '皇家骑术竞技赛（测试）') or (
+            not combat and number == (3 if activities else 5)):
+        raise RuntimeError('骑术任务已移除，请删除或调整旧计划任务。未启动游戏。')
+    if not combat and not activities and number in (6, 7, 8):
+        name = {6: 'CombatTask', 7: 'TrainingTask', 8: 'HotelTask'}[number]
+        argv[:] = [*rest, '--task', name]
+    return True
 
 
 def ensure_task_admin():
@@ -108,8 +127,8 @@ def main():
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
     else:
-        task = '-t' in sys.argv or '--task' in sys.argv or any(
-            arg.startswith('--task=') for arg in sys.argv)
+        task = resolve_task_args(sys.argv, combat='--combat' in sys.argv,
+                                 activities='--activities' in sys.argv)
         if task and not child_session and sys.platform == 'win32':
             ensure_task_admin()
         combat = '--combat' in sys.argv

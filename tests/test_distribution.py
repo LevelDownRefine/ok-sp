@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class DistributionTests(TestCase):
     def test_fresh_start_registers_all_tasks_even_if_templates_are_missing(self):
         from main import register_tasks
-        activities = ['CoffeeTask', 'VineTask', 'RidingTask']
+        activities = ['CoffeeTask', 'VineTask']
         for flags, names in [
                 ({}, ['DailyUnifiedTask', 'GameEstateTask', *activities, 'CombatTask', 'TrainingTask', 'HotelTask']),
                 ({'activities':True}, activities), ({'combat':True}, ['CombatTask'])]:
@@ -27,6 +27,26 @@ class DistributionTests(TestCase):
         expected = list(tools['onetime_tasks'])
         register_tasks(tools)
         self.assertEqual(tools['onetime_tasks'], expected)
+
+    def test_retired_riding_shortcuts_do_not_start_other_tasks(self):
+        from main import resolve_task_args
+        for args, flags in [(['-t', '5'], {}), (['--task=05'], {}), (['-t5'], {}),
+                            (['--task', 'RidingTask'], {}), (['-t', '皇家骑术竞技赛（测试）'], {}),
+                            (['--activities', '-t', '3'], {'activities': True})]:
+            with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, '骑术任务已移除'):
+                resolve_task_args(['main.py', *args], **flags)
+
+    def test_legacy_task_numbers_keep_their_meaning(self):
+        from main import resolve_task_args
+        for n, task in [(6, 'CombatTask'), (7, 'TrainingTask'), (8, 'HotelTask')]:
+            argv = ['main.py', '--child-session', '--task=' + str(n), '-e']
+            self.assertTrue(resolve_task_args(argv))
+            self.assertEqual(argv, ['main.py', '--child-session', '-e', '--task', task])
+        for flags in ({}, {'combat': True}, {'activities': True}):
+            argv = ['main.py', '-t', '1']
+            self.assertTrue(resolve_task_args(argv, **flags))
+            self.assertEqual(argv, ['main.py', '-t', '1'])
+            self.assertFalse(resolve_task_args(['main.py'], **flags))
 
     def test_approved_templates_present(self):
         folder = ROOT/'assets/templates'
