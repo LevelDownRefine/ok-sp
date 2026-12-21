@@ -55,10 +55,13 @@ VINE_RECHECK_MISSES = 3
 
 
 def _vine_win_stage(hit):
-    """只读诊断：回合胜利横幅、线索栏是否已出现。区域与阈值同 vine.Player.step 的回合胜利判断。"""
+    """只读诊断：回合胜利横幅、线索栏是否已出现。直接复用 vine.Player.step 的区域与阈值常量。
+
+    横幅与线索都在时，Player 未给出 round_win 只可能是底部继续提示未确认（同 WIN_PROMPT）。"""
+    from src.daily_flow.modules.vine import WIN_BANNER, WIN_CLUE
     try:
-        banner = hit('vine_win_banner', 301, 454, 597, 562, .83)
-        clue = hit('vine_win_clue', 1233, 397, 1540, 502, .85)
+        banner = hit('vine_'+WIN_BANNER[0], *WIN_BANNER[1], WIN_BANNER[2])
+        clue = hit('vine_'+WIN_CLUE[0], *WIN_CLUE[1], WIN_CLUE[2])
     except Exception:
         # 诊断不得影响等待、点击或停止判断；识别异常由 Player 自己的同一判断处理。
         return '等待演出'

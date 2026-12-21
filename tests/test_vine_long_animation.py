@@ -495,3 +495,33 @@ class RoundWinBatchTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WinStageThresholdTests(unittest.TestCase):
+    """Codex（#133）：诊断须与 vine.Player.step 的回合胜利判断用同一区域和阈值。"""
+
+    @staticmethod
+    def scored(scores, log=None):
+        def hit(name, x, y, r, b, threshold=.90):
+            if log is not None:
+                log.append((name, (x, y, r, b), threshold))
+            score = scores.get(name.removeprefix('vine_'))
+            return (960, 540) if score is not None and score >= threshold else None
+        return hit
+
+    def test_clue_accepted_by_player_is_reported_as_hint_unconfirmed(self):
+        from src.daily_flow.activities import _vine_win_stage
+        self.assertEqual(_vine_win_stage(self.scored({'win_banner': .9, 'win_clue': .75})), '继续提示未确认')
+
+    def test_regions_and_thresholds_match_player_round_win_check(self):
+        from src.daily_flow.activities import _vine_win_stage
+        scores = {'win_banner': .99, 'win_clue': .99}
+        player_log, stage_log = [], []
+        frame = NS(shape=(1080, 1920, 3))
+        with patch.object(vine, '_text', return_value=''):
+            vine.Player().step(frame, None, self.scored(scores, player_log))
+        _vine_win_stage(self.scored(scores, stage_log))
+        used = {name: (box, th) for name, box, th in player_log}
+        for name, box, threshold in stage_log:
+            self.assertEqual(used[name], (box, threshold), name)
+        self.assertEqual({n for n, _, _ in stage_log}, {'vine_win_banner', 'vine_win_clue'})
