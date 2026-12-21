@@ -256,15 +256,61 @@ class VineReplayTests(unittest.TestCase):
         for secret in (case.tmp.name, 'frames.csv', '.png', '我方', '1200', '8000', 'jY', 'aR'):
             self.assertNotIn(secret, text)
 
-    def test_no_real_window_input_config_or_records(self):
-        # 真实输入与记录入口一旦被调用即失败。
-        def forbidden(*a, **k):
-            raise AssertionError('不应调用真实输入、配置或记录')
-        with patch('src.daily_flow.journal.ActionJournal', forbidden), \
-                patch('src.daily_flow.local_profile.load_local_profiles', forbidden), \
-                patch('socket.socket', forbidden):
-            _, result = self.replay([('hand0', 0, 1), ('hand1', 1, 2), ('hand2', 2, 3), ('blank', 3, 4)])
-        self.assertEqual(len(result['actions']), 3)
+    def test_audit_hook_sees_no_input_network_subprocess_or_stray_files(self):
+        # 新进程、-I 隔离模式，用 sys.addaudithook 记录真实 I/O：除事件文件外不写文件，不读素材与运行环境以外的路径，
+        # 不开套接字、不起子进程、不加载 ctypes 库（键鼠驱动需要）。
+        case = VineReplay(self, [('hand0', 0, 1), ('hand1', 1, 2), ('hand2', 2, 3), ('blank', 3, 4)])
+        self.addCleanup(case.close)
+        with tempfile.TemporaryDirectory() as out:
+            events = Path(out, 'events.csv')
+            done = subprocess.run([sys.executable, '-I', '-c', AUDIT_RUNNER, str(replay.ROOT), case.tmp.name,
+                                   str(case.manifest), str(events)],
+                                  capture_output=True, text=True, encoding='utf-8', timeout=300)
+            self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+            report = json.loads(done.stdout.splitlines()[-1])
+            self.assertEqual(report['bad'], [])
+            self.assertEqual(report['actions'], 3)
+            self.assertEqual(sorted(p.name for p in Path(out).iterdir()), ['events.csv'])
+
+
+AUDIT_RUNNER = r"""
+import io, json, os, sys
+from contextlib import redirect_stdout
+root, material, manifest, events = sys.argv[1:5]
+sys.path.insert(0, root)
+from unittest.mock import patch
+from tests.test_offline_replay import CHOICE, Features, Strategy, text_of, vine_scene
+from tools import offline_replay as replay
+allowed = [os.path.realpath(p) for p in (root, material, sys.prefix, sys.base_prefix)] + [
+    '/usr/', '/lib', '/proc/', '/sys/', '/etc/', '/dev/null']
+bad, written = [], []
+def hook(event, args):
+    if event == 'open':
+        path, mode, flags = args
+        if path is None or isinstance(path, int):
+            return
+        real = os.path.realpath(os.fsdecode(path))
+        writing = (isinstance(mode, str) and any(c in mode for c in 'wax+')) or flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT)
+        if writing:
+            written.append(real)
+            folder = os.path.dirname(os.path.realpath(events))
+            # Linux 的 NamedTemporaryFile 先以 O_TMPFILE 打开目录本身。
+            if folder not in (real, os.path.dirname(real)):
+                bad.append(('write', real))
+        elif not any(real.startswith(a) for a in allowed):
+            bad.append(('read', real))
+    elif event.startswith(('socket.', 'subprocess.', 'os.system', 'os.exec', 'os.posix_spawn', 'os.fork',
+                           'ctypes.dlopen', 'urllib.', 'http.')):
+        bad.append((event, repr(args)[:80]))
+import tempfile
+tempfile.gettempdir()  # 先完成标准库对临时目录的可写探测，以免被计为写文件
+sys.addaudithook(hook)
+out = io.StringIO()
+with patch.object(Strategy, 'decide', lambda self, *a: CHOICE), redirect_stdout(out):
+    code = replay.main(['vine', manifest, '--events', events], features=Features(vine_scene), text=text_of(vine_scene))
+result = json.loads(out.getvalue())
+print(json.dumps(dict(code=code, bad=bad, written=written, actions=len(result['actions']))))
+"""
 
 
 try:
@@ -390,6 +436,11 @@ class MaterialTests(unittest.TestCase):
         capture.clock.sleep(5)
         with self.assertRaises(replay.MaterialEnd):
             capture.next_frame()
+        # 不经 select 直接给出重叠时间的帧也会被拒绝，而不是悄悄丢弃。
+        same = replay.Capture(iter([(i, 0., np.zeros((2, 2, 3), np.uint8)) for i in range(3)]), executor)
+        same.next_frame()
+        with self.assertRaisesRegex(replay.ReplayError, '严格递增'):
+            same.next_frame()
 
 
 if replay is not None:
@@ -483,6 +534,196 @@ class CombatReplayTests(unittest.TestCase):
             self.assertEqual(result['source'], 'video')
             self.check(result, read_rows(events))
             self.assertNotIn('sample.avi', events.read_text(encoding='utf-8') + json.dumps(result))
+
+
+@unittest.skipIf(replay is None, '需要 NumPy 和 OpenCV')
+class ReviewFollowUpTests(unittest.TestCase):
+    """独立审查后的回归：导航按键、缓存上限、退出码与提示、时间戳与路径边界、配置强制、对照规则。"""
+
+    def run_main(self, argv, features=None, **kw):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = replay.main(argv, features=features or Features(vine_scene), **kw)
+            except SystemExit as stop:
+                code = stop.code
+        return code, out.getvalue(), err.getvalue()
+
+    def blank_folder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name, 'mat')
+        folder.mkdir()
+        cv2.imwrite(str(folder / 'a.png'), np.zeros((1080, 1920, 3), np.uint8))
+        return Path(tmp.name), folder
+
+    def test_navigation_keys_are_recorded_with_real_driver_limits_and_advance_the_clock(self):
+        from src.daily_flow.modules import vine_nav
+        frames = [(i, i / 10, np.zeros((1080, 1920, 3), np.uint8)) for i in range(40)]
+        with patch.object(vine_nav, 'step', lambda frame, task, hit: ('approach', 'w')):
+            recorder, capture = replay.run_vine(iter(frames), Features(lambda f: BLANK))
+        keys = [e for e in recorder.events if e['kind'] == 'action']
+        self.assertTrue(keys and all(e['detail'] == 'w 0.12s' for e in keys), recorder.events)
+        self.assertEqual(recorder.events[-1]['kind'], 'stop')  # 前进次数用尽后由导航明确停止，不抛异常
+        native = replay.Native(replay.Recorder(lambda: (0, 0.)), replay.Clock(5), NS(hwnd=1))
+        native.activity_keys(('f',), .06, lambda: None)
+        self.assertAlmostEqual(native.clock.now, 5.06)
+        for keys, seconds in ((('q',), .1), (('w',), 3), (('f',), .5), (('space',), .2)):
+            with self.subTest(keys=keys, seconds=seconds), self.assertRaisesRegex(RuntimeError, '不支持的操作'):
+                native.activity_keys(keys, seconds, lambda: None)
+
+    def test_manifest_cache_keeps_only_a_few_decoded_images(self):
+        import weakref
+        _, folder = self.blank_folder()
+        rows = []
+        for i in range(12):
+            image = np.zeros((1080, 1920, 3), np.uint8)
+            image[0, 0, 0] = i
+            cv2.imwrite(str(folder / f'{i:02d}.png'), image)
+            rows.append(f'{i:02d}.png,{i / 10:.1f}')
+        manifest = folder / 'm.csv'
+        manifest.write_text('file,t_s\n' + '\n'.join(rows) + '\n', encoding='utf-8')
+        alive, real = [], replay._imread
+
+        def tracked(path):
+            image = real(path)
+            alive.append(weakref.ref(image))
+            return image
+        with patch.object(replay, '_imread', tracked):
+            for _ in replay.manifest_frames(manifest, None):
+                pass
+            self.assertLessEqual(sum(ref() is not None for ref in alive), replay.MANIFEST_CACHE)
+
+    def test_exit_codes_and_messages_without_paths_or_tracebacks(self):
+        base, folder = self.blank_folder()
+        nul = folder / 'nul.csv'
+        nul.write_text('file,t_s\na\x00.png,0\n', encoding='utf-8')
+        manifest = folder / 'ok.csv'
+        manifest.write_text('file,t_s\na.png,0\na.png,0.1\n', encoding='utf-8')
+        latin = folder / 'expect.csv'
+        latin.write_bytes(b'kind,page,detail\n\xff\xfe\n')
+
+        class Boom(Features):
+            def find_feature(self, *a, **k):
+                raise KeyError(str(base))
+        cases = {
+            'nul byte': (['vine', str(nul)], None),
+            'expect not utf-8': (['vine', str(manifest), '--expect', str(latin)], None),
+            'events folder missing': (['vine', str(manifest), '--events', str(base / 'nope' / 'e.csv')], None),
+            'unexpected error': (['vine', str(manifest)], Boom(vine_scene)),
+        }
+        for name, (argv, features) in cases.items():
+            with self.subTest(name):
+                code, out, err = self.run_main(argv, features)
+                self.assertEqual((code, out), (2, ''), err)
+                self.assertNotIn('Traceback', err)
+                self.assertNotIn(str(base), err)
+                self.assertTrue(err.strip(), name)
+
+    def test_non_finite_start_end_and_colliding_or_huge_timestamps_are_rejected(self):
+        _, folder = self.blank_folder()
+        manifest = folder / 'ok.csv'
+        manifest.write_text('file,t_s\na.png,0\na.png,0.1\n', encoding='utf-8')
+        tiny = folder / 'tiny.csv'
+        tiny.write_text('file,t_s\na.png,0.0000001\na.png,0.0000002\n', encoding='utf-8')
+        huge = folder / 'huge.csv'
+        huge.write_text('file,t_s\na.png,1e300\na.png,2e300\n', encoding='utf-8')
+        cases = {'start nan': ['vine', str(manifest), '--start', 'nan'],
+                 'end inf': ['vine', str(manifest), '--end', 'inf'],
+                 'sub-microsecond': ['vine', str(tiny)], 'huge': ['vine', str(huge)],
+                 'fps collides': ['vine', str(folder), '--fps', '1e8']}
+        for name, argv in cases.items():
+            with self.subTest(name):
+                code, out, err = self.run_main(argv)
+                self.assertEqual((code, out), (2, ''), err)
+
+    @unittest.skipUnless(hasattr(__import__('os'), 'mkfifo'), '需要 POSIX FIFO')
+    def test_fifo_and_escaping_symlinks_are_refused(self):
+        import os
+        base, folder = self.blank_folder()
+        outside = base / 'secret.png'
+        cv2.imwrite(str(outside), np.zeros((1080, 1920, 3), np.uint8))
+        os.mkfifo(folder / 'fifo.png')
+        fifo = folder / 'fifo.csv'
+        fifo.write_text('file,t_s\nfifo.png,0\n', encoding='utf-8')
+        # FIFO 读取会永久阻塞，放在子进程里限时运行。
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from tools import offline_replay as r; "
+                "from tests.test_vine_redeal import Features, BLANK; "
+                "sys.exit(r.main(['vine', sys.argv[2]], features=Features(lambda f: BLANK)))")
+        done = subprocess.run([sys.executable, '-I', '-c', code, str(replay.ROOT), str(fifo)],
+                              capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(done.returncode, 2, done.stderr[-2000:])
+        (folder / 'fifo.png').unlink()
+        os.symlink(outside, folder / 'link.png')
+        code, out, err = self.run_main(['vine', str(folder), '--fps', '10'])
+        self.assertEqual((code, out), (2, ''), err)
+        self.assertNotIn(str(base), err)
+
+    def test_caller_config_cannot_enable_claims_or_shop(self):
+        seen = {}
+
+        def fake(task, *args):
+            seen.update(task.config)
+            return '结束'
+        from src.daily_flow import activities
+        frames = [(0, 0., np.zeros((1080, 1920, 3), np.uint8))]
+        with patch.object(activities, 'run_activity', fake):
+            replay.run_vine(iter(frames), Features(lambda f: BLANK),
+                            config={'领取次数': 3, '使用秘密线索升级牌型': True})
+        self.assertEqual((seen['领取次数'], seen['使用秘密线索升级牌型']), (0, False))
+
+    def test_only_the_missing_template_error_is_reported_as_such(self):
+        class Odd(CombatFeatures):
+            def find_feature(self, *a, **k):
+                raise ValueError('other failure')
+        frames = [(0, 0., stamp(np.zeros((1080, 1920, 3), np.uint8), 1))]
+        with self.assertRaisesRegex(ValueError, 'other failure'):
+            replay.run_combat(iter(frames), Odd(), {})
+
+    def test_previous_events_csv_compares_details_exactly_and_steps_with_tolerance(self):
+        events = [dict(kind='waiting', page='transition', detail='', steps=3, frame=0, t_s=0., seq=0),
+                  dict(kind='action', page='hand', detail='出牌 @1,2', steps=1, frame=1, t_s=.1, seq=1)]
+        with tempfile.TemporaryDirectory() as path:
+            previous = Path(path, 'prev.csv')
+            with previous.open('w', encoding='utf-8', newline='') as stream:
+                writer = csv.DictWriter(stream, replay.EVENT_FIELDS, extrasaction='ignore')
+                writer.writeheader()
+                writer.writerow(dict(events[0], detail='', steps=5, last_frame=0, last_t_s=0))
+                writer.writerow(dict(events[1], detail='', last_frame=1, last_t_s=.1))
+            expected = replay.read_expected(previous)
+            # 上次输出的空细节就是空，不是通配。
+            self.assertEqual(replay.first_difference(events, expected)['index'], 1)
+            hand = Path(path, 'hand.csv')
+            hand.write_text('kind,page,detail\nwaiting,transition,\naction,hand, \n', encoding='utf-8')
+            self.assertIsNone(replay.first_difference(events, replay.read_expected(hand)))
+            same = [dict(events[0], steps=5), events[1]]
+            exact = replay.read_expected(previous)
+            exact[1]['detail'] = '出牌 @1,2'
+            self.assertIsNone(replay.first_difference(events, exact))
+            self.assertEqual(replay.first_difference(events, exact, steps_tolerance=1)['index'], 0)
+            self.assertIsNone(replay.first_difference(events, exact, steps_tolerance=2))
+            self.assertIsNone(replay.first_difference(same, exact, steps_tolerance=0))
+
+    @unittest.skipUnless(all(hasattr(cv2, n) for n in ('VideoCapture', 'VideoWriter')),
+                         '完整视频编解码回归需单独的 opencv-python-headless 环境')
+    def test_vine_from_video(self):
+        with tempfile.TemporaryDirectory() as path:
+            video = Path(path, 'vine.avi')
+            writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*'MJPG'), 10, (1920, 1080))
+            self.assertTrue(writer.isOpened())
+            try:
+                for name, first, last in (('blank', 0, 1), ('round_win', 1, 2), ('blank', 2, 3)):
+                    image = stamp(VINE[name].base, VINE_IDS[name])
+                    for _ in range(round(first * 10), round(last * 10)):
+                        writer.write(image)
+            finally:
+                writer.release()
+            code, out, err = self.run_main(['vine', str(video), '--client', '0', '0', '1920', '1080'],
+                                           text=text_of(vine_scene))
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual((result['source'], actions(result)), ('video', [ROUND_WIN]))
+        self.assertEqual(result['outcome']['kind'], 'end')
 
 
 if __name__ == '__main__':

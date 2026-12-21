@@ -9,6 +9,9 @@
 
 素材：录像文件（.mp4/.mov/.mkv/.avi/.webm），图片目录（按文件名排序，需 --fps），
 或清单 CSV（列 file,t_s；file 为清单所在目录内的相对路径，可重复引用同一张图）。
+
+只作命令行工具使用：回放期间会临时替换 activities/activity_nav 的 monotonic、红藤 _text 等模块级函数，
+不要在助手进程内导入调用。
 """
 import argparse
 from contextlib import nullcontext
@@ -34,6 +37,12 @@ EVENT_FIELDS = ('seq', 'kind', 'page', 'detail', 'frame', 't_s', 'last_frame', '
 STATUS_KEYS = ('牌局状态', '重新识别')
 VINE_CONFIG = {'总超时（秒）': 900, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False,
                '领取次数': 0}
+# 不论调用方给出什么配置，回放都不进入领奖与商店购买。
+VINE_FORCED = {'领取次数': 0, '使用秘密线索升级牌型': False}
+# 素材时间上限（秒）。超出时时间戳精度不足以区分帧，任务总超时也会失效。
+MAX_SECONDS = 24 * 3600
+# 清单中最近用过的已解码图片数（1080p 每张约 6 MB）。
+MANIFEST_CACHE = 4
 
 
 class ReplayError(Exception):
@@ -88,40 +97,66 @@ def video_frames(path, box):
         capture.release()
 
 
+def _inside(base, target, where):
+    """素材文件须是 base 目录内的普通文件；拒绝越出目录的符号链接、FIFO 等。"""
+    if base not in target.parents:
+        raise ReplayError(f'{where}：须为素材目录内的相对路径，不能经符号链接越出目录')
+    if not target.is_file():
+        raise ReplayError(f'{where}：须为普通文件（不是目录、管道或设备）')
+    return target
+
+
 def image_frames(folder, fps, box):
-    if not (isinstance(fps, (int, float)) and math.isfinite(fps) and fps > 0):
-        raise ReplayError('图片目录需用 --fps 给出正的帧率（帧/秒）')
-    files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+    if not (isinstance(fps, (int, float)) and math.isfinite(fps) and 0 < fps <= 1000):
+        raise ReplayError('图片目录需用 --fps 给出 0～1000 的帧率（帧/秒）')
+    base = folder.resolve()
+    files = sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_SUFFIXES)
     if not files:
         raise ReplayError('图片目录中没有 PNG/JPEG/BMP/WebP 图片')
     for index, path in enumerate(files):
-        yield index, round(index / fps, 6), _client(_imread(path), box, f'第 {index} 帧')
+        target = _inside(base, path.resolve(), f'第 {index} 帧')
+        yield index, round(index / fps, 6), _client(_imread(target), box, f'第 {index} 帧')
 
 
 def manifest_frames(path, box):
     """清单 CSV：file,t_s。同一图片可多次引用（重复帧），每次取得独立的新数组。"""
+    from collections import OrderedDict
     base = path.resolve().parent
-    with open(path, encoding='utf-8-sig', newline='') as stream:
-        rows = list(csv.DictReader(line for line in stream if not line.startswith('#')))
+    rows = _read_csv(path, '清单')
     if not rows or any(k not in rows[0] for k in ('file', 't_s')):
         raise ReplayError('清单需含 file,t_s 两列且至少一行')
-    cache, previous = {}, None
+    cache, previous = OrderedDict(), None
     for index, row in enumerate(rows):
         name = (row['file'] or '').strip()
-        target = (base / name).resolve()
-        if not name or Path(name).is_absolute() or base not in target.parents:
-            raise ReplayError(f'清单第 {index} 行：file 须为清单目录内的相对路径')
+        where = f'清单第 {index} 行'
+        if not name or '\0' in name or Path(name).is_absolute():
+            raise ReplayError(f'{where}：file 须为清单目录内的相对路径')
+        target = _inside(base, (base / name).resolve(), where)
         try:
-            stamp = float(row['t_s'])
+            stamp = round(float(row['t_s']), 6)
         except (TypeError, ValueError):
             stamp = math.nan
-        if not math.isfinite(stamp) or stamp < 0 or (previous is not None and stamp <= previous):
-            raise ReplayError(f'清单第 {index} 行：t_s 须为递增的非负秒数')
+        if not 0 <= stamp <= MAX_SECONDS or (previous is not None and stamp <= previous):
+            raise ReplayError(f'{where}：t_s 须为递增的非负秒数（精确到微秒，不超过 {MAX_SECONDS} 秒）')
         previous = stamp
-        if target not in cache:
-            cache[target] = _client(_imread(target), box, f'清单第 {index} 行')
+        if target in cache:
+            cache.move_to_end(target)
+        else:
+            cache[target] = _client(_imread(target), box, where)
+            while len(cache) > MANIFEST_CACHE:
+                cache.popitem(last=False)
         # 重复引用同一张图时仍是另一次「捕获」：给出副本，不复用数组对象。
-        yield index, round(stamp, 6), cache[target].copy()
+        yield index, stamp, cache[target].copy()
+
+
+def _read_csv(path, what):
+    try:
+        with open(path, encoding='utf-8-sig', newline='') as stream:
+            return list(csv.DictReader(line for line in stream if not line.startswith('#')))
+    except UnicodeDecodeError:
+        raise ReplayError(f'{what} CSV 须为 UTF-8 编码') from None
+    except csv.Error as error:
+        raise ReplayError(f'{what} CSV 格式错误：{error}') from None
 
 
 def open_material(source, *, fps=None, box=None):
@@ -139,10 +174,14 @@ def select(frames, start=0.0, end=None, every=1):
     """[start, end) 秒内每 every 帧取一帧，帧号保持解码序号。"""
     if type(every) is not int or every < 1:
         raise ReplayError('--every 须为正整数')
-    if start < 0 or (end is not None and end <= start):
-        raise ReplayError('起止时间须满足 0 ≤ start < end（秒）')
-    kept = 0
+    if not math.isfinite(start) or start < 0 or (end is not None and (not math.isfinite(end) or end <= start)):
+        raise ReplayError('起止时间须为有限值，且 0 ≤ start < end（秒）')
+    kept, previous = 0, None
     for index, stamp, image in frames:
+        # 所有素材统一复核：取整后的时间须递增且有限，否则帧会重叠、任务总超时失效。
+        if not (math.isfinite(stamp) and 0 <= stamp <= MAX_SECONDS) or (previous is not None and stamp <= previous):
+            raise ReplayError(f'第 {index} 帧：时间戳须递增、非负且不超过 {MAX_SECONDS} 秒')
+        previous = stamp
         if stamp < start:
             continue
         if end is not None and stamp >= end:
@@ -177,14 +216,19 @@ class Capture:
         self.clock = Clock(self._pending[1])
         self.current = (self._pending[0], self._pending[1])
         self.read = self.skipped = 0
+        self._last = self._pending[1]
 
     def next_frame(self):
         while True:
             item, self._pending = self._pending, None
             if item is None:
                 item = next(self._frames, None)
+                if item is not None and not item[1] > self._last:
+                    # 直接调用 run_vine 时不经 select，这里再核一次，避免帧时间重叠被悄悄丢弃。
+                    raise ReplayError(f'第 {item[0]} 帧：时间戳须严格递增')
             if item is None:
                 raise MaterialEnd()
+            self._last = item[1]
             if item[1] + 1e-9 >= self.clock.now:
                 break
             self.skipped += 1  # 循环在等待期间错过的帧
@@ -254,6 +298,15 @@ class Native:
         return True
 
     def activity_keys(self, keys, seconds, guard, release_when=None):
+        # 复用真实驱动的按键与时长白名单（ChildInputBase.activity_keys）；不在其中的组合按真实驱动一样拒绝。
+        from src.child_session_runtime import ChildInputBase
+        return ChildInputBase.activity_keys(self, tuple(keys), seconds, guard, release_when)
+
+    def _guarded_activity_keys(self, keys, seconds, guard, release_when):
+        self.point = None
+        guard()
+        # 按住期间时钟前进；release_when 依赖实时画面，回放无法求值，按满时长计。
+        self.clock.sleep(seconds)
         guard()
         self.last_action = self.recorder.add('action', 'keys', f"{'+'.join(keys)} {seconds:g}s", merge=False)
 
@@ -271,7 +324,9 @@ def run_vine(frames, features, *, config=None, text=None):
 
     NS = SimpleNamespace
     window = NS(hwnd=1)
-    executor = NS(method=NS(hwnd_window=window), _last_frame_time=0, feature_set=features)
+    # check_enabled：持键期间 check_key_runtime 调用的 OK 检查；回放没有暂停或禁用。
+    executor = NS(method=NS(hwnd_window=window), _last_frame_time=0, feature_set=features,
+                  check_enabled=lambda check_pause=True: None)
     capture = Capture(frames, executor)
     recorder = Recorder(lambda: capture.current)
     native = Native(recorder, capture.clock, window)
@@ -284,7 +339,7 @@ def run_vine(frames, features, *, config=None, text=None):
             native.last_action = None
 
     task = NS(executor=executor, next_frame=capture.next_frame, info_set=info_set, sleep=capture.clock.sleep,
-              vine_retry={}, config=dict(VINE_CONFIG, **(config or {})))
+              vine_retry={}, config={**VINE_CONFIG, **(config or {}), **VINE_FORCED})
 
     def make_player():
         player = vine.Player()
@@ -299,11 +354,11 @@ def run_vine(frames, features, *, config=None, text=None):
 
     # 领取与商店记录只用内存替身；领取次数固定为 0，不会进入领奖。
     journal = NS(assert_clear=lambda: None, has_pending=lambda: False)
-    with patch.object(activities, 'monotonic', capture.clock.monotonic), \
+    with acquire_window_lease() as lease, \
+            patch.object(activities, 'monotonic', capture.clock.monotonic), \
             patch.object(activity_nav, 'monotonic', capture.clock.monotonic), \
             patch.object(activities, 'sleep', capture.clock.sleep), \
-            (patch.object(vine, '_text', side_effect=text) if text else nullcontext()), \
-            acquire_window_lease() as lease:
+            (patch.object(vine, '_text', side_effect=text) if text else nullcontext()):
         try:
             status = activities.run_activity(task, native, lease, journal, 'vine', make_player,
                                              ['sp_auto_'+k for k in vine.NEEDS])
@@ -325,8 +380,10 @@ def run_combat(frames, features, config):
     while True:
         try:
             row = next(rows, None)
-        except ValueError as error:  # 模板未加载
-            raise ReplayError(f'战斗识别模板不可用：{error}') from None
+        except ValueError as error:
+            if str(error) != 'templates not loaded':  # combat_replay.prompt_steps 的模板未加载
+                raise
+            raise ReplayError('战斗识别模板不可用：templates not loaded') from None
         if row is None:
             break
         count += 1
@@ -353,41 +410,56 @@ def run_combat(frames, features, config):
 # ---------- 预期与差异 ----------
 
 def read_expected(path):
-    """预期事件 CSV：列 kind,page,detail（detail 为空或 * 时不比）。也可直接用上次输出的事件 CSV。"""
-    with open(path, encoding='utf-8-sig', newline='') as stream:
-        rows = list(csv.DictReader(line for line in stream if not line.startswith('#')))
+    """预期事件 CSV。手写文件只需 kind,page,detail，page/detail 为空或 * 时不比；
+    上次输出的事件 CSV（表头含 seq 和 steps）逐项精确比较，空值也是一个值。"""
+    rows = _read_csv(path, '预期事件')
     if rows and 'kind' not in rows[0]:
         raise ReplayError('预期事件 CSV 需含 kind 列')
+    recorded = bool(rows) and all(k in rows[0] for k in ('seq', 'steps'))
     expected = []
     for number, row in enumerate(rows):
         kind = (row.get('kind') or '').strip()
         if kind not in KINDS:
             raise ReplayError(f'预期事件第 {number} 行：kind 须为 {"/".join(KINDS)}')
-        expected.append(dict(kind=kind, page=(row.get('page') or '').strip(), detail=(row.get('detail') or '')))
+        item = dict(kind=kind, page=(row.get('page') or '').strip(), detail=(row.get('detail') or '').strip(),
+                    exact=recorded)
+        if recorded:
+            try:
+                item['steps'] = int(row['steps'])
+            except (TypeError, ValueError):
+                raise ReplayError(f'预期事件第 {number} 行：steps 须为整数') from None
+        expected.append(item)
     return expected
 
 
-def _same(actual, wanted):
-    return (actual['kind'] == wanted['kind'] and (wanted['page'] in ('', '*') or actual['page'] == wanted['page'])
-            and (wanted['detail'] in ('', '*') or actual['detail'] == wanted['detail']))
+def _same(actual, wanted, steps_tolerance=None):
+    def field(name):
+        value = wanted[name]
+        return (not wanted.get('exact') and value in ('', '*')) or actual[name].strip() == value
+    if actual['kind'] != wanted['kind'] or not field('page') or not field('detail'):
+        return False
+    return (steps_tolerance is None or 'steps' not in wanted
+            or abs(actual['steps'] - wanted['steps']) <= steps_tolerance)
 
 
-def first_difference(events, expected, kinds=None):
-    """按顺序比较（只比 kinds 中的类别）。全部一致返回 None，否则给出首个不一致的位置。"""
+def first_difference(events, expected, kinds=None, steps_tolerance=None):
+    """按顺序比较（只比 kinds 中的类别）。全部一致返回 None，否则给出首个不一致的位置。
+    steps_tolerance 给出时，与上次输出的事件比较合并读帧次数，允许相差不超过该值。"""
     kinds = set(kinds or KINDS)
     actual = [e for e in events if e['kind'] in kinds]
     wanted = [e for e in expected if e['kind'] in kinds]
     for i in range(max(len(actual), len(wanted))):
         a = actual[i] if i < len(actual) else None
         w = wanted[i] if i < len(wanted) else None
-        if a is None or w is None or not _same(a, w):
-            out = dict(index=i, expected=w and {k: w[k] for k in ('kind', 'page', 'detail')})
-            out['actual'] = a and {k: a[k] for k in ('kind', 'page', 'detail', 'frame', 't_s', 'seq')}
+        if a is None or w is None or not _same(a, w, steps_tolerance):
+            out = dict(index=i, expected=w and {k: w[k] for k in ('kind', 'page', 'detail', 'steps') if k in w})
+            out['actual'] = a and {k: a[k] for k in ('kind', 'page', 'detail', 'steps', 'frame', 't_s', 'seq')}
             return out
     return None
 
 
-def summary(mode, source_type, recorder, capture, *, start, end, every, expected=None, kinds=None):
+def summary(mode, source_type, recorder, capture, *, start, end, every, expected=None, kinds=None,
+            steps_tolerance=None):
     events = recorder.events
     counts = {k: sum(1 for e in events if e['kind'] == k) for k in KINDS}
     final = events[-1] if events else None
@@ -403,7 +475,7 @@ def summary(mode, source_type, recorder, capture, *, start, end, every, expected
     if mode == 'combat':
         result['attack_segments'] = sum(1 for e in events if e['kind'] == 'action' and e['detail'] == 'attack')
     if expected is not None:
-        diff = first_difference(events, expected, kinds)
+        diff = first_difference(events, expected, kinds, steps_tolerance)
         result.update(compared=sorted(set(kinds or KINDS)), matched=diff is None, first_difference=diff)
     return result
 
@@ -419,6 +491,7 @@ def _features():
 
 
 def main(argv=None, *, features=None, text=None):
+    """退出码：0 完成（或与预期一致），1 与预期不一致，2 素材、依赖、参数或其他错误。"""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('mode', choices=('vine', 'combat'))
     parser.add_argument('source', type=Path, help='录像、图片目录或清单 CSV')
@@ -431,6 +504,9 @@ def main(argv=None, *, features=None, text=None):
     parser.add_argument('--events', type=Path, help='写出事件 CSV（新文件，不覆盖）')
     parser.add_argument('--expect', type=Path, help='预期事件 CSV；输出首个不一致位置')
     parser.add_argument('--compare', nargs='+', choices=tuple(KINDS), help='只比较这些类别（默认全部）')
+    parser.add_argument('--steps-tolerance', type=int, metavar='N',
+                        help='预期为上次输出的事件 CSV 时，合并读帧次数允许相差 N 以内（默认不比较）')
+    parser.add_argument('--debug', action='store_true', help='意外错误时显示完整回溯（可能含本机路径）')
     parser.add_argument('--enable', nargs='+', choices=('parry', 'dodge', 'attack'),
                         default=['parry', 'dodge', 'attack'], help='combat：开启的选项')
     args = parser.parse_args(argv)
@@ -441,6 +517,10 @@ def main(argv=None, *, features=None, text=None):
         parser.error(f'缺少依赖 {error.name}：请在装有 numpy 与 opencv-python-headless 的 Python 3.12 环境运行')
     if args.events and os.path.lexists(args.events):
         parser.error('事件文件已存在，不覆盖；请换一个新文件名')
+    if args.events and not args.events.parent.resolve().is_dir():
+        parser.error('事件文件所在目录不存在，请先创建')
+    if args.steps_tolerance is not None and args.steps_tolerance < 0:
+        parser.error('--steps-tolerance 须为非负整数')
     # ok-script 默认把日志（含模板目录的完整路径）写到标准输出。回放期间停用 ok 日志器，只输出 JSON 摘要。
     import logging
     ok_log = logging.getLogger('ok')
@@ -459,17 +539,29 @@ def main(argv=None, *, features=None, text=None):
                       combat.OPTIONAL['dodge']: 'dodge' in args.enable,
                       combat.ATTACK: 'attack' in args.enable, '大招 Q': False, '技能 E': False}
             recorder, capture = run_combat(frames, features, config)
-    except (ReplayError, FileNotFoundError) as error:
-        message = str(error) if isinstance(error, ReplayError) else '找不到素材或预期事件文件'
-        print(f'错误：{message}', file=sys.stderr)
+        result = summary(args.mode, source_type, recorder, capture, start=args.start, end=args.end,
+                         every=args.every, expected=expected, kinds=args.compare,
+                         steps_tolerance=args.steps_tolerance)
+        if args.events:
+            from tools.combat_replay import _export
+            _export(args.events, recorder.rows(), EVENT_FIELDS)
+    except ReplayError as error:
+        print(f'错误：{error}', file=sys.stderr)
+        return 2
+    except FileNotFoundError:
+        print('错误：找不到素材或预期事件文件', file=sys.stderr)
+        return 2
+    except FileExistsError:
+        print('错误：事件文件已被其他程序创建，未覆盖', file=sys.stderr)
+        return 2
+    except Exception as error:
+        if args.debug:
+            raise
+        # 异常文本可能含本机路径，默认只给类型；需要回溯时加 --debug。
+        print(f'错误：回放意外中止（{type(error).__name__}），未输出结果。加 --debug 可查看回溯。', file=sys.stderr)
         return 2
     finally:
         ok_log.disabled = was_disabled
-    result = summary(args.mode, source_type, recorder, capture, start=args.start, end=args.end,
-                     every=args.every, expected=expected, kinds=args.compare)
-    if args.events:
-        from tools.combat_replay import _export
-        _export(args.events, recorder.rows(), EVENT_FIELDS)
     print(json.dumps(result, ensure_ascii=False, indent=1))
     return 1 if expected is not None and not result['matched'] else 0
 
