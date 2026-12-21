@@ -97,10 +97,12 @@ class EstateRun:
         """执行循环在发送前复读后调用：复读帧被拒时 tick 不会再运行，这里记下诊断（Codex #84）。"""
         self._count(view, now, '发送前复核')
 
-    def resume_return(self, page):
-        """窗口恢复后只继续上一次已开始的返回（#104）：从已确认的 page 逐级 Esc，不再进入地产。"""
+    def resume_return(self, page, now):
+        """窗口恢复后只继续上一次已开始的返回（#104）：从已确认的 page 逐级 Esc，不再进入地产。
+        首步与 _send 一样只给 10 秒，不沿用首轮含 OCR 初始化的 30 秒。"""
         self.returning = True
         self.expected = page
+        self.deadline = now + 10
 
     def dispatched(self, action, now):
         """执行循环在驱动成功发送后调用。地产入页计时从实际点击起算，其他动作不变（#90）。"""

@@ -1010,7 +1010,7 @@ class ReturnResumeTests(ModuleHarness):
 
     def test_resume_from_estate_page_steps_back_through_city(self):
         run = EstateRun(0.0, stop_uncertain=True)
-        run.resume_return(ESTATE)
+        run.resume_return(ESTATE, 0.0)
         keys, t = [], 0.0
         for view, reason in [(UNKNOWN_VIEW, PLAN)] * 2 + [(View(CITY), None)] * 2 + [(View(MENU), None)] * 2 \
                 + [(View(HOME), None)] * 2:
@@ -1032,6 +1032,38 @@ class ReturnResumeTests(ModuleHarness):
         report, after = self.run_daily(task, clock)
         self.assertEqual(driver.sent[fired[0]:], [ESC, ESC])
         self.assertTrue(report.modules[0].returned_home)
+
+    def test_resume_first_step_uses_ten_second_limit(self):
+        # 恢复后确认主菜单，随后画面一直未知：按单步 10 秒收口，不沿用首轮 30 秒。
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        task.wait_window_ready = Mock(return_value=True)
+        marks = {}
+
+        def freeze(screen):
+            screen.start = [(View(MENU), boxes()), (View(MENU), boxes()), (UNKNOWN_VIEW, boxes())]
+            marks['at'] = clock()
+        fired = self.interrupt(driver, self.returning_at(MENU), then=freeze)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent[fired[0]:], [])
+        self.assertFalse(report.modules[0].returned_home)
+        self.assertLess(clock() - marks['at'], 10 + 6 * .55)
+
+    def test_resume_page_check_respects_total_timeout(self):
+        task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])
+        self.interrupt(driver, self.returning_at(MENU))
+        estate, gateway = EstateModule(), ActionGateway(task, NoPendingJournal())
+        lease = WindowLeaseManager().acquire()
+        try:
+            estate.run(task, lease, gateway)
+            self.assertIsNotNone(estate._resume)
+            gateway.clock, gateway.deadline = clock, clock()  # 总时限已到
+            reads, sent = driver.screen.reads, len(driver.sent)
+            result = estate.run(task, lease, gateway)
+        finally:
+            lease.release()
+        self.assertEqual(driver.screen.reads, reads)
+        self.assertEqual(len(driver.sent), sent)
+        self.assertIn('总超时', result.note)
 
     def test_unconfirmable_page_after_resume_stops_input(self):
         task, driver, clock = self.make([(UNKNOWN_VIEW, PLAN)])

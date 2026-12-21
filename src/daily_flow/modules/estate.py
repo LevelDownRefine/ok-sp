@@ -98,12 +98,15 @@ class EstateModule:
         return None, f'{gap}；读取 {frames} 帧，只读复核 {START_ROUNDS} 轮'
 
     @staticmethod
-    def _return_page(task, next_image, lease, flow) -> tuple[str | None, str]:
+    def _return_page(task, next_image, lease, flow, gateway=None) -> tuple[str | None, str]:
         """恢复返回前的只读确认：连续两张新帧为同一已确认页面（地产、城中动向、主菜单或主界面）。"""
         frames = 2 * (1 + START_ROUNDS)
         previous, gap = None, '未取得画面'
+        expired = getattr(gateway, 'expired', None)
         for count in range(1, frames + 1):
             lease.assert_valid()
+            if callable(expired) and expired():
+                raise RuntimeError('超过总超时，未发送输入。')
             view, _, logs = next_image()
             check_task_runtime(task)
             page = flow.observe(view, logs).page
@@ -228,7 +231,7 @@ class EstateModule:
 
     def _resume_return(self, task, lease, gateway, driver, next_image, flow, resume, errors):
         """同一轮窗口恢复后：不再点城中动向、地产或领取，只从已确认页面逐级 Esc 回主界面。"""
-        page, gap = self._return_page(task, next_image, lease, flow)
+        page, gap = self._return_page(task, next_image, lease, flow, gateway)
         if page is None:
             notes = (*resume.notes, f'窗口恢复后未确认当前页面（{gap}），未发送输入。{TAKEOVER}')
             return ModuleResult(
@@ -240,7 +243,7 @@ class EstateModule:
                 note='；'.join(notes),
             )
         flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
-        flow.resume_return(page)
+        flow.resume_return(page, monotonic())
         flow.notes.extend(resume.notes)
         if '窗口恢复后继续返回，未再进入地产。' not in flow.notes:
             flow.notes.append('窗口恢复后继续返回，未再进入地产。')
