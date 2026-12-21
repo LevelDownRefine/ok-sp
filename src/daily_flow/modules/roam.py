@@ -223,6 +223,22 @@ def receipt_same(a, b):
     return True
 
 
+def recheck_reason(before, views):
+    """上一笔已按微动确认后，重新取点失败时说明看到了什么。只记原因分类，不记读数。"""
+    codes = [receipt_evidence(before, v)[0] for v in views]
+    if 'unchanged' in codes:
+        return '画面回到领取前读数'
+    pairs = [(a, b) for a, b, x, y in zip(views, views[1:], codes, codes[1:]) if x == y == ARRIVED and a != b]
+    if any(a.payload != b.payload for a, b in pairs):
+        return '读数变化，未连续两帧一致'
+    if pairs:
+        return '下一目标位置未连续两帧一致'
+    other = [c for v, c in zip(views, codes) if v.page == ROAM and c != ARRIVED]
+    if other:
+        return f'读数不再符合到账条件（{REASONS[other[-1]]}）'
+    return '未取得两帧完全一致且符合到账条件的新画面'
+
+
 class ReceiptWatch:
     """逐帧记录领取后的证据分类，用于说明为何未能确认；不参与到账判断。
 

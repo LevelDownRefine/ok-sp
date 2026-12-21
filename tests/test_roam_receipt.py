@@ -189,14 +189,14 @@ class RoamReceiptTests(StageHarness):
         self.gateway = ActionGateway(self.task, self.journal)
         self.gateway.clock = self.clock
 
-    def assertReceiptThenStopped(self, result):
+    def assertReceiptThenStopped(self, result, reason='下一目标位置未连续两帧一致'):
         # 不重发上一笔、不点下一项；画面稳定时可按 Esc 安全返回。
         self.assertEqual(self.driver.sent[:2], ['roam_entry', 'roam_claim'])
         self.assertEqual(set(self.driver.sent[2:]) - {ESC}, set())
         self.assertEqual(result.status, ModuleStatus.PARTIAL)
         self.assertEqual(result.verified_actions, 1)
         self.assertFalse(self.journal.has_pending())
-        self.assertIn('上一笔领取已核验；下一目标位置未连续两帧一致，未继续点击', result.note)
+        self.assertIn(f'上一笔领取已核验；{reason}，未继续点击', result.note)
 
     def test_one_pixel_jitter_confirms_receipt_but_never_clicks_unstable_next_target(self):
         for first, second in (((1542, 364), (1542, 365)), ((1542, 365), (1542, 364))):  # 含镜像
@@ -231,7 +231,22 @@ class RoamReceiptTests(StageHarness):
         # 回执后重新取点时读数变了（例如后续任务奖励不同）：不按新读数点击，停下。
         changed = self.at(1542, 364, rows=(B, ('任务丙', 9)))
         result = self.run_roam(U, U, self.at(1542, 364), self.at(1542, 365), changed, changed)
-        self.assertReceiptThenStopped(result)
+        self.assertReceiptThenStopped(result, '读数不再符合到账条件（剩余行奖励读数变化）')
+
+    # 重新取点失败时按看到的画面分类说明（#106 审查）。
+    def test_recheck_after_jitter_reports_what_it_saw(self):
+        extra = self.at(1542, 364, rows=(B, C, ('任务丁', 10)))
+        for label, frames, reason in (
+                ('回到领取前', (self.at(1542, 364), self.at(1542, 365), BEFORE), '画面回到领取前读数'),
+                ('读数交替', (self.at(1542, 364), self.at(1542, 365), cycle([self.at(1542, 364), extra])),
+                 '读数变化，未连续两帧一致'),
+                ('位置交替', (cycle([self.at(1542, 364), self.at(1542, 365)]),), '下一目标位置未连续两帧一致'),
+                ('持续未识别', (self.at(1542, 364), self.at(1542, 365), U),
+                 '未取得两帧完全一致且符合到账条件的新画面')):
+            with self.subTest(label=label):
+                self.fresh()
+                result = self.run_roam(U, U, *frames)
+                self.assertReceiptThenStopped(result, reason)
 
     def test_jitter_boundary_is_two_pixels_each_axis(self):
         same = getattr(roam_module, 'receipt_same', None)

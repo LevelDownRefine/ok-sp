@@ -5,7 +5,7 @@ from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROA
 from src.daily_flow.modules.reward_cycle import FlowError, UnstableEvidence
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
-from src.daily_flow.modules.roam import ReceiptWatch, receipt_same
+from src.daily_flow.modules.roam import ReceiptWatch, recheck_reason, receipt_same
 from src.daily_flow.modules.signin import READY, DONE, readable, recheck, template_loaded, unread_note
 
 
@@ -88,10 +88,15 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         if equal is not None and last_pair == [False]:
             # 到账按微动容忍确认；下一次点击不沿用这两帧的点位，须从新画面取得两帧完全一致、
             # 且仍符合本笔到账条件的读数，再据此规划下一项。
+            seen = []
+            def recheck(v):
+                seen.append(v)
+                return confirmed(v)
             try:
-                result = stable(confirmed, budget=44)
+                result = stable(recheck, budget=44)
             except UnstableEvidence as error:
-                raise FlowError('上一笔领取已核验；下一目标位置未连续两帧一致，未继续点击') from error
+                reason = recheck_reason(watch.before, seen)
+                raise FlowError(f'上一笔领取已核验；{reason}，未继续点击') from error
         return result
 
     if current.page in module.resume_pages:
