@@ -13,7 +13,7 @@ from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGE
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
 from src.daily_flow.modules.training_reward_vision import observe_reward_marker
 from src.daily_flow.modules.training_reward_search import (
-    SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting)
+    REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
 from src.daily_flow.template_match import Feature, unique_hit
 
@@ -320,6 +320,9 @@ def _turn_witness(before, after):
 
 def _same_view(before, after):
     # 只有无消费的导航按钮可容许少量位移，第三帧使用最新坐标。
+    # 奖励标记坐标不参与 Scene 比较；同名指引的标记跳到别处时不算同一画面（#91）。
+    if before is not None and after is not None and before.page == after.page and not steady(before, after):
+        return False
     return before == after or bool(
         before and before.page in ('prep','list','travel') and before.point and after.point
         and replace(before, point=after.point) == after
@@ -464,8 +467,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             task.sleep(.08)
         if (allow_final_step or search_fallback) and stable_world:
             return last
-        if allow_unread_search and last is not None and last.page in search_pages | {'unknown', search_edge}:
-            return Scene()  # 仅交给补找原地重读，不授权输入。
+        if allow_unread_search and last is not None and (last.page in search_pages | {'unknown', search_edge}
+                                                         or last.page in accepted):
+            # 未读清，或指引只出现一帧（如转向后由屏边变为画内）：仅交给原地重读，不授权输入。
+            return Scene()
         if direct_only and not receipt.entered:
             raise TrainingSkip(reason)
         raise RuntimeError(reason)
@@ -548,6 +553,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 journal.assert_clear()
                 fresh = sample(reward)
                 last = fresh
+                search.saw(fresh.page)
                 if monotonic() >= until:
                     break
                 if fresh.page in candidates and _same_view(previous, fresh):
@@ -800,6 +806,62 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         turn_cap = None
         overshoots = 0
         last_edge, edge_streak = None, 0
+        settling = False  # 当前 view 是转向后窗口或重读确认的，确认后尚未发输入
+
+        def reread(seed=None):
+            # 转向后的短窗口内没有连续两帧同一指引（短暂丢标、屏边转入画面、方向切换只得一帧），
+            # 或确认后的下一帧又变了（seed 为该新帧，计作第一帧）。
+            # 只原地取新帧，不发输入；连续两帧同一指引且标记位置相近才交回接近流程。
+            # 不开新轮、不沿旧方向转动，用时计入同一场补找累计用时；指引反复变化时重读到该时限为止。
+            # 自第一帧丢标起持续 REREAD_SECONDS 以上，才交给同一场有界补找。
+            search.rereads += 1
+            search.reason = '转向后指引未连续确认，原地重读'
+            task.info_set('历练导航', '转向后指引未连续确认，原地重读，不转动')
+            start = monotonic()
+            until = start + max(0., SECONDS_CAP - search.spent)
+            previous = fresh = Scene()
+            lost, lost_since = 0, None
+            if seed is not None:
+                previous = fresh = seed
+                if seed.page in search_pages | {'unknown'}:
+                    lost, lost_since = 1, start
+            try:
+                while not search.exhausted() and monotonic() < until:
+                    check_budget()
+                    journal.assert_clear()
+                    fresh = sample(reward)
+                    search.saw(fresh.page)
+                    if monotonic() >= until:
+                        # 取帧在时限前开始、时限后才返回：该帧不再算确认，按同场时限停手（PR #96 审查）。
+                        search.reason = '同场补找时限内未连续确认指引'
+                        break
+                    if fresh.page in routes and _same_view(previous, fresh):
+                        search.reason = f'转向后原地重读，连续两帧确认 {fresh.page}'
+                        task.info_set('历练导航', f'转向后原地重读确认指引：{fresh.page}')
+                        return fresh
+                    if fresh.page not in routes | search_pages | {'unknown'}:
+                        search.reason = f'重读时离开战后画面：{fresh.page}'
+                        task.info_set('历练补找', search.summary(fresh.page))
+                        raise RuntimeError(f'转向后重读时离开战后画面：{fresh.page}，未继续移动')
+                    if fresh.page in search_pages | {'unknown'}:
+                        lost += 1
+                        if lost == 1:
+                            lost_since = monotonic()
+                    else:
+                        lost = 0
+                    if lost >= 2 and monotonic() - lost_since >= REREAD_SECONDS:
+                        search.reason = '转向后持续丢标，交给原地补找'
+                        return Scene()
+                    if fresh.page in routes:
+                        search.reason = (f'{previous.page}→{fresh.page}，相邻两帧方向相反，原地重读'
+                                         if conflicting(previous, fresh) else
+                                         f'{fresh.page} 未连续确认，原地重读')
+                    previous = fresh
+                    task.sleep(.08)
+            finally:
+                search.spent += monotonic() - start
+            raise search_limit(fresh)
+
         for _ in range(42):
             turned_direction = None
             if reward and (view.page in ('reward_world','reward_adjacent')
@@ -811,6 +873,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 # 只剩屏边提示说明已走过或偏离较多，旧转幅不再适用。
                 # 记下交回方向：下一帧短暂丢标时走原地补读与有界补找，而不是判为页面变化。
                 last_walk, turned_after_walk = None, False
+                settling = False
                 recent_turn = (TURNS[view.page], monotonic())
                 if view.page.endswith('_edge'):
                     last_motion = turn_cap = None
@@ -822,8 +885,22 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             check()
             journal.assert_clear()
             fresh = sample(reward)
-            if fresh != view:
+            if not _same_view(view, fresh):
                 # 接近过程中 F 提示可能恰好出现，取消原移动，先确认新状态。
+                if (reward and settling and recent_turn and fresh.page != prompt
+                        and fresh.page in routes | search_pages | {'unknown'}):
+                    # 转向后刚确认的指引在下一帧又变了（丢标、屏边与画内来回、标记跳位）：回到原地重读。
+                    # 已由新帧确认的方向取代转向前的旧方向，持续丢标后的补找也朝确认的一侧。
+                    if view.page in TURNS:
+                        recent_turn = (TURNS[view.page], recent_turn[1])
+                    view = reread(fresh)
+                    if view.page in search_pages | {'unknown'}:
+                        search.open_round('确认指引后持续丢标')
+                        task.info_set('历练导航', f'确认指引后持续丢标，第 {search.rounds} 轮原地补找')
+                        view = search_reward(view, routes, recent_turn[0], turn_cap=turn_cap)
+                        last_motion = None
+                        last_edge, edge_streak = None, 0
+                    continue
                 if reward and fresh.page in search_pages | {'unknown'} and recent_turn:
                     search.open_round('接近前短暂丢标')
                     task.info_set('历练导航', '接近前短暂丢标，继续原地补找')
@@ -835,6 +912,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     raise RuntimeError('接近目标时页面变化，停止移动')
                 view = wait({prompt} if fresh.page == prompt else routes, 3)
                 continue
+            if reward and search.spent >= SECONDS_CAP:
+                # 补找与重读的用时已达同场上限：不再按此前确认的指引前进或转向。
+                search.reason = '同场补找时限已到，未继续移动'
+                raise search_limit(fresh)
             if view.page == walk and moves < 18:
                 native.activity_keys(('w',), .12, check)
                 if moves == 0:
@@ -922,6 +1003,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             view = wait(routes, .64 if can_search else 3, allow_final_step=can_step,
                         search_fallback=can_search, allow_unread_search=can_search,
                         reason='未确认目标指引或交互提示，停止移动')
+            if can_search and view.page in search_pages | {'unknown'}:
+                view = reread()
+            settling = can_search
             same_edge_stalled = edge_streak >= 4 and view.page == last_edge
             if can_search and (view.page in search_pages | {'unknown'} or same_edge_stalled):
                 last_walk = None
