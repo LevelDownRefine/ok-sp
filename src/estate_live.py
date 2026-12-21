@@ -51,6 +51,33 @@ class Window:
 
 
 _selected = None
+_startup_target = None
+_CANCELLED = object()
+
+
+def approve_start(target):
+    # 只由普通 GUI 的一次成功启动授权，独立诊断和 CLI 不走这里。
+    global _selected, _startup_target
+    _selected = None
+    _startup_target = target
+
+
+def _check_startup_target(target):
+    global _startup_target
+    approved = _startup_target
+    if approved is None:
+        return
+    message = '启动后游戏客户端已变化，已停止任务。请重新点击开始。'
+    if approved is _CANCELLED:
+        raise hard_stop(message)
+    if (target.hwnd, target.pid, target.started, os.path.normcase(target.path)) != (
+            approved.hwnd, approved.pid, approved.started, os.path.normcase(approved.path)):
+        # OK 此时已把待启动任务移入执行队列，拒绝后续任务复用这次授权。
+        from ok import og
+        _startup_target = _CANCELLED
+        for task in tuple(getattr(og.executor, 'onetime_task_queue', ())):
+            task.disable()
+        raise hard_stop(message)
 
 
 def integrity(pid):
@@ -80,7 +107,7 @@ def bind(hwnd, title, path, pid):
 
 def refresh_binding(capture):
     """只在新任务开始时跟随 OK 已重连的窗口；首次可在 WGC 就绪后懒绑定。"""
-    global _selected
+    global _selected, _startup_target
     from ok.util import win32_window
     from src.config import game_window
     hwnd, title, _, path = game_window(win32_window.find_all_visible_windows(), win32gui.GetClassName)
@@ -89,6 +116,7 @@ def refresh_binding(capture):
     if capture.hwnd_window.hwnd != hwnd or getattr(capture, 'capture_hwnd', 0) not in (0, hwnd):
         raise RuntimeError('WGC 正在重连游戏窗口，请等画面稳定后重新运行任务')
     target = Window.identify(hwnd)
+    _check_startup_target(target)
     if _selected is None:
         if (target.title != title or target.title.strip() != 'SilverPalace'
                 or target.cls != GAME_CLASS or target.pid <= 0
@@ -97,6 +125,7 @@ def refresh_binding(capture):
                 or target.pid != win32process.GetWindowThreadProcessId(hwnd)[1]):
             raise RuntimeError('窗口身份不匹配，未绑定游戏，未发送输入。')
         _selected = target
+        _startup_target = None
         return
     if (target.title != title or target.cls != GAME_CLASS or target.pid <= 0
             or os.path.normcase(target.path) != os.path.normcase(path)

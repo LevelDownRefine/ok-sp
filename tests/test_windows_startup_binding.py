@@ -68,6 +68,9 @@ class WindowsStartupBindingTest(unittest.TestCase):
                      '需要 Windows：src.windows 与 src.estate_live 导入时依赖 pywin32、psutil 和 OK 运行库')
 class GameDeviceStartTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(live, '_selected', None))
+        self.enterContext(patch.object(live, '_startup_target', None))
+        self.listener = self.enterContext(patch('pynput.keyboard.Listener'))
         self.now = 0.0
         self.game = (42, 'SilverPalace', GAME_EXE, GAME_EXE)
         self.target = live.Window(42, 88, 1., GAME_EXE, 'SilverPalace', GAME_CLASS, (1280, 720))
@@ -107,6 +110,52 @@ class GameDeviceStartTest(unittest.TestCase):
             self.assertTrue(self.ctrl.start_exe)
             self.assertTrue(self.ctrl.start_device(initial_refresh_done=True))
             start.assert_called_once_with(self.ctrl, initial_refresh_done=True)
+
+    def first_binding(self, target):
+        row = (target.hwnd, target.title, GAME_EXE, target.path)
+        self.identify.return_value = target
+        capture = SimpleNamespace(hwnd_window=SimpleNamespace(hwnd=target.hwnd), capture_hwnd=target.hwnd)
+        with patch.object(windows.win32_window, 'find_all_visible_windows', return_value=[row]), \
+             patch.object(live.win32gui, 'GetClassName', return_value=GAME_CLASS), \
+             patch.object(live.win32process, 'GetWindowThreadProcessId', return_value=(1, target.pid)):
+            live.refresh_binding(capture)
+
+    def test_first_binding_allows_rebuilt_capture_and_new_size(self):
+        self.assertTrue(windows._start_game_device(self.ctrl))
+        resized = replace(self.target, size=(1920, 1080))
+        self.first_binding(resized)
+        self.assertEqual(live._selected, resized)
+
+    def test_replacement_before_first_binding_drops_queue_until_new_start(self):
+        queued = Mock()
+        with patch.object(og, 'executor', SimpleNamespace(onetime_task_queue=[queued])):
+            self.assertTrue(windows._start_game_device(self.ctrl))
+            other = replace(self.target, hwnd=99, pid=92, path='D:/Other/' + GAME_EXE)
+            with self.assertRaisesRegex(RuntimeError, '重新点击开始'):
+                self.first_binding(other)
+            queued.disable.assert_called_once_with()
+            self.assertIsNone(live._selected)
+            with self.assertRaises(RuntimeError):
+                self.first_binding(self.target)
+            self.assertTrue(windows._start_game_device(self.ctrl))
+            self.first_binding(self.target)
+
+    def test_pid_reuse_before_first_binding_is_rejected(self):
+        self.assertTrue(windows._start_game_device(self.ctrl))
+        with self.assertRaises(RuntimeError):
+            self.first_binding(replace(self.target, started=10.))
+
+    def test_short_f10_during_device_check_is_latched(self):
+        def check():
+            if self.listener.called:
+                event = self.listener.call_args.kwargs['win32_event_filter']
+                event(0x100, SimpleNamespace(vkCode=0x79))
+                event(0x101, SimpleNamespace(vkCode=0x79))
+        self.ctrl.check_device_error.side_effect = check
+        self.assertFalse(windows._start_game_device(self.ctrl))
+        self.ctrl.cancel_start.assert_called_once_with()
+        self.ctrl.resize_to_requested_size.assert_not_called()
+        self.listener.return_value.stop.assert_called_once_with()
 
     def test_open_game_is_reused_and_wgc_checked(self):
         self.assertTrue(windows._start_game_device(self.ctrl, initial_refresh_done=True))

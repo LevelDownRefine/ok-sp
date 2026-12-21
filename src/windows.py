@@ -289,7 +289,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     from PySide6.QtCore import QStandardPaths
     from ok import og
     from ok.core.events import communicate
-    from src.estate_live import Window
+    from src.estate_live import Window, approve_start
+    from pynput import keyboard
     from src.game_start import LauncherPlay, native_launcher, request_start
     from src.resolution import supported_size
 
@@ -304,10 +305,24 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     reason = '未找到游戏窗口。若未自动开始或遇到登录、更新，请在官方启动器继续。'
     deadline = time.monotonic() + controller.start_timeout
 
+    emergency_stop = threading.Event()
+    listener = None
+    stop_requested = False
+
+    def watch_f10(message, key):
+        # 仅记录 F10 按下，松开不清除。跳过 pynput 的键名转换，不拦截系统按键。
+        if message in (0x100, 0x104) and key.vkCode == 0x79:
+            emergency_stop.set()
+        return False
+
     def cancelled():
+        nonlocal stop_requested
+        if stop_requested:
+            return True
         if controller.exit_event.is_set() or controller._cancelled():
             return True
-        if _f10_pressed():
+        if emergency_stop.is_set() or _f10_pressed():
+            stop_requested = True
             # 取消整次等待并丢弃排队任务；_cancelled() 负责发出结束启动状态的通知。
             controller.cancel_start()
             controller._cancelled()
@@ -346,6 +361,9 @@ def _start_game_device(controller, *, initial_refresh_done=False):
     try:
         if cancelled():
             return False
+        listener = keyboard.Listener(win32_event_filter=watch_f10)
+        listener.start()
+        listener.wait()
         original = _visible_game()
         match = original
         if original is None:
@@ -413,12 +431,14 @@ def _start_game_device(controller, *, initial_refresh_done=False):
                             controller.resize_to_requested_size()
                             if cancelled():
                                 return False
-                            if verify_client(_visible_game()) is None:
+                            final_target = verify_client(_visible_game())
+                            if final_target is None:
                                 raise RuntimeError('调窗后无法确认游戏窗口，请重新点击开始。')
                             if time.monotonic() >= deadline:
                                 raise RuntimeError('等待白银之城超时，未运行任务。')
                             if cancelled():
                                 return False
+                            approve_start(final_target)
                             communicate.starting_emulator.emit(True, None, 0)
                             return True
                     reason = error or '窗口身份已变化，等待再次核验。'
@@ -437,6 +457,8 @@ def _start_game_device(controller, *, initial_refresh_done=False):
             communicate.starting_emulator.emit(True, str(exc), 0)
         return False
     finally:
+        if listener is not None:
+            listener.stop()
         if locked:
             lock.unlock()
 
