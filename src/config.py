@@ -89,6 +89,17 @@ def config_from_env() -> dict:
 
 
 def register_tasks(config, *, launcher=False, combat=False, activities=False):
+    """按模式注册一次性任务，保留诊断模式的原有列表。
+
+    参考 ok-nte@7b768a5 src/config.py 的 onetime_tasks（L237–242）。
+    先筛选业务任务，再插入隐藏启动任务，使首个 CLI 业务任务排第二。
+
+    Args:
+        config: 原地更新的 OK 配置。
+        launcher: 是否在首位注册启动任务。
+        combat: 是否仅保留战斗任务。
+        activities: 是否仅保留活动任务，优先级低于 combat。
+    """
     tasks = config['onetime_tasks']
     if not any(item[1] == 'GameEstateTask' for item in tasks):
         return

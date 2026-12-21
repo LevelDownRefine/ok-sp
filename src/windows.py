@@ -56,6 +56,17 @@ def prepare_desktop():
 
 
 def focus_game(hwnd):
+    """将游戏切到前台并确认焦点。
+
+    对应 ok-nte@7b768a5 src/tasks/BaseNTETask.py 的 check_login
+    （L853–861）。SP 在前台输入前额外检查窗口身份。
+
+    Args:
+        hwnd: 已绑定的游戏窗口句柄。
+
+    Raises:
+        RuntimeError: 游戏窗口未保持前台。
+    """
     import ctypes
     from contextlib import ExitStack
 
@@ -107,6 +118,17 @@ def connect_child_session():
 
 
 def game_config(title=''):
+    """构造普通桌面游戏配置。
+
+    参考 ok-nte@7b768a5 src/config.py 的 windows（L119–148）。
+    SP 使用 WGC 截图和受保护的前台输入。
+
+    Args:
+        title: 窗口原始标题，冷启动尚未发现窗口时留空。
+
+    Returns:
+        dict: 供 OK 初始化或选择截图方式的配置。
+    """
     from src.config import build_config, GAME_CLASS, GAME_EXE
     config = build_config(GAME_EXE, GAME_CLASS, title)
     config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠])
@@ -114,6 +136,17 @@ def game_config(title=''):
 
 
 def bind_game(window):
+    """绑定白银之城的输入目标。
+
+    这是 SP 在上游 LauncherTask._capture_game（ok-nte@7b768a5
+    src/tasks/onetime/LauncherTask.py L161–166）前增加的身份核验。
+
+    Args:
+        window: 包含句柄、标题、进程名和路径的窗口记录。
+
+    Returns:
+        str: 经核验的窗口标题。
+    """
     from src.estate_live import bind
     hwnd, title, _, path = window
     bind(hwnd, title, path, win32process.GetWindowThreadProcessId(hwnd)[1])
@@ -263,7 +296,17 @@ def choose(tools=False):
 
 
 def ensure_task_admin(script):
-    """保留命令行任务的等待语义和退出码。"""
+    """请求管理员权限并将子进程退出码传回调度器。
+
+    对应 ok-nte@7b768a5 src/tasks/onetime/LauncherTask.py 的
+    _check_admin（L772–781）。SP 在创建应用前提权以保留 CLI 等待语义。
+
+    Args:
+        script: 源码入口或打包程序的绝对路径。
+
+    Raises:
+        SystemExit: 非管理员进程等待提权进程完成后退出。
+    """
     import ctypes
     import subprocess
     import sys

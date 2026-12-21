@@ -6,6 +6,16 @@ from src.config import config_from_env, register_tasks
 
 
 def create_app(config):
+    """创建应用并应用白银之城的首次运行设置。
+
+    参考 ok-nte@7b768a5 main.py 的 main（L16–26）。子会话设置由 SP 提供。
+
+    Args:
+        config: 当前启动模式下的 OK 配置。
+
+    Returns:
+        OK: 尚未调用 start 的应用实例。
+    """
     from pyappify import is_package_install
     if (not is_package_install() and not Path('.git').exists()
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
@@ -43,6 +53,20 @@ def create_app(config):
 
 
 def startup_config(script):
+    """按启动模式准备任务和窗口配置。
+
+    参考 ok-nte@7b768a5 src/config.py 的 onetime_tasks（L237–242）。
+    SP 只给普通桌面 CLI 添加启动任务，避免操作子会话的宿主窗口。
+
+    Args:
+        script: 源码入口或打包程序的绝对路径，用于提权重启。
+
+    Returns:
+        dict | None: 应用配置。用户取消选窗时返回 None。
+
+    Raises:
+        RuntimeError: 子会话与所选启动模式冲突。
+    """
     import pyappify
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()

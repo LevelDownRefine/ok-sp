@@ -1,4 +1,8 @@
-"""普通桌面启动器查找、窗口连接与登录。"""
+"""普通桌面启动器查找、窗口连接与登录。
+
+除另有说明外，上游行号均指 BnanZ0/ok-nte@7b768a5 的 LauncherTask。
+https://github.com/BnanZ0/ok-nte/blob/7b768a5/src/tasks/onetime/LauncherTask.py
+"""
 
 import logging
 import os
@@ -18,6 +22,13 @@ UNINSTALL_KEY = (
 
 
 def _registered_paths():
+    """枚举官方启动器的注册表路径。
+
+    参考上游 _find_launcher_path_from_registry（L662–729），仅查 SP 卸载项。
+
+    Yields:
+        Path: 尚未校验签名的候选路径，安装目录优先于图标路径。
+    """
     import winreg
 
     folders, icons = [], []
@@ -52,12 +63,30 @@ def _registered_paths():
 
 
 def _valid_path(path):
+    """检查候选路径，参考上游 _is_launcher_exe_path（L761–764）。
+
+    Args:
+        path: 候选启动器路径。
+
+    Returns:
+        bool: 路径是否为指向已知启动器文件的绝对路径。
+    """
     return (
         path.is_absolute() and path.name.casefold() in LAUNCHER_EXES and path.is_file()
     )
 
 
 def _official(path):
+    """校验启动器的签名、发布者和产品名。
+
+    这是 SP 额外的保护，上游 _is_launcher_exe_path（L761–764）不含此校验。
+
+    Args:
+        path: 准备执行的启动器路径。
+
+    Returns:
+        bool: 是否通过校验。核验失败或超时返回 False。
+    """
     # 自动发现的路径可能来自用户可写的注册表或缓存。
     script = """
     $ErrorActionPreference = 'Stop'
@@ -92,6 +121,11 @@ def _official(path):
 
 
 def _cache_path(path):
+    """缓存已核验的路径，参考上游 _update_launcher_path（L630–640）。
+
+    Args:
+        path: 已通过官方身份核验的启动器路径。
+    """
     try:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_text(str(path), encoding="utf8")
@@ -100,6 +134,17 @@ def _cache_path(path):
 
 
 def launcher_path():
+    """查找可执行的官方启动器。
+
+    参考上游 _get_launcher_path（L604–629）。SP 依次检查环境变量、
+    注册表和缓存，显式指定的路径无效时立即停止。
+
+    Returns:
+        Path: 已验证的官方启动器路径。
+
+    Raises:
+        RuntimeError: 指定路径无效或找不到可信启动器。
+    """
     override = os.environ.get("OK_SP_LAUNCHER_PATH", "").strip()
     if override:
         path = Path(override)
@@ -128,6 +173,11 @@ def launcher_path():
 
 
 def game_running():
+    """检查客户端进程，参考上游 _find_process（L461–464）。
+
+    Returns:
+        bool: 是否已有游戏进程，包括尚未创建窗口的进程。
+    """
     import psutil
 
     return any(
@@ -137,6 +187,14 @@ def game_running():
 
 
 def restore(hwnd):
+    """异步还原窗口，参考上游 _restore_window_if_minimized（L583–603）。
+
+    Args:
+        hwnd: 待检查的窗口句柄。
+
+    Returns:
+        bool: 是否发出了还原请求。下一轮轮询再确认窗口状态。
+    """
     import win32con
     import win32gui
 
@@ -147,6 +205,18 @@ def restore(hwnd):
 
 
 def start_game(sleep=time.sleep):
+    """复用或打开官方启动器，最多点击一次开始游戏。
+
+    参考上游 _prepare_launcher（L125–159）和 _click_start_game（L191–263）。
+    SP 使用 child_session_agent._launcher_control 检查并操作启动器控件。
+
+    Args:
+        sleep: 接受等待秒数的函数，冷启动时不能依赖游戏截图。
+
+    Raises:
+        RuntimeError: 启动器不可信、窗口不唯一、点击失败或等待超时。
+        OSError: 无法创建启动器进程。
+    """
     opened = False
     deadline = time.monotonic() + 600
     while time.monotonic() < deadline:
@@ -178,6 +248,12 @@ def start_game(sleep=time.sleep):
 
 
 def game_geometry():
+    """读取游戏窗口，参考上游 _find_process_window（L465–500）和
+    _get_window_size（L533–546）。
+
+    Returns:
+        tuple | None: 窗口记录、宽度和高度。窗口未就绪时返回 None。
+    """
     from src.windows import win32_window, win32gui
 
     window = game_window(
@@ -193,6 +269,21 @@ def game_geometry():
 
 
 def wait_for_game(sleep, *, running):
+    """等待唯一的游戏窗口就绪并绑定输入目标。
+
+    参考上游 _wait_for_process（L412–460）和
+    _wait_for_window_size_to_settle（L547–582）。冷启动要求尺寸稳定八秒。
+
+    Args:
+        sleep: 接受等待秒数的轮询函数。
+        running: 启动任务执行前是否已有游戏进程。
+
+    Returns:
+        str: 绑定窗口的原始标题，保留末尾空格供 OK 匹配。
+
+    Raises:
+        RuntimeError: 窗口不唯一、身份校验失败或等待超时。
+    """
     from src.windows import bind_game
 
     deadline = time.monotonic() + (120 if running else 600)
@@ -210,6 +301,20 @@ def wait_for_game(sleep, *, running):
 
 
 def enter_game(interaction, task, *, already_running):
+    """复核标题页后点击，等待连续两帧确认同一任务起点。
+
+    参考 ok-nte@7b768a5 src/tasks/BaseNTETask.py 的 check_login
+    （L853–861）。SP 复用 child_session_runtime 的标题 OCR 和起点判断，
+    已有游戏处于非标题页时交还所选任务。
+
+    Args:
+        interaction: 当前绑定的游戏前台交互对象。
+        task: 提供截图、OCR 和等待能力的启动任务。
+        already_running: 启动任务开始时游戏是否已运行。
+
+    Raises:
+        RuntimeError: 输入保护失败、画面变化或登录超时。
+    """
     from src.child_session_runtime import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,

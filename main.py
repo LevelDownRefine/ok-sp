@@ -7,6 +7,11 @@ from src.app import create_app, startup_config
 
 
 def main():
+    """初始化运行目录并启动 OK 应用。
+
+    参考 BnanZ0/ok-nte@7b768a5 main.py 的 main（L1–26）。
+    SP 从源码运行时也切换工作目录，保证相对资源路径有效。
+    """
     multiprocessing.freeze_support()
     script = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve()
     os.chdir(script.parent)
