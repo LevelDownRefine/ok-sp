@@ -177,7 +177,7 @@ class CampaignTests(unittest.TestCase):
         return given, saved
 
     def diagnostic_frames(self):
-        """无留边的 16:9 画面，三处身份区画满标记。调用点应交原始帧，由 ok-script 只处理一次。"""
+        """无留边的 16:9 画面，左下 UID 区画满标记。调用点应交原始帧，由 ok-script 只处理一次。"""
         from tests.test_bar_screenshot_privacy import marked
         raws = []
         def capture():

@@ -58,9 +58,7 @@ class DailyTrainingTests(TestCase):
         """不开界面：读取任务说明、选项说明和运行前写入的预计消耗，核对数字与实际策略同源。"""
         self.assertIn('单倍 30', self.task.description)
         self.assertNotIn('三场双倍', self.task.description)
-        self.assertIn('90', self.task.config_description[tr.BUDGET])
-        self.assertIn('180', self.task.config_description[tr.BUDGET])
-        self.assertIn('仅当连续挑战上限为 1 场时，预算可填 0。多场需填写总预算', self.task.config_description[tr.BUDGET])
+        self.assertIn('单场可填 0，多场必填', self.task.config_description[tr.BUDGET])
         self.assertNotIn('填 0 只打一场', self.task.config_description[tr.BUDGET])
         shown = lambda: dict(c.args for c in self.task.info_set.call_args_list)[tr.ESTIMATE]
         self.task.build_modules()

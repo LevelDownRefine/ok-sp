@@ -59,24 +59,24 @@ class VineTask(_ActivityTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.description = '从大世界、主菜单或当前已解锁挑战启动，优先续局。每次领取消耗 5 点空闲行程，失败结算也会领取。'
-        from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, POLICIES, POLICY_OPTION
-        self.default_config[POLICY_OPTION] = CLASSIC_POLICY
+        from src.daily_flow.modules.vine_plan import ES_POLICY, POLICIES, POLICY_OPTION
+        self.default_config[POLICY_OPTION] = ES_POLICY
         self.config_type[POLICY_OPTION] = {'options': list(POLICIES)}
-        self.config_description[POLICY_OPTION] = '经典为上游默认策略；E_s 为测试策略；卖卡须单独开启，不自动刷新。'
-        self.default_config['使用秘密线索升级牌型'] = False
+        self.config_description[POLICY_OPTION] = '默认 E_s，可切换其他策略。'
+        self.default_config['使用秘密线索升级牌型'] = True
         from src.daily_flow.modules.vine_sale import SALE_OPTION
-        self.default_config[SALE_OPTION] = False
-        self.config_description[SALE_OPTION] = '仅 E_s 和本局线索商店均启用时生效。已经出售的知情者不能撤销；默认关闭。'
+        self.default_config[SALE_OPTION] = True
+        self.config_description[SALE_OPTION] = '仅 E_s 和线索商店同时开启时生效。出售不可撤销。'
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
-        self.default_config[AUTO_ROLE_OPTION] = False
-        self.config_description[AUTO_ROLE_OPTION] = '当前挑战全部通关后才切下一角色，无法确认解锁时停止；不改变领奖开关。'
-        self.default_config[vine.PAID_ADVANCE_OPTION] = False
-        self.config_description[vine.PAID_ADVANCE_OPTION] = '胜利并核验到账才去下一关，领取上限全程累计；达到后停止。关闭时沿用原领奖重开。'
+        self.default_config[AUTO_ROLE_OPTION] = True
+        self.config_description[AUTO_ROLE_OPTION] = '全部通关后切换下一位已解锁角色。'
+        self.default_config[vine.PAID_ADVANCE_OPTION] = True
+        self.config_description[vine.PAID_ADVANCE_OPTION] = '胜利到账后继续，达到领取上限即停。'
         self.default_config[vine.RETRY_OPTION] = 3
         self.config_type[vine.RETRY_OPTION] = {'min': 0, 'max': 4}
         self.config_description[vine.RETRY_OPTION] = '领取次数为 0 时，失败后最多免费重开几次。0 关闭；通关后重新计数。'
-        self.config_description['通关后进入下一关'] = '免费模式胜利后跳过奖励并前往下一关；付费模式须另开「胜利领奖后继续下一关」。标记末关不切关。'
-        self.config_description['使用秘密线索升级牌型'] = '仅用本局线索，按常用牌型、知情者组合和余额选择升级或知情者，再考虑火漆印章。逐笔核实，不刷新。与行程领奖分开。'
+        self.config_description['通关后进入下一关'] = '免费模式胜利后跳过奖励并前往下一关；付费模式由「胜利领奖后继续下一关」控制。标记末关不切关。'
+        self.config_description['使用秘密线索升级牌型'] = '只用本局线索购买，不刷新，不消耗行程。'
 
     def run(self):
         from ok import og
@@ -89,7 +89,7 @@ class VineTask(_ActivityTask):
 
 
 class RidingTask(_ActivityTask):
-    title, mode, player = '皇家骑术竞技赛', 'riding', riding.Player
+    title, mode, player = '皇家骑术竞技赛（测试）', 'riding', riding.Player
     start_page = '已选中的所选赛道或比赛中'
     templates = ['sp_auto_'+key for key in riding.NEEDS]
 

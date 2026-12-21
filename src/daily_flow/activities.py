@@ -640,7 +640,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             journal.assert_clear()
             try:
                 guard()
-                if mode == 'coffee' and page in ('result', 'campaign_exit', 'select'):
+                if mode == 'coffee' and page in ('result', 'campaign_exit', 'select', 'beans', 'extras'):
                     def coffee_guard():
                         guard()
                         if getattr(native, 'point', None) is None:
@@ -658,6 +658,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                                 raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
                             return
                         if current != state:
+                            if page in ('beans', 'extras'):
+                                raise RuntimeError('咖啡订单或选中状态变化，未点击')
                             raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
                     native.click_client('activity_'+page, point, coffee_guard)
                 elif (advancing or page in ('loss_summary', 'win_summary', 'tutorial', 'win_settle')

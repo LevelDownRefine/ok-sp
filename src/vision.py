@@ -1,9 +1,10 @@
 """清理识别结果中的空白文字块。"""
 from collections.abc import Iterable
+from functools import lru_cache
+from pathlib import Path
 
-# 简中 PC 身份区（识别坐标 1920×1080，右、下不含）：左下 UID、菜单的头像和昵称、
-# 左上账号栏及右上登录信息。
-IDENTITY_BOXES = ((0, 995, 530, 1080), (0, 0, 824, 336), (1430, 0, 1920, 117))
+# 简中 PC 身份区（识别坐标 1920×1080，右、下不含）：仅左下 UID。
+IDENTITY_BOXES = ((0, 995, 530, 1080),)
 
 
 def _place(box, x, y, w, h):
@@ -74,8 +75,8 @@ def _dark_band(rgb, axis, from_end):
 
 
 # 截图隐私的布局判定（只用于保存和预览，不影响 resolution.detect_content_area 和输入侧）。
-# 维护者在 PR #60 选择的兜底：只有确认无留边的 16:9 画面按原来的整帧比例遮挡身份区后输出；
-# 有留边（黑边布局尚未开放）或无法确认的帧，保存和预览都只输出占位图。确认无留边须同时满足：
+# 通用检查（#60，未通过时仅另行复核咖啡控件）：只有确认无留边的 16:9 画面按原来的整帧比例遮挡身份区后输出；
+# 有留边（黑边布局尚未开放）或无法确认的帧，通用检查返回未确认。确认无留边须同时满足：
 # 16:9 客户区；单帧检测给出整个客户区；隐私路径另量的四边暗带都为 0；四边贴边的 EDGE_LINES
 # 条线（避开身份区所在的一段）都像游戏画面（不是单色，也不是无结构的噪声）；靠近四边的
 # 1/4 客户区内没有连续 BAR_MIN_PX 条像黑边的线。量不到暗带不等于无留边。
@@ -85,7 +86,7 @@ FLAT_FRACTION = 0.5     # 同色像素占比达到此值即视为单色线（留
 MIN_LINE_STD = 8        # 线上亮度标准差低于此值视为单色
 NOISE_RATIO = 0.6       # 相邻像素平均差超过标准差的此倍数视为噪声而非画面
 EDGE_MARGIN_PX = 6      # 检查贴边线时与身份区所在一段保持的距离
-# 每条边上身份区占据的识别坐标区间，检查画面时避开（左上、右上、左下 UID 都贴边）。
+# 仅在判断边缘纹理时跳过贴边 UI（含两侧顶部面板）。这里不决定截图遮挡范围。
 _EDGE_SKIP = {'top': ((0, 824), (1430, 1920)), 'bottom': ((0, 530),),
               'left': ((0, 336), (995, 1080)), 'right': ((0, 117),)}
 
@@ -219,15 +220,89 @@ def _placeholder(frame):
     return out
 
 
+# 暗场有时也有贴边暗线。仅用于诊断，复用随包模板和识别坐标，不改变输入侧判定。
+@lru_cache(maxsize=8)
+def _coffee_anchor(name):
+    import cv2
+    import numpy as np
+    folder = Path(__file__).resolve().parents[1] / 'assets' / 'templates'
+    path, = folder.glob(f'sp_auto_coffee_{name}_1920x1080_*.png')
+    x, y = map(int, path.stem.split('_')[-2:])
+    image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    if image is None or image.std(axis=(0, 1)).max() < 8:
+        raise ValueError('无效的咖啡模板')
+    return x, y, image
+
+
+def _coffee_diagnostic(frame):
+    """逐帧核对有效画面和分散的固定控件。只确认局部时，其他区域全部清空。"""
+    import cv2
+    import numpy as np
+    from src.resolution import detect_content_area, normalize_frame, supported_size
+    if frame.ndim != 3 or frame.shape[2] not in (3, 4) or frame.dtype != np.uint8:
+        return None
+    area, _ = detect_content_area(frame)
+    confirmed = area is not None
+    if not confirmed:
+        # 内沿过暗时，居中黑边只提供查找控件的候选，不据此输出全帧。
+        from src.resolution import BAR_MIN_PX, BAR_SYMMETRY_PX, _edge_run
+        rgb = frame[..., :3]
+        t, b, l, r = (_edge_run(rgb, axis, end) for axis in (0, 1) for end in (False, True))
+        if (abs(t-b) > BAR_SYMMETRY_PX or abs(l-r) > BAR_SYMMETRY_PX
+                or max(min(t, b), min(l, r)) < BAR_MIN_PX):
+            # 单侧暗带或细边时，只用客户区作为查找控件的候选，不据此输出整张图。
+            area = (0, 0, frame.shape[1], frame.shape[0])
+        else:
+            area = (l, t, frame.shape[1]-l-r, frame.shape[0]-t-b)
+    if not supported_size(area[2:]):
+        return None
+    x, y, w, h = area
+    view = normalize_frame(frame[y:y+h, x:x+w, :3])
+
+    def hit(name):
+        ax, ay, template = _coffee_anchor(name)
+        th, tw = template.shape[:2]
+        roi = view[ay-2:ay+th+2, ax-2:ax+tw+2]
+        return cv2.matchTemplate(roi, template, cv2.TM_CCOEFF_NORMED).max() >= .92
+
+    if (hit('beans') and hit('cups')) or (hit('extras') and hit('syrup')):
+        # 完整布局未确认时只留右侧选项。左侧另核对首格豆图标，再保留本单。
+        if confirmed and hit('next'):
+            regions = [(0, 0, 1920, 1080)]
+        else:
+            regions = [(1426, 135, 1890, 820)]
+            if any(hit(bean) for bean in ('fruit', 'wine', 'wood')):
+                regions.append((148, 208, 558, 345))
+    elif hit('heat') and (hit('powder') or hit('foam')):
+        regions = [(1280, 405, 1860, 950)]
+    else:
+        return None
+
+    out = np.zeros_like(frame)
+    for region in regions:
+        l, t, r, b = _place(region, *area)
+        out[t:b, l:r] = frame[t:b, l:r]
+    # 留边本身不输出。对齐误差和缩放舍入额外留出安全距离。
+    margin = (8*w + 1919)//1920
+    for box in IDENTITY_BOXES:
+        l, t, r, b = _place(box, *area)
+        out[max(0, t-margin):b+margin, max(0, l-margin):r+margin] = 0
+    if out.shape[2] == 4:
+        out[..., 3] = 255
+    return out
+
+
 def private_screenshot(frame):
-    """保存和预览前处理身份区，不改写传入的帧，返回同尺寸、同类型的图（ok-script 的
-    screenshot_processor 约定）。确认无留边的 16:9 画面（见 privacy_layout）按整帧比例遮住
-    身份区，与原来逐字节相同；其余返回占位图，不输出原图任何像素。ok-script 只传入单帧，
-    因此逐帧判断。"""
+    """保存或预览时遮住身份区。暗场仅对有独立控件证据的咖啡画面补充判定。"""
     if frame is None:
         return None
     if privacy_layout(frame)[0] != 'full':
-        return _placeholder(frame)
+        try:
+            diagnostic = _coffee_diagnostic(frame)
+        except Exception:
+            # 模板缺失、解码或匹配失败均不能让保存框架回退到原图。
+            diagnostic = None
+        return diagnostic if diagnostic is not None else _placeholder(frame)
     masked = frame.copy()
     height, width = frame.shape[:2]
     for l, t, r, b in (_place(box, 0, 0, width, height) for box in IDENTITY_BOXES):
