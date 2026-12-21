@@ -198,6 +198,31 @@ def receipt_evidence(before, after):
     return 'tier', detail
 
 
+# 回执两帧比较时，下一目标允许的最大位移（像素，1920x1080 归一化坐标，横纵分别计）。
+# 模板匹配取整与非 1080p 客户区缩放各可带来约 1 像素误差，两帧合计不超过 2 像素；
+# 领取按钮约 27 像素高、131 像素宽，行距约 87 像素，2 像素内不会落到别的按钮或别的行。
+JITTER_PX = 2
+
+
+def receipt_same(a, b):
+    """漫游回执专用的两帧一致：读数完全相同，下一目标类型与数量相同、位置只差 JITTER_PX 内。
+    只用于判断上一笔是否到账，下一次点击仍须从新画面按完全相等重新确认。"""
+    if a == b:
+        return True
+    if a.page != ROAM or b.page != ROAM or a.payload != b.payload or len(a.targets) != len(b.targets):
+        return False
+    for x, y in zip(a.targets, b.targets):
+        if x.key != y.key:
+            return False
+        if x.point is None or y.point is None:  # Esc 等无坐标目标必须两帧都无坐标
+            if x.point != y.point:
+                return False
+            continue
+        if max(abs(x.point[0]-y.point[0]), abs(x.point[1]-y.point[1])) > JITTER_PX:
+            return False
+    return True
+
+
 class ReceiptWatch:
     """逐帧记录领取后的证据分类，用于说明为何未能确认；不参与到账判断。
 
@@ -225,7 +250,7 @@ class ReceiptWatch:
         code, detail = receipt_evidence(self.before, view)
         self.counts[code] = self.counts.get(code, 0) + 1
         if code == ARRIVED:
-            if self.previous is not None and self.previous != view:
+            if self.previous is not None and not receipt_same(self.previous, view):
                 self.unstable += 1
                 self.parts.add('读数' if self.previous.payload != view.payload else '目标位置')
             self.previous = view

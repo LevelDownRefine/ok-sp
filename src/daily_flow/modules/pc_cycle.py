@@ -5,7 +5,7 @@ from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROA
 from src.daily_flow.modules.reward_cycle import FlowError, UnstableEvidence
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
-from src.daily_flow.modules.roam import ReceiptWatch
+from src.daily_flow.modules.roam import ReceiptWatch, receipt_same
 from src.daily_flow.modules.signin import READY, DONE, readable, recheck, template_loaded, unread_note
 
 
@@ -50,7 +50,14 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
                     or confirmed(v))
         wait_result, wait_confirmed = is_result, confirmed
+        equal, last_pair = None, []
         if watch is not None:
+            # 漫游回执：下一目标位置微动不影响上一笔到账判断（#106）。记下最后一对是否完全相同。
+            def equal(a, b):
+                same = receipt_same(a, b)
+                if same:
+                    last_pair[:] = [a == b]
+                return same
             # 只旁听每帧的证据分类，判定仍由 confirmed 与连续两帧一致决定（#89）。
             def observed(predicate):
                 def check_view(v):
@@ -59,12 +66,14 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 return check_view
             wait_result, wait_confirmed = observed(is_result), observed(confirmed)
         try:
-            result = stable(wait_result, budget=230 if key == 'calendar_claim' else 44)
+            result = (stable(wait_result, budget=230 if key == 'calendar_claim' else 44) if equal is None
+                      else stable(wait_result, budget=44, equal=equal))
             if result.page == OVERLAY:
                 send(result, CLOSE, continuation=receipt.token)
                 if watch is not None:
                     watch.closed()
-                result = stable(wait_confirmed, budget=44)
+                result = (stable(wait_confirmed, budget=44) if equal is None
+                          else stable(wait_confirmed, budget=44, equal=equal))
         except UnstableEvidence as error:
             # 待核验记录原样保留；只把笼统的未确认换成具体原因，不重试、不换目标。
             if watch is None:
@@ -76,6 +85,13 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
         counts.verified += 1
         task.info_set('已核验领取', counts.verified)
+        if equal is not None and last_pair == [False]:
+            # 到账按微动容忍确认；下一次点击不沿用这两帧的点位，须从新画面取得两帧完全一致、
+            # 且仍符合本笔到账条件的读数，再据此规划下一项。
+            try:
+                result = stable(confirmed, budget=44)
+            except UnstableEvidence as error:
+                raise FlowError('上一笔领取已核验；下一目标位置未连续两帧一致，未继续点击') from error
         return result
 
     if current.page in module.resume_pages:
