@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from src.child_session_agent import LAUNCHER_EXES, _launcher_control
+from src.child_session_agent import LAUNCHER_EXES
 from src.config import GAME_EXE, game_window
 
 
@@ -224,49 +224,6 @@ def restore(hwnd):
     return False
 
 
-def start_game(sleep=time.sleep):
-    """复用或打开官方启动器，最多点击一次开始游戏。
-
-    参考上游 _prepare_launcher（L125–159）和 _click_start_game（L191–263）。
-    SP 使用 child_session_agent._launcher_control 检查并操作启动器控件。
-
-    Args:
-        sleep: 接受等待秒数的函数，冷启动时不能依赖游戏截图。
-
-    Raises:
-        RuntimeError: 启动器不可信、窗口不唯一、点击失败或等待超时。
-        OSError: 无法创建启动器进程。
-    """
-    opened = False
-    deadline = time.monotonic() + 600
-    while time.monotonic() < deadline:
-        if game_running():
-            return
-        info = _launcher_control()
-        if info.get("ambiguous", False) or "launcher_found" not in info:
-            raise RuntimeError(info.get("reason", "无法确认启动器窗口"))
-        if not info["launcher_found"]:
-            if not opened and not game_running():
-                path = launcher_path()
-                subprocess.Popen([str(path)], cwd=path.parent)
-                opened = True
-        else:
-            opened = True
-            if (
-                "hwnd" in info
-                and not restore(info["hwnd"])
-                and info.get("startable", False)
-            ):
-                if game_running():
-                    return
-                result = _launcher_control(invoke=True)
-                if not result.get("invoked", False):
-                    raise RuntimeError(result.get("reason", "启动器点击失败"))
-                return
-        sleep(1)
-    raise RuntimeError("启动器未就绪，请检查登录或更新进度")
-
-
 def game_geometry():
     """读取游戏窗口，参考上游 _find_process_window（L465–500）和
     _get_window_size（L533–546）。
@@ -286,38 +243,6 @@ def game_geometry():
         if min(width, height) > 200:
             return window, width, height
     return None
-
-
-def wait_for_game(sleep, *, running):
-    """等待唯一的游戏窗口就绪并绑定输入目标。
-
-    参考上游 _wait_for_process（L412–460）和
-    _wait_for_window_size_to_settle（L547–582）。冷启动要求尺寸稳定八秒。
-
-    Args:
-        sleep: 接受等待秒数的轮询函数。
-        running: 启动任务执行前是否已有游戏进程。
-
-    Returns:
-        str: 绑定窗口的原始标题，保留末尾空格供 OK 匹配。
-
-    Raises:
-        RuntimeError: 窗口不唯一、身份校验失败或等待超时。
-    """
-    from src.windows import bind_game
-
-    deadline = time.monotonic() + (120 if running else 600)
-    stable_since = None
-    previous = None
-    while time.monotonic() < deadline:
-        current = game_geometry()
-        if current != previous:
-            previous = current
-            stable_since = time.monotonic()
-        if current and (running or time.monotonic() - stable_since >= 8):
-            return bind_game(current[0])
-        sleep(1)
-    raise RuntimeError("等待白银之城窗口超时，未重复点击启动器")
 
 
 def enter_game(interaction, task, *, already_running):

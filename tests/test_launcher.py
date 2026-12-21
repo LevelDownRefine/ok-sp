@@ -25,8 +25,8 @@ class LauncherTests(unittest.TestCase):
         task = module.LauncherTask(executor, Mock())
         with (
             patch.object(module, "game_running", return_value=False),
-            patch.object(module, "start_game") as start,
-            patch.object(module, "wait_for_game", return_value="SilverPalace "),
+            patch.object(task, "_start_game") as start,
+            patch.object(task, "_wait_for_game", return_value="SilverPalace "),
             patch.object(module, "focus_game"),
             patch.object(module, "enter_game") as enter,
             patch.object(task, "log_info"),
@@ -57,23 +57,32 @@ class LauncherTests(unittest.TestCase):
             task.run()
         events.quit.emit.assert_called_once()
 
+    @unittest.skipUnless(sys.platform == "win32", "需要 Windows 和 OK 运行库")
     def test_running_game_skips_launcher(self):
+        from src.tasks import LauncherTask as module
+
+        task = module.LauncherTask(Mock(), Mock())
         with (
-            patch.object(launcher, "game_running", return_value=True),
-            patch.object(launcher, "_launcher_control") as control,
+            patch.object(module, "game_running", return_value=True),
+            patch.object(module, "_launcher_control") as control,
         ):
-            launcher.start_game()
+            task._start_game()
             control.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "win32", "需要 Windows 和 OK 运行库")
     def test_cold_start_opens_once_and_waits_for_ready(self):
+        from src.tasks import LauncherTask as module
+
+        task = module.LauncherTask(Mock(), Mock())
         missing = {"launcher_found": False}
         ready = {"launcher_found": True, "hwnd": 7, "startable": True}
         with (
-            patch.object(launcher, "game_running", return_value=False),
-            patch.object(launcher, "launcher_path", return_value=Path("Launcher.exe")),
-            patch.object(launcher.subprocess, "Popen") as spawn,
-            patch.object(launcher, "restore", return_value=False),
-            patch.object(launcher, "_launcher_control") as control,
+            patch.object(task, "_sleep_for_window_poll"),
+            patch.object(module, "game_running", return_value=False),
+            patch.object(module, "launcher_path", return_value=Path("Launcher.exe")),
+            patch.object(module.subprocess, "Popen") as spawn,
+            patch.object(module, "restore", return_value=False),
+            patch.object(module, "_launcher_control") as control,
         ):
             control.side_effect = [
                 missing,
@@ -82,7 +91,7 @@ class LauncherTests(unittest.TestCase):
                 ready,
                 {"invoked": True},
             ]
-            launcher.start_game(Mock())
+            task._start_game()
             spawn.assert_called_once()
             self.assertEqual(control.call_args_list, [call()] * 4 + [call(invoke=True)])
 

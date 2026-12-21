@@ -1,14 +1,16 @@
 """普通桌面 CLI 的前置任务。"""
 
+import subprocess
 import time
 
 from ok import BaseTask
 from ok.core.events import communicate
 from ok.task.exceptions import FinishedException
 
-from src.launcher import enter_game, game_running, start_game, wait_for_game
+from src.child_session_agent import _launcher_control
+from src.launcher import enter_game, game_geometry, game_running, launcher_path, restore
 from src.resolution import unsupported_reason
-from src.windows import focus_game, game_config
+from src.windows import bind_game, focus_game, game_config
 
 
 class LauncherTask(BaseTask):
@@ -45,7 +47,7 @@ class LauncherTask(BaseTask):
         try:
             running = game_running()
             if not running:
-                start_game(self._sleep_for_window_poll)
+                self._start_game()
             self._wait_for_game_and_capture(running)
             interaction = self.executor.interaction
             hwnd = interaction.capture.hwnd_window.hwnd
@@ -67,6 +69,73 @@ class LauncherTask(BaseTask):
                 if task is not self and task.enabled:
                     task.disable()
             raise
+
+    def _start_game(self):
+        """复用或打开官方启动器，最多点击一次开始游戏。
+
+        参考上游 _prepare_launcher（L125–159）和 _click_start_game（L191–263）。
+        SP 使用 child_session_agent._launcher_control 检查并操作启动器控件。
+
+        Raises:
+            RuntimeError: 启动器不可信、窗口不唯一、点击失败或等待超时。
+            OSError: 无法创建启动器进程。
+        """
+        opened = False
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            if game_running():
+                return
+            info = _launcher_control()
+            if info.get("ambiguous", False) or "launcher_found" not in info:
+                raise RuntimeError(info.get("reason", "无法确认启动器窗口"))
+            if not info["launcher_found"]:
+                if not opened and not game_running():
+                    path = launcher_path()
+                    subprocess.Popen([str(path)], cwd=path.parent)
+                    opened = True
+            else:
+                opened = True
+                if (
+                    "hwnd" in info
+                    and not restore(info["hwnd"])
+                    and info.get("startable", False)
+                ):
+                    if game_running():
+                        return
+                    result = _launcher_control(invoke=True)
+                    if not result.get("invoked", False):
+                        raise RuntimeError(result.get("reason", "启动器点击失败"))
+                    return
+            self._sleep_for_window_poll(1)
+        raise RuntimeError("启动器未就绪，请检查登录或更新进度")
+
+    def _wait_for_game(self, running):
+        """等待唯一的游戏窗口就绪并绑定输入目标。
+
+        参考上游 _wait_for_process（L412–460）和
+        _wait_for_window_size_to_settle（L547–582）。冷启动要求尺寸稳定八秒。
+
+        Args:
+            running: 启动任务执行前是否已有游戏进程。
+
+        Returns:
+            str: 绑定窗口的原始标题，保留末尾空格供 OK 匹配。
+
+        Raises:
+            RuntimeError: 窗口不唯一、身份校验失败或等待超时。
+        """
+        deadline = time.monotonic() + (120 if running else 600)
+        stable_since = None
+        previous = None
+        while time.monotonic() < deadline:
+            current = game_geometry()
+            if current != previous:
+                previous = current
+                stable_since = time.monotonic()
+            if current and (running or time.monotonic() - stable_since >= 8):
+                return bind_game(current[0])
+            self._sleep_for_window_poll(1)
+        raise RuntimeError("等待白银之城窗口超时，未重复点击启动器")
 
     def _sleep_for_window_poll(self, seconds):
         """在截图尚不可用时等待，响应暂停、停止和退出。
@@ -101,7 +170,7 @@ class LauncherTask(BaseTask):
             RuntimeError: 等待窗口超时或首帧不可用。
         """
         for attempt in range(3):
-            title = wait_for_game(self._sleep_for_window_poll, running=running)
+            title = self._wait_for_game(running)
             window = game_config(title)["windows"]
             for key in ("capture_method", "interaction"):
                 window[key] = window[key][0]
