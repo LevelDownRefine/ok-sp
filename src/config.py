@@ -1,6 +1,8 @@
-"""纯视觉测试配置，按 ok-script 3.0.26 接口构造。"""
+"""白银之城的 OK 配置、任务列表和启动模式。"""
 import os
 import re
+import sys
+from pathlib import Path
 
 from src.vision import private_screenshot
 
@@ -91,3 +93,103 @@ def child_session_config(resolution=(1920, 1080)) -> dict:
 def config_from_env() -> dict:
     return build_config(os.getenv('OK_SP_GAME_EXE', ''), os.getenv('OK_SP_WINDOW_CLASS', ''),
                         os.getenv('OK_SP_WINDOW_TITLE', ''), diagnostics=True)
+
+
+def register_tasks(config, *, combat=False, activities=False):
+    """按所选模式设置一次性任务，保留原有编号与只读诊断列表。
+
+    参考 ok-nte@7b768a5 src/config.py L237 和 ok-end-field@cab6e298
+    src/config.py L138 的 onetime_tasks。SP 还支持独立战斗和活动列表。
+
+    Args:
+        config: 将要传给 OK 的配置。
+        combat: 仅注册战斗任务，优先于活动模式。
+        activities: 仅注册活动任务。
+    """
+    tasks = config['onetime_tasks']
+    if not any(item[1] == 'GameEstateTask' for item in tasks):
+        return
+    if combat:
+        config['onetime_tasks'] = [['src.tasks.CombatTask', 'CombatTask']]
+        return
+    if activities:
+        tasks.clear()
+    # 入口不依赖目录扫描。各任务运行时仍由 OK 校验必需的模板。
+    for name in ('CoffeeTask', 'VineTask', 'RidingTask'):
+        tasks.append(['src.tasks.ActivityTask', name])
+    if not activities:
+        tasks.append(['src.tasks.CombatTask', 'CombatTask'])
+        tasks.append(['src.tasks.TrainingTask', 'TrainingTask'])
+        tasks.append(['src.tasks.HotelTask', 'HotelTask'])
+
+
+def startup_config(script: Path) -> dict | None:
+    """选择运行模式，按需加载 Windows、OK 和 Qt 依赖。
+
+    Args:
+        script: 用于命令行提权重启的入口文件路径。
+
+    Returns:
+        当前模式的 OK 配置。取消工具选择时返回 None。
+
+    Raises:
+        RuntimeError: 子会话与诊断模式或无界面模式冲突。
+    """
+    from src.windows import choose, ensure_task_admin, game_config
+    child_session = '--child-session' in sys.argv
+    if child_session:
+        sys.argv.remove('--child-session')
+        if '--tools' in sys.argv or os.getenv('OK_SP_GAME_EXE', '').strip():
+            raise RuntimeError('--child-session 不能与只读诊断入口同时使用')
+        if '-h' in sys.argv or '--headless' in sys.argv:
+            raise RuntimeError('--child-session 需要图形界面来显示 Child Session 页并启动子会话 agent')
+    if '--tools' in sys.argv:
+        sys.argv.remove('--tools')
+        config = choose(tools=True)
+    elif os.getenv('OK_SP_GAME_EXE', '').strip():
+        config = config_from_env()
+    else:
+        task = '-t' in sys.argv or '--task' in sys.argv or any(
+            arg.startswith('--task=') for arg in sys.argv)
+        if task and not child_session and sys.platform == 'win32':
+            ensure_task_admin(script)
+        combat = '--combat' in sys.argv
+        if combat:
+            sys.argv.remove('--combat')
+        activities = '--activities' in sys.argv
+        if activities:
+            sys.argv.remove('--activities')
+        if child_session:
+            from src.windows import connect_child_session
+            config = connect_child_session()
+        elif task:
+            from src.launcher import connect_task
+            config = connect_task()
+        else:
+            config = game_config()
+        if config:
+            register_tasks(config, combat=combat, activities=activities)
+    return config
+
+
+def configure_app(config: dict) -> None:
+    """为当前配置注册全局选项并设置首次运行语言。
+
+    参考 ok-nte@7b768a5 src/config.py L112 和 ok-end-field@cab6e298
+    src/config.py L58 的 global_configs。延迟导入以支持离线测试。
+
+    Args:
+        config: 传给 OK 的配置，原地更新。
+    """
+    from ok import ConfigOption
+    from ok.ui.qt.common.config import cfg, Language
+
+    config['global_configs'] = [ConfigOption(
+        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2},
+        description='重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
+        config_type={'红藤重试次数': {'min': 1, 'max': 5},
+                     '红藤重新识别次数': {'min': 1, 'max': 5},
+                     '红藤重试间隔（秒）': {'min': 1, 'max': 5}},
+    )]
+    if not Path(cfg.path).exists():
+        cfg.set_language(Language.CHINESE_SIMPLIFIED)

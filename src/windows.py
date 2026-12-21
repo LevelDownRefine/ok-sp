@@ -99,7 +99,16 @@ def focus_game(hwnd):
         raise RuntimeError('游戏未保持前台，已停止输入')
 
 
-def configure(config):
+def install_startup_patches(config):
+    """在创建 OK 实例前安装窗口查询和子会话适配。
+
+    参考 ok-end-field@cab6e298 src/patches/startup_patches.py L6–62。
+    WGC 兼容判断必须在本模块导入 OK 截图组件前安装。GUI 的 start_device
+    依赖控制器实例，仍由 Preview.on_show_main_window 安装。
+
+    Args:
+        config: 当前模式的 OK 配置，子会话使用专用截图和交互方式。
+    """
     if config.get('child_session'):
         from src.child_session_runtime import install as install_child_session
         install_child_session()
@@ -641,3 +650,39 @@ def choose(tools=False):
     dialog.exec()
     app.shutdown()
     return result
+
+
+def ensure_task_admin(script):
+    """以管理员身份重启命令行任务，等待并转交退出码。
+
+    Args:
+        script: main.py 的绝对路径，提权时保留原命令行参数和工作目录。
+
+    Raises:
+        SystemExit: 提权进程结束后，原进程以相同退出码退出。
+    """
+    import ctypes
+    import subprocess
+    import sys
+
+    if ctypes.windll.shell32.IsUserAnAdmin():
+        return
+    import win32event
+    import win32process
+    from win32com.shell import shell, shellcon
+
+    result = shell.ShellExecuteEx(
+        fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,
+        lpVerb='runas',
+        lpFile=sys.executable,
+        lpParameters=subprocess.list2cmdline([str(script), *sys.argv[1:]]),
+        lpDirectory=str(script.parent),
+        nShow=1,
+    )
+    assert 'hProcess' in result
+    process = result['hProcess']
+    try:
+        win32event.WaitForSingleObject(process, win32event.INFINITE)
+        raise SystemExit(win32process.GetExitCodeProcess(process))
+    finally:
+        process.Close()
