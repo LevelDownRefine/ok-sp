@@ -102,8 +102,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             # #93：卡片未读全或下一入口未出现时只读复核，每页最多 3 次，不发送输入。
             key = 'calendar_entry' if current.page == SIGN else 'sign_entry'
             loaded = index == 0 and template_loaded(task, key)
-            current, used, seen = recheck(current, (lambda v, k=key: readable(v) and v.target(k) is not None)
-                                          if loaded else readable, stable, task.sleep)
+            # 先只等卡片读全并处理可领奖励；入口只用其后剩余的复核次数。
+            current, used, seen = recheck(current, readable, stable, task.sleep)
             late = seen[0].target(key) is None
             entry_rechecks = sum(v.target(key) is None for v in seen[:-1]) if loaded else 0
             if current.page == SIGN:

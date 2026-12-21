@@ -265,10 +265,11 @@ class TimedScreens:
     每次读取耗时 READ 秒（假设值），每帧经真实 FrameGate。"""
     READ = .30
 
-    def __init__(self, clock, load, ready=True, never=False):
+    def __init__(self, clock, load, ready=True, never=False, entry=True, read=None):
         self.clock, self.load, self.ready, self.never = clock, load, ready, never
+        self.entry, self.read = entry, self.READ if read is None else read
         self.gate, self.executor = FrameGate(), SimpleNamespace(_last_frame_time=0)
-        self.screen, self.t0, self.claimed = 'menu', None, False
+        self.screen, self.t0, self.claimed, self.claimed_at = 'menu', None, False, None
 
     def view(self):
         if self.screen == 'menu':
@@ -278,11 +279,15 @@ class TimedScreens:
         if self.screen == 'events':
             return EV_DONE
         if self.never or self.clock() - self.t0 < self.load:
-            return SG_UNREAD
-        return SG_READY if self.ready and not self.claimed else SG_DONE
+            view = SG_UNREAD
+        else:
+            view = SG_READY if self.ready and not self.claimed else SG_DONE
+        if self.entry:
+            return view
+        return Snapshot(view.page, tuple(t for t in view.targets if t.key != 'calendar_entry'), view.payload)
 
     def __call__(self):
-        self.clock.now += self.READ
+        self.clock.now += self.read
         self.executor._last_frame_time = self.clock.now
         self.gate.accept(np.zeros((1080, 1920, 3), dtype=np.uint8), self.executor)
         return self.view()
@@ -291,7 +296,7 @@ class TimedScreens:
         if action == 'events_entry':
             self.screen, self.t0 = 'sign', self.clock()
         elif action == 'signin_claim':
-            self.claimed = True
+            self.claimed, self.claimed_at = True, self.clock() - self.t0
         elif action == 'calendar_entry':
             self.screen = 'events'
         elif action == ESC:
@@ -352,6 +357,19 @@ class SigninReviewRegressionTests(Harness):
         # 主线 goto 的 52 帧（每帧读 .30 + 等 .15 秒）是下限。
         self.assertGreaterEqual(elapsed, 52 * (TimedScreens.READ + .15))
 
+    # Codex P2：卡片 3 秒后读全、十四日推演入口始终不出现（模板已加载），每帧读 1 秒。
+    # 卡片读全即结束长等待并先领取；入口只用其后剩余的普通复核，不占用卡片等待。
+    def test_cards_ready_claim_promptly_when_entry_never_matches(self):
+        result, _ = self.run_timed(3, entry=False, read=1.0)
+        self.assertEqual(self.driver.sent, ['events_entry', 'signin_claim', ESC])
+        self.assertLessEqual(self.screens.claimed_at, 3 + 4 * (1.0 + .15) + 1)
+        self.assertEqual(result.verified_actions, 1)
+        self.assertEqual(result.status, ModuleStatus.PARTIAL)
+        self.assertIn('开幕签到已领取', result.note)
+        self.assertIn('十四日推演入口未匹配，未点击', result.note)
+        self.assertLessEqual(self.rechecks(), 3)
+        self.assertFalse(self.journal.has_pending())
+
     # F2：领取前的复核花在卡片上，入口复核次数只计入口缺失时的复核。
     def test_entry_count_excludes_card_rechecks(self):
         result = self.run_flow([MENU_V], [EV_UNREAD] * 22 + [EV_READY],
@@ -405,6 +423,32 @@ class SigninReaderTests(unittest.TestCase):
             self.assertEqual(pc_ui.read_pc(frame, None, None, 'signin'), page(SIGN, (), ('unknown',)))
             marks.add('calendar')  # 两种页头同时出现仍拒绝
             self.assertEqual(pc_ui.read_pc(frame, None, None, 'signin'), Snapshot())
+
+    def test_card_patience_ends_once_cards_readable(self):
+        """recheck 的长等待只看卡片是否读全，不因调用方另要求入口而耗尽 52 帧。"""
+        from src.daily_flow.modules.signin import recheck
+        no_entry = page(SIGN, (), TAKEN7)
+        frames = iter([SG_UNREAD] * 3 + [no_entry] * 500)
+        reads = []
+
+        def stable(predicate, budget=12):
+            previous = None
+            for _ in range(budget):
+                view = next(frames)
+                reads.append(view)
+                if predicate(view):
+                    if previous == view:
+                        return view
+                    previous = view
+                else:
+                    previous = None
+            raise AssertionError('budget')
+
+        view, used, _ = recheck(SG_UNREAD, lambda v: len(v.payload) == 7 and v.target('calendar_entry'),
+                                stable, lambda _: None)
+        self.assertEqual(view, no_entry)
+        self.assertEqual(used, 3)
+        self.assertEqual(len(reads), 5 + 2 + 2)
 
     def test_module_never_claims_unread_sign(self):
         module = SignInModule(Profile(execution_scope=PC))

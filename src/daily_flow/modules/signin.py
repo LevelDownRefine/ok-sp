@@ -78,6 +78,7 @@ class SignInModule(RewardModule):
 RECHECKS = 3
 RECHECK_GAP = 1.0  # 两次复核之间的等待秒数，设计取值，未经实机标定。
 # 卡片未读全时，本页第一次复核最多再读这么多帧等卡片读全，不少于主线进入活动页的等待（52 帧）。
+# 7 格读全即结束这段等待，不因入口未出现而继续等。
 PATIENCE = 52
 # 入口目标对应的模板。可选模板未加载时入口不可能出现，不复核。
 ENTRY_TEMPLATE = {'calendar_entry': 'sp_auto_calendar_menu', 'sign_entry': 'sp_auto_sign_entry'}
@@ -107,7 +108,8 @@ def recheck(view, done, stable, sleep, used=0):
         def wanted(v):
             nonlocal calls
             calls += 1
-            return v.page == name and (done(v) or calls > wait)
+            # 长等待只等卡片读全；读全即结束，入口等其余条件交给普通复核。
+            return v.page == name and (done(v) or readable(v) or calls > wait)
         view = stable(wanted, budget=wait + 18)
         seen.append(view)
         used += 1
