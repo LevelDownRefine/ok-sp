@@ -9,7 +9,7 @@ from ok.feature.FeatureSet import TemplateFormatError
 from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY, UNKNOWN
 from src.estate_run import REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
 
-# 名称、参考像素搜索区。模板可选，使用者本机保存。
+# 名称、参考像素搜索区。内置模板和本地模板共用搜索区。
 CROPS = {
     'estate_hud': ('地产导航 · 主界面 H 图标', (243, 10, 370, 110)),
     'estate_menu': ('地产导航 · 主菜单城中动向', (260, 485, 545, 663)),
@@ -19,6 +19,21 @@ CROPS = {
     'estate_milestone': ('地产 · 里程碑标题', (22, 235, 220, 311)),
     'estate_plan': ('地产 · 计划阶段标题', (870, 118, 1050, 195)),
 }
+
+
+# 内置图标复用本地模板的证据名，保留原有离线裁图类别。
+ICONS = {
+    'sp_auto_estate_hud': ('estate_hud', '主界面四角星', (243, 10, 370, 110)),
+    'sp_auto_estate_menu': ('estate_menu', '城中动向图标', (260, 485, 545, 663)),
+    'sp_auto_estate_city_title': ('city_title', '城中动向页标', (10, 15, 130, 110)),
+    'sp_auto_estate_city_entry': ('estate_city', '地产入口插画', (353, 510, 701, 666)),
+    'sp_auto_estate_title': ('sp_estate', '城市地产页标', (10, 15, 130, 110)),
+    'sp_auto_estate_ready': ('sp_income_ready', '可领收益图标', (260, 90, 323, 138)),
+    'sp_auto_estate_cooldown': ('cooldown', '冷却收益图标', (180, 90, 250, 138)),
+    'sp_auto_estate_milestone': ('estate_milestone', '里程碑四瓣花', (22, 235, 100, 311)),
+    'sp_auto_estate_plan': ('estate_plan', '计划阶段徽章', (890, 20, 1030, 80)),
+}
+TEMPLATES = {**ICONS, **{key: (key, *item) for key, item in CROPS.items()}}
 
 
 def client(frame):
@@ -66,14 +81,14 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         return View(), boxes, ['请使用完整的 16:9 客户区。', REJECT + FRAME]
     try:
         if features and features.check_size(image):
-            for key, (label, (x, y, r, b)) in CROPS.items():
-                if hud_only and key != 'estate_hud':
+            for key, (evidence, label, (x, y, r, b)) in TEMPLATES.items():
+                if evidence in hits or (hud_only and evidence != 'estate_hud'):
                     continue
                 if not features.feature_exists(key):
                     continue
                 if features.find_feature(image, key, threshold=.92, x=x/1920, y=y/1080,
                                          to_x=r/1920, to_y=b/1080, limit=1):
-                    hits.add(key)
+                    hits.add(evidence)
                     logs.append('模板命中 · ' + label)
     except (TemplateFormatError, OSError, ValueError, cv2.error):
         hits.clear()
@@ -99,7 +114,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         # 日常模块的回退识别只看两侧按键，避免在未知画面上扫描列表或正文。
         left = (243, 10, 370, 100) if hud_only else (20, 10, 380, 230)
         right = (1780, 77, 1895, 135) if hud_only else (1700, 0, 1915, 150)
-        if ('H' in names(scan(*left)) or 'estate_hud' in hits) and names(scan(*right)) & {'Esc', 'Alt'}:
+        if ('estate_hud' in hits or 'H' in names(scan(*left))) and names(scan(*right)) & {'Esc', 'Alt'}:
             return View(HOME)
         return View()
 
@@ -114,7 +129,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         title = names([a for a in panel if a.y < 86])
         if ESTATE not in title and 'sp_estate' not in hits:
             buttons = names(scan(238, 385, 811, 660, 1.4))
-            if CITY in title:
+            if CITY in title or 'city_title' in hits:
                 if 'estate_menu' in hits:
                     return reject(MARKER)
                 if '地产' in buttons or 'estate_city' in hits:
@@ -124,7 +139,7 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
                 return View(MENU)
             found = home()
             return found if found.page != UNKNOWN else reject(TITLE_MISSING)
-        if CITY in title or hits & {'estate_hud', 'estate_menu', 'estate_city'}:
+        if CITY in title or hits & {'city_title', 'estate_hud', 'estate_menu', 'estate_city'}:
             return reject(MARKER)
 
         def bright(x, y, r, b):
@@ -138,6 +153,9 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
             return reject(DIM)
         timers = [m.groups() for t in labels if (m := re.fullmatch(r'(\d{1,2}):([0-5]\d)后可领取收益', t))]
         ready = '当前可领取' in labels or 'sp_income_ready' in hits
+        # 冷却图标只用于排除矛盾，倒计时仍须读到实际数值。
+        if ready and 'cooldown' in hits:
+            return reject(CONFLICT)
         if len(timers) > 1 or (ready and any('后可' in s or ':' in s for s in labels)):
             return reject(CONFLICT)
         cd = int(timers[0][0])*60 + int(timers[0][1]) if timers else None

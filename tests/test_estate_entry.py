@@ -1287,6 +1287,18 @@ class InspectRejectionTests(unittest.TestCase):
             self.assertNotIn('UID', line)
         return view, rejection(logs), logs
 
+    def test_estate_hud_star_still_requires_right_prompt(self):
+        hits = ('sp_auto_estate_hud',)
+        right = {'right': [('Esc', 1810, 91, 56, 27)]}
+        self.assertEqual(self.check(self.image(), right, hits)[0].page, HOME)
+        self.assertNotEqual(self.check(self.image(), {}, hits)[0].page, HOME)
+
+    def test_cooldown_icon_blocks_ready_but_cannot_supply_a_timer(self):
+        hits = ('sp_auto_estate_cooldown',)
+        self.assertEqual(self.check(self.image(), self.words(), hits)[1], CONFLICT)
+        panel = [w for w in self.words()['panel'] if w[0] != '当前可领取']
+        self.assertEqual(self.check(self.image(), self.words(panel=panel), hits)[1], INCOME_STATE)
+
     def test_ready_and_cooldown_pages_have_no_rejection(self):
         view, reason, logs = self.check(self.image(), self.words())
         self.assertEqual((view.page, view.amount, view.rate, view.stage), (ESTATE, (33, 0), (1, 0), 1))
