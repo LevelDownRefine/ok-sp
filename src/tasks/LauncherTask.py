@@ -1,21 +1,47 @@
 """普通桌面 CLI 的前置任务。"""
 
+import time
+
 from ok import BaseTask
 from ok.core.events import communicate
 from ok.task.exceptions import FinishedException
 
 from src.launcher import enter_game, game_running, start_game, wait_for_game
+from src.resolution import unsupported_reason
 from src.windows import focus_game, game_config
 
 
 class LauncherTask(BaseTask):
+    """在普通桌面任务前启动白银之城并确认游戏画面。
+
+    下列行号固定引用 BnanZ0/ok-nte@7b768a5 的启动任务。
+    https://github.com/BnanZ0/ok-nte/blob/7b768a5/src/tasks/onetime/LauncherTask.py
+    """
+
     def __init__(self, *args, **kwargs):
+        """注册自动运行且不在任务列表显示的启动任务。
+
+        参考上游 LauncherTask.__init__（L63–69）。
+
+        Args:
+            *args: 传给 OK BaseTask 的位置参数。
+            **kwargs: 传给 OK BaseTask 的关键字参数。
+        """
         super().__init__(*args, **kwargs)
         self.name = "启动游戏"
         self.enable_after_start = True
         self.visible = False
 
     def run(self):
+        """连接已有游戏或通过官方启动器启动游戏，然后检查登录状态。
+
+        参考上游 run、_has_exit_after_task 和 do_run（L71–124）。
+        未指定退出时取消后续任务，避免恢复队列后跳过登录检查。
+
+        Raises:
+            FinishedException: 框架请求结束，或启动失败且任务指定了退出。
+            RuntimeError: 启动、截图或登录检查失败。
+        """
         try:
             running = game_running()
             if not running:
@@ -43,7 +69,16 @@ class LauncherTask(BaseTask):
             raise
 
     def _sleep_for_window_poll(self, seconds):
-        # OK 的任务 sleep 会等待截图可用，冷启动时还没有可截图的窗口。
+        """在截图尚不可用时等待，响应暂停、停止和退出。
+
+        参考上游 _sleep_for_window_poll（L346–359），用退出事件唤醒等待。
+
+        Args:
+            seconds: 等待秒数，不计入暂停时间。
+
+        Raises:
+            FinishedException: 执行器请求退出。
+        """
         while seconds > 0:
             self.executor.check_enabled(check_pause=False)
             step = min(seconds, 0.1)
@@ -54,6 +89,17 @@ class LauncherTask(BaseTask):
         self.executor.check_enabled(check_pause=False)
 
     def _wait_for_game_and_capture(self, running):
+        """绑定游戏窗口并切换截图，窗口重建时最多尝试三次。
+
+        参考上游 _capture_game（L161–166）和 _wait_for_game_and_capture
+        （L373–391）。重试只重新绑定窗口，不再次操作启动器。
+
+        Args:
+            running: 进入任务时游戏进程是否已经存在。
+
+        Raises:
+            RuntimeError: 等待窗口超时或首帧不可用。
+        """
         for attempt in range(3):
             title = wait_for_game(self._sleep_for_window_poll, running=running)
             window = game_config(title)["windows"]
@@ -68,5 +114,29 @@ class LauncherTask(BaseTask):
                     raise
                 self.log_info("游戏窗口已变化，重新绑定截图")
                 self._sleep_for_window_poll(1)
-        if self.executor.next_frame(time_out=10) is None:
+        self._wait_for_capture()
+
+    def _wait_for_capture(self):
+        """在十秒内恢复截图连接并校验首帧尺寸。
+
+        参考上游 _wait_for_game_and_capture（L392–410）。断连时每隔
+        1.5 秒请求 OK 刷新设备。首帧沿用白银之城的尺寸和宽高比限制。
+
+        Raises:
+            RuntimeError: 连接或取帧超时，或首帧尺寸不受支持。
+        """
+        deadline = time.monotonic() + 10
+        while not self.executor.connected():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("等待游戏截图连接超时，未发送输入")
+            self.executor.device_manager.refresh()
+            self._sleep_for_window_poll(min(1.5, remaining))
+
+        remaining = deadline - time.monotonic()
+        frame = self.executor.next_frame(time_out=remaining) if remaining > 0 else None
+        if frame is None:
             raise RuntimeError("等待游戏截图超时，未发送输入")
+        reason = unsupported_reason(frame.shape[:2][::-1])
+        if reason:
+            raise RuntimeError(f"不支持的截图尺寸：{reason}")

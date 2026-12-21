@@ -20,6 +20,8 @@ class LauncherTests(unittest.TestCase):
 
         executor = Mock(paused=False)
         executor.exit_event.wait.return_value = False
+        executor.connected.side_effect = [False, True]
+        executor.next_frame.return_value = np.zeros((720, 1280, 3), np.uint8)
         task = module.LauncherTask(executor, Mock())
         with (
             patch.object(module, "game_running", return_value=False),
@@ -37,6 +39,7 @@ class LauncherTests(unittest.TestCase):
             task.run()
         start.assert_called_once()
         enter.assert_called_once()
+        executor.device_manager.refresh.assert_called_once()
         executor.sleep.assert_not_called()
 
     @unittest.skipUnless(sys.platform == "win32", "需要 Windows 和 OK 运行库")
