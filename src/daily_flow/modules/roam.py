@@ -176,6 +176,9 @@ def receipt_evidence(before, after):
             return 'row_value', detail
         if rows[0] not in removed:
             return 'target', detail
+        if new_total <= total:
+            # 与原判定一致：足迹必须增加，不能靠合计为零或负数的行抵消。
+            return 'not_increased', detail
         if new_total < total + expected:
             return ('counting' if new_total > total else 'not_increased'), detail
         if new_total > total + expected:
@@ -196,15 +199,27 @@ def receipt_evidence(before, after):
 
 
 class ReceiptWatch:
-    """逐帧记录领取后的证据分类，用于说明为何未能确认；不参与到账判断。"""
+    """逐帧记录领取后的证据分类，用于说明为何未能确认；不参与到账判断。
 
-    def __init__(self, before):
+    礼盒领取分两段：先等奖励弹层或到账，关闭弹层后再等到账。两段分别计数。"""
+
+    def __init__(self, before, *, overlay=False):
         self.before = before
+        self.overlay = overlay  # 本次领取是否接受奖励弹层（礼盒）
+        self.opened = None      # 弹层已关闭时，关闭前一段的计数
+        self._reset()
+
+    def _reset(self):
         self.counts = {}
         self.previous = None    # 上一帧符合到账条件的画面
         self.unstable = 0       # 相邻两帧都符合条件但画面不一致的次数
         self.parts = set()
         self.last = None        # 最后一帧不符合条件的漫游页 (代码, 差额)
+
+    def closed(self):
+        """已按一次关闭弹层：此后的帧另起一段计数。"""
+        self.opened = self.counts
+        self._reset()
 
     def see(self, view):
         code, detail = receipt_evidence(self.before, view)
@@ -219,16 +234,27 @@ class ReceiptWatch:
         if view.page == ROAM:
             self.last = code, detail
 
+    @staticmethod
+    def _seen(counts):
+        frames = sum(counts.values())
+        return frames, '，'.join(f'{REASONS[code]} {count} 帧' for code, count in counts.items())
+
     def reason(self):
-        frames = sum(self.counts.values())
-        seen = '，'.join(f'{REASONS[code]} {count} 帧' for code, count in self.counts.items())
-        text = f'漫游领取后复核 {frames} 帧未确认到账（{seen}）'
+        frames, seen = self._seen(self.counts)
+        if self.opened is None:
+            text = f'漫游领取后复核 {frames} 帧未确认到账（{seen}）'
+        else:
+            before, opened = self._seen(self.opened)
+            text = (f'漫游领取后弹层已关闭（关闭前复核 {before} 帧：{opened}）；'
+                    f'关闭后复核 {frames} 帧未确认到账（{seen}）')
         arrived = self.counts.get(ARRIVED, 0)
         if arrived and self.unstable:
             parts = '、'.join(sorted(self.parts))
             text += f'：已符合到账条件但画面不稳定，相邻新帧{parts}不一致 {self.unstable} 次'
         elif arrived:
             text += '：已符合到账条件但未连续两帧出现，画面不稳定'
+        elif self.overlay and self.opened is None and self.counts.get('overlay'):
+            text += '：领取弹层未稳定，未连续两帧一致或缺少关闭按钮，未关闭'
         elif self.last:
             code, detail = self.last
             text += f'：核验条件不符，最后一帧漫游页为{REASONS[code]}' + (f'（{detail}）' if detail else '')

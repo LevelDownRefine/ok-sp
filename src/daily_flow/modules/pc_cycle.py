@@ -2,7 +2,7 @@
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
-from src.daily_flow.modules.reward_cycle import FlowError
+from src.daily_flow.modules.reward_cycle import FlowError, UnstableEvidence
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
 from src.daily_flow.modules.roam import ReceiptWatch
@@ -62,10 +62,12 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             result = stable(wait_result, budget=230 if key == 'calendar_claim' else 44)
             if result.page == OVERLAY:
                 send(result, CLOSE, continuation=receipt.token)
+                if watch is not None:
+                    watch.closed()
                 result = stable(wait_confirmed, budget=44)
-        except FlowError as error:
+        except UnstableEvidence as error:
             # 待核验记录原样保留；只把笼统的未确认换成具体原因，不重试、不换目标。
-            if watch is None or str(error) != '未取得连续一致的页面证据':
+            if watch is None:
                 raise
             reason = watch.reason()
             task.info_set('漫游复核', reason)
@@ -194,7 +196,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             submitted.add(identity)
             before = current
             current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows,
-                            watch=ReceiptWatch(before))
+                            watch=ReceiptWatch(before, overlay=not rows))
             # 一次点击可能领取多行或多档，所有已核验消失的目标都防重。
             remaining = dict(current.payload[1])
             submitted.update('row:'+name for name, _ in rows if name not in remaining)

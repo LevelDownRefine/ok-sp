@@ -198,7 +198,62 @@ class RoamReceiptTests(StageHarness):
         self.assertEqual(self.driver.sent, ['footprint_claim', CLOSE])
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertTrue(self.journal.has_pending())
-        self.assertIn('漫游领取后复核 46 帧未确认到账（奖励弹层 2 帧，漫游页与领取前相同 44 帧）', result.note)
+        self.assertIn('漫游领取后弹层已关闭（关闭前复核 2 帧：奖励弹层 2 帧）；'
+                      '关闭后复核 44 帧未确认到账（漫游页与领取前相同 44 帧）：核验条件不符', result.note)
+
+    def run_gift(self, *after):
+        before = roam(38, gifts=(20,))
+        self.screens = SlowScreens(self.clock, ([before], after if isinstance(after[-1], cycle) else list(after)))
+        self.driver = Driver(self.screens, self.task)
+        with WindowLeaseManager().acquire() as lease:
+            return RoamModule(Profile(execution_scope=PC)).execute(
+                self.task, lease, self.gateway, self.driver, self.screens)
+
+    # 弹层闪烁、从未连续两帧一致：说明弹层阶段不稳定，不按关闭，不归为漫游页条件不符。
+    def test_flickering_gift_overlay_is_reported_as_overlay_stage(self):
+        result = self.run_gift(U, cycle([OVERLAY_VIEW, U]))
+        self.assertEqual(self.driver.sent, ['footprint_claim'])
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertTrue(self.journal.has_pending())
+        self.assertIn('漫游领取后复核 44 帧未确认到账（未识别页面 22 帧，奖励弹层 22 帧）'
+                      '：领取弹层未稳定，未连续两帧一致或缺少关闭按钮，未关闭', result.note)
+        self.assertNotIn('未见可识别的漫游页', result.note)
+        self.assertNotIn('弹层已关闭', result.note)
+
+    # 行领取不接受弹层：同样的闪烁仍按条件不符说明。
+    def test_overlay_during_row_claim_is_not_overlay_stage(self):
+        result = self.run_roam(U, cycle([OVERLAY_VIEW, U]))
+        self.assertKeptOnePending(result, '：核验条件不符，未见可识别的漫游页')
+        self.assertNotIn('领取弹层未稳定', result.note)
+
+    # 足迹必须增加：奖励合计为零或负数的行不能抵消足迹不变或减少（基线 verified 的 total < new_total）。
+    def test_footprint_must_increase_even_if_removed_sum_is_not_positive(self):
+        cases = (((30, (('a', -10),), (20,), ()), (20, (), (20,), ())),
+                 ((30, (('a', 5), ('b', -15)), (20,), ()), (20, (), (20,), ())),
+                 ((30, (('a', 0),), (20,), ()), (30, (), (20,), ())))
+        for before, after in cases:
+            with self.subTest(before=before):
+                b, a = page(ROAM, (), before), page(ROAM, (), after)
+                self.assertFalse(RoamModule.verified(b, a))
+                self.assertEqual(receipt_evidence(b, a)[0], 'not_increased')
+
+    # 详细原因按异常类型识别；类型与原文都固定，防止改文字后悄悄退回笼统说明。
+    def test_unstable_evidence_type_and_text_are_pinned(self):
+        from src.daily_flow.modules import reward_cycle
+        unstable = getattr(reward_cycle, 'UnstableEvidence', None)
+        self.assertIsNotNone(unstable)
+        self.assertTrue(issubclass(unstable, reward_cycle.FlowError))
+        result = self.run_roam(U)
+        self.assertIn('漫游领取后复核 44 帧未确认到账（未识别页面 44 帧）', result.note)
+        from src.daily_flow.modules.mail import MailModule
+        self.screens = SlowScreens(self.clock, ([HOME_VIEW],))
+        self.driver = Driver(self.screens, self.task)
+        self.journal.path.unlink()
+        with WindowLeaseManager().acquire() as lease:
+            other = MailModule(Profile(execution_scope=PC)).execute(
+                self.task, lease, self.gateway, self.driver, self.screens)
+        # 未传入 watch 的模块（此处为邮件）仍是原文。
+        self.assertTrue(other.note.startswith('未取得连续一致的页面证据，'))
 
     # 足迹已满的独立分支保留：足迹不变时只认列表变化。
     def test_full_footprint_branch_is_separate(self):
