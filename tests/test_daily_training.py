@@ -1,4 +1,5 @@
 """只模拟一键日常与历练交接，不创建真实游戏输入实例。"""
+import weakref
 import json
 import re
 from tempfile import TemporaryDirectory
@@ -301,6 +302,45 @@ class ResumeCountTests(TestCase):
         self.assertTrue(report.pending)
         self.assertTrue(journal.pending)  # 待核记录原样保留
         self.assertEqual(self.counts(report), {(1, 0)})
+
+    def test_receipt_identity_survives_dropped_references(self):
+        """回执身份不能依赖对象地址：中断后换新回执、旧回执被回收，两场不同的回执仍各计一次。"""
+        trainer = daily_training.DailyTraining(tr.EXERCISE)
+        calls = []
+
+        def train(task, native, lease, journal, *, receipt, **kwargs):  # 普通函数：不留调用参数引用
+            calls.append(None)
+            receipt.entered = receipt.submitted = receipt.verified = receipt.exited = True
+            if len(calls) == 1:
+                raise blocked('所选窗口不在前台，已停止输入。')
+            return '已核对结算'
+
+        def wait(lease, gateway):
+            # 模拟日后重构：每次重进用新回执，旧回执不再被任何对象引用。
+            old = weakref.ref(trainer.receipt)
+            trainer.receipt = None
+            self.assertIsNone(old())  # 旧回执已被回收，CPython 可能把同一地址给新回执
+            trainer.receipt = tr.TrainingReceipt()
+            return True
+        self.task.wait_window_ready = wait
+        # CPython 是否复用刚释放的地址不确定；这里让本模块内的 id() 恒为同一值，固定复现地址复用。
+        with patch.object(tr, 'run_training', new=train), \
+                patch.object(daily_training, 'id', new=lambda obj: 4242, create=True), \
+                patch.object(daily_training, 'read_pc', return_value=SimpleNamespace(page=daily_training.HOME)):
+            report = DailyOrchestrator(self.task, [trainer], self.gateway).run()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.counts(report), {(2, 2)})
+
+    def test_receipt_serial_keeps_equality_and_stays_out_of_repr(self):
+        one, two = tr.TrainingReceipt(), tr.TrainingReceipt()
+        self.assertNotEqual(one.serial, two.serial)
+        self.assertEqual(one, two)  # 序号不参与相等比较，原有判断不变
+        self.assertIsNone(tr.TrainingReceipt.__hash__)
+        self.assertNotIn('serial', repr(one))
+        self.assertEqual(tr.replace(one).serial == one.serial, False)  # 复制出的新回执另有序号
+        result = daily_training.TrainingResult('training', ModuleStatus.FAILED, submitted_receipts=frozenset({1}),
+                                               verified_receipts=frozenset({1}))
+        self.assertNotIn('receipts', repr(result))
 
     def test_counts_before_training_are_kept(self):
         """前一模块中断前已完成的动作照常计入，不因历练去重被清零。"""

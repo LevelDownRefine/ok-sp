@@ -5,7 +5,7 @@
 - 目标：历练领奖已核验后短暂失焦，一键日常恢复前后按实际提交和核验次数汇总，同一回执不计两次
 - 分支：fix/training-resume-count
 - 执行者（负责 HANDOFF.md）：yyan160
-- 文件边界：`src/daily_flow/modules/daily_training.py`、`src/daily_flow/orchestrator.py` 中的计数交接、`tests/test_daily_training.py`、`tests/test_daily_resume.py`
+- 文件边界：`src/daily_flow/modules/daily_training.py`、`src/daily_flow/orchestrator.py` 中的计数交接、`tests/test_daily_training.py`、`tests/test_daily_resume.py`；按独立审查建议另加 `training_run.py` 中 `TrainingReceipt` 的一个稳定序号字段（超出卡面边界，待维护者确认）
 - 约束与不做的事：
   - 只改统计，不改计费流程：不为纠正计数重入战斗、重复领奖或清除待核验记录；已提交未核验时仍停止
   - `orchestrator.py` 为所有模块共用：其他模块（签到、邮件、漫游、侦探、地产）的恢复计数不变，需差分测试

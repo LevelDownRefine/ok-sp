@@ -1,5 +1,5 @@
 """用当前日常的窗口租约、超时和待核记录执行所选历练。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from src.daily_flow import battle_mode
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -36,9 +36,16 @@ def _back_in_world(task, native, lease, gateway):
 
 @dataclass
 class TrainingResult(ModuleResult):
-    """另带本模块全部回执的身份。窗口恢复后重进会再次带上同一批回执，编排器按身份合并只计一次。"""
-    submitted_receipts: frozenset = frozenset()
-    verified_receipts: frozenset = frozenset()
+    """历练结果，另带本模块实例至今全部回执的身份（`TrainingReceipt.serial`）。
+
+    - submitted_receipts：已提交领奖的回执序号；verified_receipts：已核验结算的回执序号。
+    - 两者是累计集合，不是本次增量：窗口恢复后重进，结果会再次带上中断前的同一批回执。
+    - actions / verified_actions 等于两个集合的大小。编排器 `_receipts` 按身份取并集，只计一次；
+      没有这两项的普通结果仍按每次运行的计数累加。
+    - 只供计数交接，不进保存报告（`as_dict` 不含）和 repr。
+    """
+    submitted_receipts: frozenset = field(default=frozenset(), repr=False)
+    verified_receipts: frozenset = field(default=frozenset(), repr=False)
 
 
 class DailyTraining:
@@ -53,8 +60,8 @@ class DailyTraining:
 
     def run(self, task, lease, gateway, *, keep_menu=False):
         def result(status, note, home=False, menu=False):
-            # 回执对象随本模块实例保留，id 在本轮日常内不变；同一回执重复出现也只算一次。
-            rounds = {id(r): r for r in self.receipt.rounds}
+            # 按回执序号去重，不用对象地址：地址在旧回执释放后可能被新回执复用。
+            rounds = {r.serial: r for r in self.receipt.rounds}
             submitted = frozenset(key for key, r in rounds.items() if r.submitted)
             verified = frozenset(key for key, r in rounds.items() if r.verified)
             return TrainingResult(self.module_id, status, self.title, self.evidence_level,

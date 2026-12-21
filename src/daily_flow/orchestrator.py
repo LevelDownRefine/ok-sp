@@ -25,7 +25,14 @@ _DONE = (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIP
 
 
 def _receipts(result: ModuleResult) -> tuple[frozenset, frozenset] | None:
-    """模块结果另带的回执身份 (已提交, 已核验)。普通模块没有，计数交接保持原样。"""
+    """模块结果另带的回执身份 (已提交, 已核验)，用于窗口恢复后的计数交接（#105）。
+
+    可选约定，未写入 contracts.py：结果对象若有 `submitted_receipts` 与 `verified_receipts`，
+    二者须是该模块本轮至今全部回执的稳定身份（如回执序号）的累计集合，重进后会再次带上已报告过的回执；
+    结果的 actions / verified_actions 应等于两集合大小。编排器对这类结果按身份取并集，只在本项最终结果计一次，
+    中断那次不先加入总览。目前只有历练（`daily_training.TrainingResult`）提供。
+    没有这两项的普通结果走原路径：被打断且真正重进时，先把该次计数加入总览，最终结果再由调用方加一次。
+    """
     submitted = getattr(result, 'submitted_receipts', None)
     verified = getattr(result, 'verified_receipts', None)
     if submitted is None or verified is None:
