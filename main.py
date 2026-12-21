@@ -94,7 +94,7 @@ def main():
     import pyappify
     if pyappify.is_package_install():
         pyappify.install_portable_launcher()
-    from src.windows import choose
+    from src.windows import choose, game_config
     child_session = '--child-session' in sys.argv
     if child_session:
         sys.argv.remove('--child-session')
@@ -125,7 +125,7 @@ def main():
             from src.launcher import connect_task
             config = connect_task()
         else:
-            config = choose()
+            config = game_config()
         if config:
             register_tasks(config, combat=combat, activities=activities)
     if config:
