@@ -5,6 +5,9 @@ import unittest
 from unittest.mock import patch
 
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.frame_gate import FrameGate
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -252,10 +255,11 @@ class PcCycleTests(unittest.TestCase):
         self.assertFalse(self.journal.has_pending())
 
     def test_recovery_does_not_press_again_on_same_page_or_unknown_overlay(self):
-        for page_after in (self.done,self.overlay):
+        # #103：同一邮件页持续时最多补按 3 次 Esc；恢复流程本身不再追加。弹层不按。
+        for page_after, escapes in ((self.done, 4), (self.overlay, 1)):
             self.sent.clear()
             result = self.mail(self.menu,self.done,page_after)
-            self.assertEqual(self.sent,['mail_entry',ESC])
+            self.assertEqual(self.sent,['mail_entry',*[ESC]*escapes])
             self.assertFalse(result.returned_home)
 
     def test_roam_mismatched_gift_target_and_unfinished_deficit(self):
@@ -365,3 +369,188 @@ class PcCycleTests(unittest.TestCase):
         self.assertEqual(self.sent, [ESC, 'roam_entry', 'roam_tab', 'roam_claim'])
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertTrue(self.journal.has_pending())
+
+
+class MailEscRetryTests(unittest.TestCase):
+    """#103：邮件首次 Esc 未生效时，经真实 FrameGate 的独立新帧确认仍在原页后有限补按。"""
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.journal = ActionJournal(root/'action.json', root/'estate.txt')
+        self.task = SimpleNamespace(info_set=lambda *_: None, sleep=lambda _: None)
+        self.gateway = ActionGateway(self.task, self.journal)
+        self.home = page(HOME)
+        self.menu = page(MENU, (Target('mail_entry', (1414, 326)),))
+        self.bare_menu = page(MENU)
+        self.ready = page(MAIL, (Target('mail_all', (380, 980)),), ('all_ready',))
+        self.done = page(MAIL, payload=('all_done',))
+        self.overlay = Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),))
+        self.sent = []
+        self.reads = 0
+        self.after_send = None
+        self.addCleanup(INTERRUPTIONS.clear)
+
+    def run_phases(self, *phases, keep_menu=False, frozen_after=None):
+        """phases[i] 为第 i 次发送后依次出现的画面，末帧持续；每次读取都生成新帧对象、
+        捕获时间递增，并经过真实 FrameGate。frozen_after=n：第 n 次发送后截图后端重复返回同一帧。"""
+        gate = FrameGate()
+        executor = SimpleNamespace(_last_frame_time=1000.0)
+        queue = [list(phases[0])]
+        rest = iter(phases[1:])
+        frozen = []
+
+        def read():
+            self.reads += 1
+            view = queue[0].pop(0) if len(queue[0]) > 1 else queue[0][0]
+            if frozen:
+                frame = frozen[0]
+            else:
+                frame = SimpleNamespace(view=view)
+                if frozen_after is not None and len(self.sent) >= frozen_after:
+                    frozen.append(frame)
+            executor._last_frame_time += .2
+            return gate.accept(frame, executor).view
+
+        def send(key, _):
+            self.sent.append(key)
+            following = next(rest, None)
+            if following is not None:
+                queue[0] = list(following)
+            if self.after_send:
+                self.after_send(key)
+
+        with WindowLeaseManager().acquire() as lease:
+            return MailModule(Profile(execution_scope=PC)).execute(
+                self.task, lease, self.gateway, SimpleNamespace(send=send), read, keep_menu=keep_menu)
+
+    def assert_clean(self, result, sent, *, home=True):
+        self.assertEqual(self.sent, sent)
+        self.assertEqual(result.returned_home, home)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_first_exit_succeeds_without_retry(self):
+        result = self.run_phases((self.menu,), (self.done,), (self.home,))
+        self.assert_clean(result, ['mail_entry', ESC])
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+
+    def test_retry_after_first_exit_ignored(self):
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,))
+        self.assert_clean(result, ['mail_entry', ESC, ESC])
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+        self.assertIn('补按 1 次后返回', result.note)
+
+    def test_verified_claim_then_ignored_exit_never_repeats_claim(self):
+        result = self.run_phases((self.menu,), (self.ready,), (self.done,), (self.done,), (self.home,))
+        self.assert_clean(result, ['mail_entry', 'mail_all', ESC, ESC])
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+        self.assertEqual(result.verified_actions, 1)
+
+    def test_retry_landing_on_menu_follows_original_handoff(self):
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.bare_menu,), (self.home,))
+        self.assert_clean(result, ['mail_entry', ESC, ESC, ESC])
+        result = self.run_phases((self.menu,), (self.ready,), (self.done,), (self.done,), (self.bare_menu,),
+                                 keep_menu=True)
+        self.assertEqual(self.sent[4:], ['mail_entry', 'mail_all', ESC, ESC])
+        self.assertTrue(result.returned_menu)
+        self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def test_delayed_switch_inside_settle_window_is_not_retried(self):
+        for path in ((self.done,)*14 + (self.home,),
+                     (self.done, Snapshot(), Snapshot(), self.done, Snapshot(), self.bare_menu, self.home),
+                     (self.done,)*8 + (self.overlay,)*4 + (self.home,)):
+            with self.subTest(len=len(path)):
+                self.sent.clear()
+                result = self.run_phases((self.menu,), (self.done,), path, (self.home,))
+                self.assertEqual(self.sent, ['mail_entry', ESC])
+                self.assertTrue(result.returned_home)
+
+    def test_switch_at_presend_recheck_withholds_retry(self):
+        # 原页持续到补按前的复读帧才换页：网关复读不一致，补按不发送，随后按回执返回。
+        from src.daily_flow.modules import pc_cycle
+        settle = getattr(pc_cycle, '_ESC_SETTLE', 16)
+        result = self.run_phases((self.menu,), (self.done,), (self.done,)*(settle+2) + (self.home,))
+        self.assert_clean(result, ['mail_entry', ESC])
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+
+    def test_switch_after_settle_window_returns_without_retry(self):
+        from src.daily_flow.modules import pc_cycle
+        settle = getattr(pc_cycle, '_ESC_SETTLE', 16)
+        for target in (self.home, self.bare_menu):
+            with self.subTest(page=target.page):
+                self.sent.clear()
+                result = self.run_phases((self.menu,), (self.done,), (self.done,)*(settle+1) + (target,),
+                                         (self.home,))
+                self.assertEqual(self.sent, ['mail_entry', ESC] + [ESC]*(target is self.bare_menu))
+                self.assertTrue(result.returned_home)
+                self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+
+    def test_never_responding_stops_after_three_retries(self):
+        for start, claims, status in (((self.done,), [], ModuleStatus.FAILED),
+                                      ((self.ready, self.done), ['mail_all'], ModuleStatus.PARTIAL)):
+            with self.subTest(status=status):
+                self.sent.clear()
+                self.reads = 0
+                result = self.run_phases((self.menu,), *((v,) for v in start))
+                self.assertEqual(self.sent, ['mail_entry', *claims, ESC, ESC, ESC, ESC])
+                self.assertEqual(result.status, status)
+                self.assertFalse(result.returned_home)
+                self.assertFalse(self.journal.has_pending())
+                self.assertLess(self.reads, 100)
+                self.assertIn('已补按 3 次', result.note)  # 共用总时限，不为每次补按重新计满
+
+    def test_overlay_unknown_or_changed_mail_is_never_pressed(self):
+        for after in (self.overlay, Snapshot(), self.ready, page(MAIL, payload=('unknown',))):
+            with self.subTest(page=after.page, payload=after.payload):
+                self.sent.clear()
+                result = self.run_phases((self.menu,), (self.done,), (after,))
+                self.assertEqual(self.sent, ['mail_entry', ESC])
+                self.assertFalse(result.returned_home)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_pending_record_or_interruption_blocks_retry(self):
+        def pending(key):
+            if key == ESC:
+                self.journal.begin(ActionPlan('other', 'x', MAIL, 'mail_all', '外部记录', mutating=True))
+        def blocked(key):
+            if key == ESC:
+                INTERRUPTIONS.blocked = '窗口失焦'
+        def taken(key):
+            if key == ESC:
+                INTERRUPTIONS.hard_stop = '用户接管'
+        for hook in (pending, blocked, taken):
+            with self.subTest(hook=hook.__name__):
+                INTERRUPTIONS.clear()
+                self.sent.clear()
+                self.after_send = hook
+                result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,))
+                self.assertEqual(self.sent, ['mail_entry', ESC])
+                self.assertFalse(result.returned_home)
+                self.assertIn('未补按 Esc', result.note)
+                if hook is pending:
+                    self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+                    self.journal.path.unlink()
+
+    def test_repeated_capture_is_not_independent_evidence(self):
+        result = self.run_phases((self.menu,), (self.done,), (self.home,), frozen_after=2)
+        self.assertEqual(self.sent, ['mail_entry', ESC])
+        self.assertFalse(result.returned_home)
+
+    def test_card_repro_with_advance_on_send_fake(self):
+        cycle = PcCycleTests('test_mail_disabled_after_one_submission')
+        cycle.setUp()
+        self.addCleanup(cycle.doCleanups)
+        menu, ready, done, home = cycle.menu, cycle.ready, cycle.done, cycle.home
+        for screens, sent, status in (
+            ((menu, done, home), ['mail_entry', ESC], ModuleStatus.SKIPPED_NO_WORK),
+            ((menu, done, done, home), ['mail_entry', ESC, ESC], ModuleStatus.SKIPPED_NO_WORK),
+            ((menu, ready, done, done, home), ['mail_entry', 'mail_all', ESC, ESC], ModuleStatus.COMPLETED),
+        ):
+            with self.subTest(sent=sent):
+                cycle.sent.clear()
+                result = cycle.mail(*screens)
+                self.assertEqual(cycle.sent, sent)
+                self.assertEqual(result.status, status)
+                self.assertTrue(result.returned_home)
+                self.assertEqual(cycle.sent.count('mail_all'), 'mail_all' in sent)

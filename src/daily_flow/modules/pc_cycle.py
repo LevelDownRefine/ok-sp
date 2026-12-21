@@ -2,7 +2,8 @@
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
-from src.daily_flow.modules.reward_cycle import FlowError, UnstableEvidence
+from src.daily_flow.modules.reward_cycle import FlowError, PRESEND_REJECTED, UnstableEvidence
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
 from src.daily_flow.modules.roam import ReceiptWatch
@@ -15,6 +16,54 @@ _RETREAT = {
     'roam': {ROAM: {MENU, HOME}, TODO_TRAINING: {MENU, HOME}},
     'detective': {TRACK: {MENU, HOME}, TASKS: {MENU, HOME}},
 }
+
+
+# #103：只有邮件页在首次 Esc 后可有限补按。按模式启用，其他模块照旧只按一次。
+_ESC_RETRY = {'mail': MAIL}
+_ESC_SETTLE, _ESC_RETRIES, _ESC_TOTAL = 16, 3, 80  # 切页留出的读取数、补按上限、全部等待共用的读取数
+
+
+def leave_with_retry(before, destinations, stable, send, gateway):
+    """发一次 Esc 并等待切页。先留出 _ESC_SETTLE 次读取的切页时间；之后只有两张独立新帧
+    与发送前确认的页面完全相同、无待核验记录、未失焦或接管时才补按，补按仍经网关发送前复读。
+    已到达目的页即返回，不再按键；未知页、弹层或页面状态变化只等待，用完共用次数即停止。"""
+    used = 0
+
+    def counted(predicate):
+        def check_view(view):
+            nonlocal used
+            used += 1
+            return predicate(view)
+        return check_view
+
+    arrived = lambda v: v.page in destinations
+    send(before, ESC)
+    pressed = 0
+    try:
+        for retry in range(_ESC_RETRIES + 1):
+            if retry == _ESC_RETRIES:
+                return stable(counted(arrived), budget=_ESC_TOTAL - used), pressed
+            try:
+                return stable(counted(arrived), budget=min(_ESC_SETTLE, _ESC_TOTAL - used)), pressed
+            except UnstableEvidence:
+                pass
+            current = stable(counted(lambda v: arrived(v) or v == before), budget=_ESC_TOTAL - used)
+            if arrived(current):
+                return current, pressed
+            if gateway.journal.has_pending():
+                raise FlowError('存在待核验记录，未补按 Esc')
+            if INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None:
+                raise FlowError('窗口失焦或用户接管，未补按 Esc')
+            used += 1  # 网关发送前复读也占用共用次数
+            try:
+                send(current, ESC)
+                pressed += 1
+            except RuntimeError as error:
+                # 复读帧已不是原页：本次未发送，只继续等待回执，不改目标。
+                if type(error) is not RuntimeError or str(error) != PRESEND_REJECTED:
+                    raise
+    except UnstableEvidence as error:
+        raise UnstableEvidence(f'Esc 后未确认离开原页（已补按 {pressed} 次）') from error
 
 
 def recover_pc(module, stable, send, already_exited):
@@ -241,7 +290,12 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     for source, destinations in ((SIGN, {HOME, MENU, EVENTS}), (EVENTS, {MENU, HOME}),
                                  (MAIL, {MENU, HOME}), (ROAM, {MENU, HOME})):
         if current.page == source:
-            current = goto(current, ESC, destinations)
+            if _ESC_RETRY.get(module.mode) != source:
+                current = goto(current, ESC, destinations)
+                continue
+            current, pressed = leave_with_retry(current, destinations, stable, send, gateway)
+            if pressed:
+                notes.append(f'首次 Esc 未切页，补按 {pressed} 次后返回')
     if current.page == MENU and (not keep_menu or partial):
         current = goto(current, ESC, {HOME})
     if current.page not in (HOME, MENU):
