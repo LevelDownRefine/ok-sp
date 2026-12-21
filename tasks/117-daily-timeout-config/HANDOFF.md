@@ -1,7 +1,7 @@
 # 交接
 
 - 记录时间：2026-12-21
-- 分支与核对过的提交：fix/daily-timeout-config，叠在 fix/daily-bool-config（#116，含审查修复）之上，基于 origin/main `97f39dd`
+- 分支与核对过的提交：fix/daily-timeout-config，叠在 fix/daily-bool-config（#116，含审查修复）之上，基于 origin/main `a26ea0b`
 - 一行状态：总超时在取租约前校验，无效值整轮不执行；仅合成测试，未实机
 - 下一步具体动作：#116 合并后本分支变基到 main 再审查合并
 - 阻塞或待维护者决定：
@@ -11,7 +11,7 @@
   - 配置错误整轮记为 `failed`，各项为「未开始：总超时设置无效，未执行。」；报告摘要显示「有模块失败」，如需单独文案要改 `report.py`（不在卡面边界）
 - 已做改动：
   - 新增 `_timeout()`：只接受非布尔的 int / float / str，`float()` 后须有限且不小于 0；ValueError、OverflowError 视为无效
-  - `run`：在待核验检查之后、取租约之前校验；无效时提示「总超时（秒）设置无效（值），未取输入租约、未执行任何模块」。超长整数只显示类型名，避免 repr 触发位数上限
+  - `run`：在查待核验记录之前校验（Codex P2 后调整：`has_pending` 会迁移旧咖啡或红藤记录，拒绝路径须只读，改用 #116 的 `_refuse_pending` 只读报告）；没有启用模块时沿用原路径（无启用项目）。有已有待核验记录时整轮状态由 uncertain 变为 failed，pending 仍置位并附记录说明；无效时提示「总超时（秒）设置无效（值），未取输入租约、未执行任何模块」。超长整数只显示类型名，避免 repr 触发位数上限
   - 截止时间仍只在取租约后计算一次；恢复路径未改
 - 已核实结论与证据路径：
   - ok-script `verify_config` 用 `isinstance(current, type(default))`，默认值 600 是 int，所以配置文件里的 `true` 会通过（bool 是 int 子类），超长整数也会通过；float、字符串、NaN、Infinity 会被重置为 600。界面 `NumberEditor` 只写 int

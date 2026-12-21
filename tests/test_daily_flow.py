@@ -559,6 +559,30 @@ class DailyFlowTests(unittest.TestCase):
         self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
         self.assertTrue(report.pending)  # 已有记录照旧提示待核验，不被配置错误掩盖。
 
+    def test_invalid_timeout_refusal_is_read_only_for_legacy_records(self):
+        """总超时无效的拒绝路径同样只读：不迁移 daily-pending.json 里的旧咖啡或红藤记录。"""
+        from tests.test_pending_records import coffee_record, daily_record, vine_record
+        for record, blocks, title in ((coffee_record(), False, '咖啡工坊'), (vine_record(), False, '红藤秘弈'),
+                                      (daily_record(), True, '日常操作记录')):
+            with self.subTest(title=title):
+                for path in self.tmp.iterdir():
+                    path.unlink()
+                self.journal.path.write_text(json.dumps(record), encoding='utf8')
+                manager = CountingLeaseManager()
+                before = self.snapshot()
+                report, modules = self.timed('nan', manager=manager)
+                self.assertEqual((modules[0].calls, manager.acquired), (0, 0))
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(report.pending, blocks)
+                self.assertTrue(any(title in note for note in report.notes), report.notes)
+        # 没有启用模块时沿用原路径：与 main 一样报「无启用项目」，不报总超时错误。
+        for path in self.tmp.iterdir():
+            path.unlink()
+        report = DailyOrchestrator(SimpleNamespace(), [FakeModule()], self.gateway,
+                                   config={'自动执行授权': True, '测试模块': False, '总超时（秒）': 'nan'},
+                                   lease_manager=self.manager).run()
+        self.assertEqual(report.overall_status, 'no_work')
+
     def test_valid_total_timeout_values_and_zero_convention(self):
         for value, deadline in ((600, 700.0), (600.0, 700.0), (1, 101.0), (1.5, 101.5), ('600', 700.0),
                                 (' 600 ', 700.0), ('1.5', 101.5), ('1e3', 1100.0), (3600, 3700.0)):

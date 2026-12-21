@@ -278,6 +278,21 @@ class DailyOrchestrator:
                         '开关设置无效，未发送任何输入。' if on is None else '其他开关设置无效，未执行。'))
             return report.finish('not_authorized')
 
+        # 在查待核验记录之前校验：has_pending 会迁移旧咖啡或红藤记录，拒绝路径须只读。
+        # 没有启用模块时沿用原路径（查待核验记录或 no_work），与 main 一致。
+        timeout = self._timeout()
+        if timeout is None and enabled:
+            value = self.config.get(_TIMEOUT)
+            # 超长整数的 repr 会触发 Python 的位数上限，只显示短值。
+            short = (isinstance(value, float) or (isinstance(value, str) and len(value) <= 16)
+                     or (type(value) is int and abs(value) < 10 ** 9))
+            shown = repr(value) if short else type(value).__name__
+            report.notes.append(f'{_TIMEOUT}设置无效（{shown}），未取输入租约、未执行任何模块；请重新填写秒数。')
+            self._refuse_pending(report)
+            for module in enabled:
+                report.modules.append(self._result(module, ModuleStatus.PENDING, '总超时设置无效，未执行。'))
+            return report.finish('failed')
+
         if self.actions.journal.has_pending():
             message = self.actions.journal.pending_message()
             for module in enabled:
@@ -289,18 +304,6 @@ class DailyOrchestrator:
         if not enabled:
             report.notes.append('没有启用任何模块，未执行。')
             return report.finish('no_work')
-
-        timeout = self._timeout()
-        if timeout is None:
-            value = self.config.get(_TIMEOUT)
-            # 超长整数的 repr 会触发 Python 的位数上限，只显示短值。
-            short = (isinstance(value, float) or (isinstance(value, str) and len(value) <= 16)
-                     or (type(value) is int and abs(value) < 10 ** 9))
-            shown = repr(value) if short else type(value).__name__
-            report.notes.append(f'{_TIMEOUT}设置无效（{shown}），未取输入租约、未执行任何模块；请重新填写秒数。')
-            for module in enabled:
-                report.modules.append(self._result(module, ModuleStatus.PENDING, '总超时设置无效，未执行。'))
-            return report.finish('failed')
 
         try:
             lease = self.lease_manager.acquire()
