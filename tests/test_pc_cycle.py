@@ -371,6 +371,10 @@ class PcCycleTests(unittest.TestCase):
         self.assertTrue(self.journal.has_pending())
 
 
+# NativeReader 原文：截图未取得独立新帧时抛出，属于可再读的暂时失败。
+CAPTURE_ERROR = '无独立新帧证据'
+
+
 class MailEscRetryTests(unittest.TestCase):
     """#103：邮件首次 Esc 未生效时，经真实 FrameGate 的独立新帧确认仍在原页后有限补按。"""
 
@@ -392,7 +396,7 @@ class MailEscRetryTests(unittest.TestCase):
         self.after_send = None
         self.addCleanup(INTERRUPTIONS.clear)
 
-    def run_phases(self, *phases, keep_menu=False, frozen_after=None, module=None):
+    def run_phases(self, *phases, keep_menu=False, frozen_after=None, module=None, gateway=None):
         """phases[i] 为第 i 次发送后依次出现的画面，末帧持续；每次读取都生成新帧对象、
         捕获时间递增，并经过真实 FrameGate。frozen_after=n：第 n 次发送后截图后端重复返回同一帧。"""
         gate = FrameGate()
@@ -403,8 +407,9 @@ class MailEscRetryTests(unittest.TestCase):
 
         def read():
             self.reads += 1
-            if self.reads == getattr(self, 'fail_read', None):
-                raise RuntimeError('截图暂时失败')
+            fail = getattr(self, 'fail_read', None)
+            if self.reads == fail or (isinstance(fail, (set, frozenset)) and self.reads in fail):
+                raise getattr(self, 'fail_error', lambda: RuntimeError(CAPTURE_ERROR))()
             view = queue[0].pop(0) if len(queue[0]) > 1 else queue[0][0]
             if frozen:
                 frame = frozen[0]
@@ -425,7 +430,7 @@ class MailEscRetryTests(unittest.TestCase):
 
         with WindowLeaseManager().acquire() as lease:
             return (module or MailModule(Profile(execution_scope=PC))).execute(
-                self.task, lease, self.gateway, SimpleNamespace(send=send), read, keep_menu=keep_menu)
+                self.task, lease, gateway or self.gateway, SimpleNamespace(send=send), read, keep_menu=keep_menu)
 
     def assert_clean(self, result, sent, *, home=True):
         self.assertEqual(self.sent, sent)
@@ -559,7 +564,7 @@ class MailEscRetryTests(unittest.TestCase):
                 self.assertTrue(result.returned_home)
                 self.assertEqual(cycle.sent.count('mail_all'), 'mail_all' in sent)
 
-    def run_lagged(self, lags, *, keep_menu=False, mail_exit=MENU, fail_at=()):
+    def run_lagged(self, lags, *, keep_menu=False, mail_exit=MENU, fail_at=(), raise_on_esc=None):
         """输入延迟模型（复审 sim.py）：第 i 次发送的按键在 lags[i] 次读取后才生效；Esc 按
         邮件→mail_exit（主菜单或主界面）、主菜单→主界面、主界面→主菜单切换。读取经真实 FrameGate；
         fail_at 中的读取序号模拟一次截图失败。返回结果、游戏最终页面与未生效按键。"""
@@ -582,7 +587,7 @@ class MailEscRetryTests(unittest.TestCase):
             for key in due:
                 apply(key)
             if state['reads'] in fail_at:
-                raise RuntimeError('截图暂时失败')
+                raise RuntimeError(CAPTURE_ERROR)
             executor._last_frame_time += .2
             return gate.accept(SimpleNamespace(view=state['view']), executor).view
 
@@ -593,6 +598,8 @@ class MailEscRetryTests(unittest.TestCase):
                 state['queue'].append((state['reads'] + lag, key))
             else:
                 apply(key)
+            if key == ESC and self.sent.count(ESC) == raise_on_esc:
+                raise OSError('按键松开失败')  # 按下已到达游戏，驱动随后出错
 
         with WindowLeaseManager().acquire() as lease:
             result = MailModule(Profile(execution_scope=PC)).execute(
@@ -696,3 +703,127 @@ class MailEscRetryTests(unittest.TestCase):
         self.assertEqual(self.sent, ['mail_entry', ESC])
         self.assertTrue(result.returned_home)
         self.assertLessEqual(self.reads, 10)
+
+    def test_driver_error_after_extra_esc_still_holds_recovery(self):
+        # 复审：补按的按下已到达游戏、驱动随后出错（如松开失败）。不能走两帧恢复报告已返回。
+        for first in range(15, 40):
+            for mail_exit in (HOME, MENU):
+                with self.subTest(lag=first, mail_exit=mail_exit):
+                    self.sent.clear()
+                    result, final, queued = self.run_lagged([0, first, 25], mail_exit=mail_exit, raise_on_esc=2)
+                    if result.returned_home or result.returned_menu:
+                        self.assertEqual(queued, [])
+                    self.assertFalse(result.returned_home and final != HOME)
+                    self.assertFalse(self.journal.has_pending())
+
+    def test_capture_errors_inside_recovery_hold_keep_holding(self):
+        # 复审：恢复守候中再遇暂时截图失败，继续在同一上限内守候，守满后按实际页面报告。
+        def fail_soon(key):
+            if self.sent.count(ESC) == 2:
+                self.fail_read = {self.reads + 3, self.reads + 5, self.reads + 20}
+        self.after_send, self.fail_read = fail_soon, None
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,))
+        self.assertEqual(self.sent, ['mail_entry', ESC, ESC])
+        self.assertTrue(result.returned_home)
+        # 上限内一直失败：不确认。
+        self.sent.clear()
+        self.reads = 0
+        def always(key):
+            if self.sent.count(ESC) == 2:
+                self.fail_read = set(range(self.reads + 3, self.reads + 200))
+        self.after_send, self.fail_read = always, None
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,))
+        self.assertFalse(result.returned_home)
+        self.assertLess(self.reads, 160)
+
+    def test_lagged_capture_errors_in_hold_and_recovery(self):
+        for mail_exit in (HOME, MENU):
+            for second in range(35, 60):
+                with self.subTest(mail_exit=mail_exit, second=second):
+                    self.sent.clear()
+                    result, final, queued = self.run_lagged([0, 25, 25], mail_exit=mail_exit,
+                                                            fail_at={34, second})
+                    self.assertEqual(queued, [])
+                    self.assertEqual(result.returned_home, final == HOME)
+
+    def test_other_errors_in_recovery_stop_at_once(self):
+        from src.daily_flow.window_retry import blocked
+        def fail_soon(key):
+            if self.sent.count(ESC) == 2:
+                self.fail_read = {self.reads + 3, self.reads + 5}
+        for error in (lambda: RuntimeError('窗口操作租约已失效，禁止输入。'), lambda: blocked('窗口失焦')):
+            with self.subTest(error=error):
+                INTERRUPTIONS.clear()
+                self.sent.clear()
+                self.reads = 0
+                # 补按后第 3 次读取暂时失败（守候中断、进入恢复），第 5 次读取为非暂时错误。
+                self.fail_error = lambda: RuntimeError(CAPTURE_ERROR) if self.reads < self.second else error()
+                self.second, self.fail_read = 10 ** 6, None
+                self.after_send = lambda key: (fail_soon(key), setattr(self, 'second', self.reads + 4))
+                result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,))
+                self.assertFalse(result.returned_home)
+                self.assertLess(self.reads, 40)  # 恢复在第二次（非暂时）出错时立即停止
+        del self.fail_error
+
+    def test_resume_in_same_run_keeps_recovery_hold(self):
+        from src.daily_flow.window_retry import blocked
+        module = MailModule(Profile(execution_scope=PC))
+        def fail_soon(key):
+            if self.sent.count(ESC) == 2:
+                self.fail_read = {self.reads + 3, self.reads + 4}
+        # 第一次：补按后守候出错，恢复首读即失焦，未完成守候。
+        self.fail_error = lambda: RuntimeError(CAPTURE_ERROR) if self.reads < self.cut else blocked('窗口失焦')
+        self.cut = 10 ** 6
+        self.after_send = lambda key: (fail_soon(key), setattr(self, 'cut', self.reads + 4))
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,), module=module)
+        self.assertFalse(result.returned_home)
+        del self.fail_error
+        # 同一轮恢复后接着做：入口仍在主界面且 Esc 不生效 → 失败后恢复须守候。
+        for gateway, held in ((self.gateway, True), (ActionGateway(self.task, self.journal), False)):
+            with self.subTest(same_run=held):
+                INTERRUPTIONS.clear()
+                self.sent.clear()
+                self.reads, self.after_send, self.fail_read = 0, None, None
+                if not held:
+                    module._esc_unsettled = self.gateway  # 上一轮遗留
+                result = self.run_phases((self.home,), module=module, gateway=gateway)
+                self.assertEqual(self.sent, [ESC])
+                self.assertTrue(result.returned_home)
+                if held:
+                    self.assertGreaterEqual(self.reads, 52 + 32)
+                else:
+                    self.assertLess(self.reads, 52 + 12)
+
+    def test_rejected_retry_keeps_marker_only_if_an_earlier_retry_was_sent(self):
+        from src.daily_flow.modules import pc_cycle
+        settle = getattr(pc_cycle, '_ESC_SETTLE', 16)
+        # 补按在复读时被拒（未发送），随后截图出错：恢复按此前是否发过补按决定是否守候。
+        for earlier, held in ((False, False), (True, True)):
+            with self.subTest(earlier_retry=earlier):
+                self.sent.clear()
+                self.reads = 0
+                count = 2 if earlier else 1
+                def fail_after_reject(key, count=count):
+                    if key == ESC and self.sent.count(ESC) == count:
+                        self.fail_read = self.reads + settle + 4  # 复读拒绝后的下一读
+                self.after_send, self.fail_read = fail_after_reject, None
+                after = (self.done,)*(settle + 2) + (self.bare_menu,)
+                phases = ((self.menu,), (self.done,), *(((self.done,),) if earlier else ()), after)
+                result = self.run_phases(*phases)
+                self.assertEqual(self.sent, ['mail_entry', *[ESC]*count])
+                self.assertFalse(result.returned_home)
+                recovery = self.reads - self.fail_read
+                if held:
+                    self.assertGreaterEqual(recovery, 32)
+                else:
+                    self.assertLess(recovery, 10)
+
+    def test_capture_error_breaks_recovery_streak(self):
+        # 恢复守候中每 4 次读取失败一次：从未取得连续 4 帧相同，报未确认。
+        def periodic(key):
+            if self.sent.count(ESC) == 2:
+                self.fail_read = {self.reads + 3} | set(range(self.reads + 7, self.reads + 300, 4))
+        self.after_send, self.fail_read = periodic, None
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,))
+        self.assertEqual(self.sent, ['mail_entry', ESC, ESC])
+        self.assertFalse(result.returned_home)
