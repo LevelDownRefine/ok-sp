@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from src.config import build_config
 from src.daily_flow.local_profile import load_local_profiles, PC
-from tools.verify_release import TEMPLATE_MANIFEST
+from tools.verify_release import approved_templates, verify_templates
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,15 +31,50 @@ class DistributionTests(TestCase):
     def test_approved_templates_present(self):
         folder = ROOT/'assets/templates'
         manifest = (ROOT/'assets/templates.sha256').read_bytes()
-        self.assertEqual(hashlib.sha256(manifest).hexdigest(), TEMPLATE_MANIFEST)
-        keys = set()
-        for row in manifest.decode('ascii').splitlines():
-            digest, filename = row.split('  ')
+        approved = approved_templates(manifest)
+        self.assertEqual({p.name for p in folder.iterdir() if p.is_file()}, set(approved))
+        for filename, digest in approved.items():
             self.assertEqual(hashlib.sha256((folder/filename).read_bytes()).hexdigest(), digest)
-            keys.add(filename.split('_1920x1080_')[0])
-        self.assertEqual(len(keys), 399)
+        keys = {name.rsplit('_1920x1080_', 1)[0] for name in approved}
         for prefix in ('coffee','vine','ride','combat','training'):
             self.assertTrue(any(k.startswith('sp_auto_'+prefix+'_') for k in keys))
+
+    def test_bundle_follows_manifest_and_rejects_missing_extra_or_changed_files(self):
+        import json
+        from io import BytesIO
+        from zipfile import ZipFile
+
+        def check(names, files, *, stale_update=False):
+            def digest(data):
+                return hashlib.sha256(data).hexdigest()
+
+            manifest = ''.join(f'{digest(name.encode())}  {name}\n' for name in names).encode()
+            managed = {'working/assets/templates/' + n: {'sha256': digest(n.encode())} for n in names}
+            with ZipFile(BytesIO(), 'w') as bundle:
+                bundle.writestr('working/assets/templates.sha256', manifest)
+                bundle.writestr('pyappify-package.json', json.dumps({'files': {} if stale_update else managed}))
+                for name, data in files.items():
+                    bundle.writestr('working/assets/templates/' + name, data)
+                with patch('tools.verify_release.TEMPLATE_MANIFEST', digest(manifest)):
+                    verify_templates(bundle, '')
+
+        a, b = 'sp_auto_a_1920x1080_1_1.png', 'sp_auto_b_1920x1080_2_2.png'
+        files = {a: a.encode(), b: b.encode()}
+        check([a], {a: a.encode()})
+        check([a, b], files)
+        alias = a.replace('_1_1', '_2_2')
+        with self.assertRaisesRegex(ValueError, '模板识别名重复'):
+            check([a, alias], {a: a.encode(), alias: alias.encode()})
+        for names, supplied in [
+            ([], {}), ([a, a], {a: a.encode()}),
+            ([a, b], {a: a.encode()}), ([a], files), ([a, b], {**files, b: b'changed'}),
+        ]:
+            with self.subTest(names=names, files=list(supplied)), self.assertRaises(ValueError):
+                check(names, supplied)
+        with self.assertRaisesRegex(ValueError, '自动更新清单'):
+            check([a, b], files, stale_update=True)
+        with self.assertRaisesRegex(ValueError, '审核版本'):
+            approved_templates(b'')
 
     def test_default_profile_without_personal_config(self):
         with TemporaryDirectory() as tmp:
@@ -56,9 +91,12 @@ class DistributionTests(TestCase):
         import numpy as np
         mask = build_config('test.exe')['screenshot_processor']
         for w,h,c in ((1920,1080,3),(1280,720,4),(2560,1440,3)):
-            frame = np.full((h,w,c),211,np.uint8)
+            # 块状纹理的无留边画面（纯色画面无法排除留边，会输出占位图）。
+            blocks = np.random.default_rng(w).integers(30,230,(18,32,c),dtype=np.uint8)
+            frame = blocks[np.arange(h)*18//h][:,np.arange(w)*32//w]
+            raw = frame.copy()
             visible = mask(frame)
-            self.assertTrue(np.all(frame==211))
-            for x,y in ((110,1055),(600,220),(1780,55)):
-                self.assertTrue(np.all(visible[y*h//1080,x*w//1920,:3]==0))
-            self.assertTrue(np.all(visible[h//2,w//2]==211))
+            self.assertTrue(np.array_equal(frame,raw))
+            self.assertTrue(np.array_equal(visible[:h//3], raw[:h//3]))
+            self.assertTrue(np.all(visible[1055*h//1080,110*w//1920,:3]==0))
+            self.assertTrue(np.array_equal(visible[h//2,w//2],frame[h//2,w//2]))

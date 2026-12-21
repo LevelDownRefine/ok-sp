@@ -164,6 +164,59 @@ class CampaignTests(unittest.TestCase):
         self.assertFalse(self.inputs)
 
 
+    def diagnostic_sink(self):
+        """task.screenshot 替身：与 ok-script 3.0.26 相同，保存时对传入帧的副本调用一次
+        screenshot_processor（Screenshot.to_pil_image）。返回 (交给它的帧, 保存的图)。"""
+        from src.config import build_config
+        processor = build_config('test.exe')['screenshot_processor']
+        given, saved = [], []
+        def screenshot(name=None, frame=None, show_box=False, frame_box=None):
+            given.append((name, frame))
+            saved.append(processor(frame.copy()))
+        self.task.screenshot = screenshot
+        return given, saved
+
+    def diagnostic_frames(self):
+        """无留边的 16:9 画面，左下 UID 区画满标记。调用点应交原始帧，由 ok-script 只处理一次。"""
+        from tests.test_bar_screenshot_privacy import marked
+        raws = []
+        def capture():
+            self.executor._last_frame_time += 1
+            frame = marked((1920, 1080), (0, 0, 1920, 1080), seed=7)
+            raws.append(frame)
+            return frame
+        self.task.next_frame = capture
+        return raws
+
+    def check_diagnostic(self, name, given, saved, raws):
+        from tests.test_bar_screenshot_privacy import visible_marks
+        self.assertEqual([n for n, _ in given], [name])
+        frame, image = given[0][1], saved[0]
+        self.assertTrue(any(frame is raw for raw in raws), '交给 task.screenshot 的应是原始帧')
+        self.assertGreater(visible_marks(frame), 0)
+        self.assertEqual(visible_marks(image), 0, '保存的图漏出身份区')
+        self.assertTrue(np.array_equal(image[360, 400], frame[360, 400]), '只应遮挡一次，保留非身份区内容')
+
+    def test_unread_vine_diagnostic_is_redacted_exactly_once(self):
+        given, saved = self.diagnostic_sink()
+        raws = self.diagnostic_frames()
+        result = self.simulate([dict(page='unknown', reason='手牌未读全')]*8)
+        self.assertIn('已重新识别', result)
+        self.check_diagnostic('红藤未识别', given, saved, raws)
+
+    def test_stage_check_diagnostic_is_redacted_exactly_once(self):
+        given, saved = self.diagnostic_sink()
+        raws = self.diagnostic_frames()
+        first = dict(page='challenge', label='挑战阿芙', chapter=(2,3), chapter_progress=(0,3), click=(1680,940))
+        skip = dict(page='skip_reward', label='跳过行程奖励', click=(799,989))
+        exit_win = dict(page='exit_win', label='退出结算，前往下一关', click=(799,989))
+        stage = dict(page='stage', label='开始竞秘', chapter=(2,3), click=(1668,990))
+        clock = iter(range(10**6))
+        with patch('src.daily_flow.activities.monotonic', side_effect=lambda: next(clock)):
+            result = self.simulate([first]*3 + [skip]*3 + [exit_win]*3 + [stage]*12)
+        self.assertIn('未确认选中已解锁', result)
+        self.check_diagnostic('红藤切关核对', given, saved, raws)
+
     def test_campaign_clicks_next_role_once_then_enters_confirmed_successor(self):
         from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
         self.settings[AUTO_ROLE_OPTION]=True

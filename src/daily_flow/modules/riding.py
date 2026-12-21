@@ -93,8 +93,13 @@ def _energy(frame):
     return round(100*end/len(filled))
 
 
-def _menu(frame, find, track=DEFAULT):
-    """赛前三页。只确认所选赛道；未解锁、其他赛道已选中或设置无效时停止。"""
+def _menu(frame, find, track=DEFAULT, verified=False):
+    """赛前三页。只确认所选赛道；未解锁、其他赛道已选中或设置无效时停止。
+
+    有区分同名赛道的额外证据时（06 在 2/3、10 在 1/3），该证据所在页及之前各页的结果带
+    same_name：本帧见到证据为 True，否则为 False（调用方据此作废之前的核对）。
+    verified 为假时第 3 页不开赛，避免从第 3 页启动或改选后漏掉该证据。
+    """
     if track is None:
         return {'page': 'stuck', 'label': '赛道设置无效，未操作'}
     ev = EVIDENCE[track.id]
@@ -110,15 +115,30 @@ def _menu(frame, find, track=DEFAULT):
         if other is not track and (own(seen.stage, *(seen.stage_box or (None,)))
                                    or own(seen.map, *MAP_BOX) or own(seen.chosen, *CHOSEN_BOX)):
             return {'page': 'stuck', 'label': f'赛前页显示{other.title}，与所选{track.title}不符，未开赛'}
-    if (own(ev.stage, *(ev.stage_box or (None,))) and find('select', 410, 307, 561, 369)
-            and all(box and own(key, *box) for key, box in ev.extra)):
+    stage = own(ev.stage, *(ev.stage_box or (None,)))
+    extra = all(box and own(key, *box) for key, box in ev.extra)
+    detail = not stage and own(ev.map, *MAP_BOX)
+    shown = all(box and own(key, *box) for key, box in ev.detail) if detail else False
+    # 区分证据所在页：第 1 页（extra）或第 2 页（detail）；之前的页面看不到证据。
+    proof = 1 if ev.extra else 2 if ev.detail else 0
+    mark = {}
+    if proof and stage:
+        mark = {'same_name': proof == 1 and extra}
+    elif proof == 2 and detail:
+        mark = {'same_name': shown}
+    if stage and find('select', 410, 307, 561, 369) and extra:
         step = find('first', 1644, 910, 1746, 995, .94)
         target = find('confirm', 1428, 916, 1605, 1001)
         label = '确认' + track.name
-    elif own(ev.map, *MAP_BOX):
+    elif detail:
+        # 右侧详情会滑入。额外证据未出现时视为未就绪，不确认。
+        if not shown and ev.detail:
+            return {'page': 'unknown', **mark}
         step = find('second', 1644, 910, 1746, 995, .94)
         target = find('confirm', 1428, 916, 1605, 1001)
         label = '确认赛道详情'
+    elif stage:
+        return {'page': 'unknown', **mark}
     elif own(ev.chosen, *CHOSEN_BOX):
         step = find('final', 1640, 914, 1741, 997, .94)
         target = find('ready', 1421, 905, 1605, 988)
@@ -127,11 +147,15 @@ def _menu(frame, find, track=DEFAULT):
         label = '使用当前骑手和坐骑'
         if step and target and not ev.race_ready:
             return {'page': 'stuck', 'label': f'已核对{track.title}，赛中识别尚未按该赛道验证，未开赛'}
+        if step and target and (ev.extra or ev.detail) and not verified:
+            page = '1' if ev.extra else '2'
+            return {'page': 'stuck', 'label': (f'本次未在赛前第 {page} 页核对{track.title}与同名非奖励赛道的区别，'
+                                               '未开赛；请从赛前第 1 页启动')}
     else:
         return {'page': 'unknown'}
     if not (step and target):
-        return {'page': 'unknown'}
-    return {'page': 'setup', 'click': target, 'label': label}
+        return {'page': 'unknown', **mark}
+    return {'page': 'setup', 'click': target, 'label': label, **mark}
 
 
 def _result(find, last):
@@ -164,6 +188,9 @@ class Player:
         self.heading = 0  # 最近一次由路标或护栏确认的转向，0 表示还没有
         self.lost = 0
         self.stall_dir = 0  # 本次撞停开始时锁定的脱困方向，换边以它为准
+        self.verified = None  # 本次运行中已连续两帧核对过区分证据的赛道 ID
+        self.proof_seen = None  # 上一帧见到区分证据的赛道 ID（两帧确认用）
+        self.settled = False  # 本场已冲线或结算；再见比赛画面即为新一场
 
     def _lap(self, find):
         # 分子、分母各自核对。录像中先到 50%，稍后才计入第二圈。
@@ -195,6 +222,9 @@ class Player:
     def step(self, frame, task, hit):
         if self.lap_result is not None:
             return self.lap_result
+        proof_before, self.proof_seen = self.proof_seen, None  # 只认紧接着的两帧
+        # 新建的 Player（如「重新挑战」后）不继承上一场的赛道证据。
+        riding_tracks.adopt(task, self)
         if frame is None or frame.shape[:2] != (1080, 1920):
             self.turn = 0
             self.boosting = False
@@ -203,13 +233,17 @@ class Player:
         def find(key, x, y, r, b, threshold=.90):
             return hit('ride_' + key, x, y, r, b, threshold=threshold)
 
-        single = getattr(task, 'config', {}).get('仅测试首圈', False)
+        single = riding_tracks.single(task)
         track = riding_tracks.of(task)
         # 同时核实左上比赛状态与底部速度、右下操作标志。倒计时与冲线不输出任何按键。
         if (find('laps', 128, 111, 201, 167, .73)
                 and find('time', 26, 160, 107, 214, .76)
                 and find('hoof', 756, 956, 813, 1018, .84)
                 and find('shift', 1803, 770, 1880, 825, .80)):
+            if self.settled:
+                # 新一场比赛：上一场的赛前核实不能延续，须重新经过赛前第 3 页。
+                riding_tracks.unprove(task)
+                self.settled = False
             if track is None or not EVIDENCE[track.id].race_ready:
                 # 比赛画面不显示赛道名。所选赛道的赛中识别未验证时不接管。
                 self.turn = 0
@@ -238,7 +272,23 @@ class Player:
             self.lap_result = {'page': 'lap_unknown', 'label': '比赛标记消失，已停止按键，请接管'}
             return self.lap_result
         if find('title', 73, 25, 341, 112):
-            setup = _menu(frame, find, track)
+            setup = _menu(frame, find, track, verified=track is not None and self.verified == track.id)
+            shown = setup.pop('same_name', None)
+            if track is None or setup['page'] == 'stuck' or setup.get('label') in ('确认' + track.name, '确认赛道详情'):
+                # 其他赛道的赛前页、改选（回到第 1/2 页）：作废本场赛道证据，待第 3 页重新核实。
+                riding_tracks.unprove(task)
+            elif setup.get('label') == '使用当前骑手和坐骑':
+                # 第 3 页按所选赛道自身模板核实（06/10 还须本次核对过同名区分证据），开赛点击前记录。
+                riding_tracks.prove(task, track)
+                self.settled = False
+            if shown is False:
+                # 证据页或之前的页面没有证据（同名非奖励行、改选或详情未出现）：作废之前的核对。
+                self.verified = self.proof_seen = None
+            elif shown:
+                # 与活动循环点击前的两帧确认一致：连续两帧都见到证据才记为已核对。
+                if proof_before == track.id:
+                    self.verified = track.id
+                self.proof_seen = track.id
             if 'click' in setup:
                 # 选中赛道下方另有赛道，1/3 至 3/3 指赛前确认流程。
                 self.last = False
@@ -248,8 +298,10 @@ class Player:
         if single:
             return {'page': 'unknown'}
         if find('success', 866, 153, 1053, 244) and find('best', 1159, 240, 1313, 321):
+            self.settled = True
             return _result(find, self.last)
         if find('finish', 1157, 456, 1500, 621, .84):
+            self.settled = True
             return {'page': 'finish', 'label': '已冲线，等待成绩'}
         return {'page': 'unknown'}
 

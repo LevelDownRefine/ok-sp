@@ -32,7 +32,7 @@ def load_task():
 
     class Base:
         def __init__(self):
-            self.default_config, self.config_type = {}, {}
+            self.default_config, self.config_type, self.config_description = {}, {}, {}  # 与 OK BaseTask 一致
             self.exit_after_task = False
             self.executor = SimpleNamespace(check_enabled=Mock(), exit_event=Event())
             self.info_set, self.sleep = Mock(), Mock()
@@ -337,7 +337,11 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             gate.accept(object(), executor)
         executor._last_frame_time = 10.1
-        self.assertIs(gate.accept(frame, executor), frame)
+        # #69：同一缓存对象即使读取时间前进也不是独立新帧。
+        with self.assertRaisesRegex(RuntimeError, '重复画面对象'):
+            gate.accept(frame, executor)
+        fresh = object()
+        self.assertIs(gate.accept(fresh, executor), fresh)
         no_stamp = FrameGate()
         fake = object()
         no_stamp.accept(fake, SimpleNamespace())

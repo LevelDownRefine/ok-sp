@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from tempfile import TemporaryDirectory
 
 
-TEMPLATE_MANIFEST = '9ec9a2144311b6b4ef7d680bb9198815a4f717eab219194686912e5ca18d5e69'
+TEMPLATE_MANIFEST = '5292210af353f38c9f40fb4bfeeb9a46bdf731ad2eb0d1c3817ea7b93a1384ee'
 
 
 def verify_admin_launcher(data):
@@ -54,21 +54,39 @@ def verify_admin_launcher(data):
             api.FreeLibrary(handle)
 
 
+def approved_templates(manifest):
+    """从已核对摘要的清单读取所有模板，按识别名去重。"""
+    if hashlib.sha256(manifest).hexdigest() != TEMPLATE_MANIFEST:
+        raise ValueError('模板清单与审核版本不符')
+    approved = {}
+    keys = set()
+    for row in manifest.decode('ascii').splitlines():
+        if not row.strip():
+            continue
+        digest, name = row.split('  ')
+        if not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError('非法模板摘要')
+        match = re.fullmatch(r'(sp_auto_[a-zA-Z0-9_]+)_1920x1080_\d+_\d+\.png', name)
+        if not match:
+            raise ValueError('非法模板名')
+        key = match[1].casefold()
+        if key in keys:
+            raise ValueError('模板识别名重复')
+        keys.add(key)
+        approved[name] = digest
+    if not approved:
+        raise ValueError('模板清单为空')
+    return approved
+
+
 def verify_templates(bundle, base):
     """只允许逐张复核、获准随包分发的识别裁图。"""
     prefix = base + 'working/assets/templates/'
     manifest = bundle.read(base + 'working/assets/templates.sha256')
-    if hashlib.sha256(manifest).hexdigest() != TEMPLATE_MANIFEST:
-        raise ValueError('模板清单与审核版本不符')
-    approved = {}
-    for row in manifest.decode('ascii').splitlines():
-        digest, name = row.split('  ')
-        if not re.fullmatch(r'sp_auto_[a-zA-Z0-9_]+_1920x1080_\d+_\d+\.png', name):
-            raise ValueError('非法模板名')
-        approved[prefix+name] = digest
-    present = {name for name in bundle.namelist()
-               if name.replace(chr(92), '/').lower().startswith(prefix) and not name.endswith('/')}
-    if len(approved) != 399 or present != set(approved):
+    approved = {prefix + name: digest for name, digest in approved_templates(manifest).items()}
+    present = [name for name in bundle.namelist()
+               if name.replace(chr(92), '/').lower().startswith(prefix) and not name.endswith('/')]
+    if len(present) != len(approved) or set(present) != set(approved):
         raise ValueError('发布包识别模板缺失或混入未授权文件')
     for name, digest in approved.items():
         if hashlib.sha256(bundle.read(name)).hexdigest() != digest:
@@ -76,6 +94,20 @@ def verify_templates(bundle, base):
     managed = json.loads(bundle.read(base+'pyappify-package.json'))['files']
     if any(managed.get(name[len(base):], {}).get('sha256') != digest for name,digest in approved.items()):
         raise ValueError('自动更新清单未完整收录授权模板')
+
+
+def verify_character_assets(bundle, base, managed):
+    """核对旅馆角色图与发布提交一致，便携包和自动更新不可漏图。"""
+    root = Path(__file__).resolve().parents[1]
+    sources = sorted((root / 'assets' / 'chars').rglob('*.png'))
+    if not sources:
+        raise ValueError('缺少旅馆角色识别图')
+    for source in sources:
+        key = 'working/' + source.relative_to(root).as_posix()
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        if (managed.get(key, {}).get('sha256') != digest
+                or hashlib.sha256(bundle.read(base + key)).hexdigest() != digest):
+            raise ValueError(f'旅馆角色图或更新清单不符 {key}')
 
 
 def check(folder, version):
@@ -110,6 +142,7 @@ def check(folder, version):
         if {'type': 'github', 'repo': 'Xicheng-Z/ok-sp'} not in meta['update']['sources']:
             raise ValueError('未启用项目 GitHub 源')
         verify_templates(bundle, base)
+        verify_character_assets(bundle, base, meta['files'])
         for name in names:
             path = name.replace(chr(92), '/').lower()
             if '..' in path.split('/') or path.endswith(('.mp4', '.log', '/update-settings.json')):

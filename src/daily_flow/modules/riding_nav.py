@@ -77,6 +77,10 @@ def step(frame, task, hit):
         locked = EVIDENCE[track.id].locked
         if locked and hit(locked, *LOCK_BOX):
             raise RuntimeError(f'赛道 {track.code}（{track.title}）未解锁，未传送')
+        gaps = riding_tracks.nav_gaps(track)
+        if gaps:
+            raise RuntimeError(f'赛道 {track.code}（{track.title}）缺少{"、".join(gaps)}的画面证据，未传送；'
+                               '请先前往该赛道接待员附近或赛前页再启动')
         return _map(frame, hit, track)
     if title:
         if hud:

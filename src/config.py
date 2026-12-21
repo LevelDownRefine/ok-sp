@@ -4,27 +4,32 @@ import re
 
 from src.vision import private_screenshot
 
-VERSION = 'v0.0.32'
+VERSION = 'v0.0.33'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
 # 来自实机核对的客户端标识。窗口标题可能带尾部空格，交给 OK 时保留原值。
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
 GAME_CLASS = 'UnrealWindow'
+GAME_TITLE_RE = re.compile(r'^\s*SilverPalace\s*\Z')
 
 
-def game_window(windows, class_name):
+def game_window(windows, class_name, *, allow_missing=False):
     matches = [(hwnd, title, exe, path) for hwnd, title, exe, path in windows
                if exe.casefold() == GAME_EXE.casefold() and title.strip() == 'SilverPalace'
                and class_name(hwnd) == GAME_CLASS]
+    if not matches and allow_missing:
+        return None
     if not matches:
+        if allow_missing:
+            return None
         raise RuntimeError('未找到白银之城。请打开游戏并保持窗口可见，然后重试连接。')
     if len(matches) != 1:
         raise RuntimeError('检测到多个游戏窗口。请只保留一个客户端，然后重试连接。')
     return matches[0]
 
 
-def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics=False, child_session=None) -> dict:
+def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *, diagnostics=False, child_session=None) -> dict:
     exe = exe.strip()
     if not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+\.exe', exe, re.I):
         raise ValueError('请填写任务管理器中的实际进程文件名（含 .exe），不要填写路径。')
@@ -37,6 +42,8 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics
     if hwnd_class.strip():
         windows['hwnd_class'] = hwnd_class.strip()
     if title:
+        if not isinstance(title, (str, re.Pattern)):
+            raise ValueError('窗口标题必须是字符串或正则表达式。')
         windows['title'] = title
     return {
         'gui': {'type': 'qt', 'window_size': {'width': 1200, 'height': 800, 'min_width': 900, 'min_height': 560}},
@@ -59,6 +66,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
         'onetime_tasks': [['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
                           ['src.tasks.AutoEstateTask', 'GameEstateTask']] if not diagnostics else [
+                          ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
                           ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],

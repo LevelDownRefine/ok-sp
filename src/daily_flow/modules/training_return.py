@@ -58,7 +58,8 @@ def recognize(frame, task, features, hit):
     return (page, None) if page in _END else None
 
 
-def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=False):
+def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=False, settings=None):
+    """settings：独立队列传入自己的设置核对（变化时抛出），代替按一键日常下拉框核对目标。"""
     gate = FrameGate()
     deadline = monotonic() + 8
     features = task.executor.feature_set
@@ -71,7 +72,9 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
         native.check()  # 包括 F10、窗口身份、前台及 WGC 目标检查
         if monotonic() >= deadline or gateway.expired():
             raise RuntimeError('历练返回超时')
-        if training_run.training_options.selected(task.config,daily=True) != target or not training_run.authorized(task):
+        if settings is not None:
+            settings()
+        elif training_run.training_options.selected(task.config,daily=True) != target or not training_run.authorized(task):
             raise RuntimeError('历练目标或授权已变化')
         if (not supported_size(native.size) or task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):

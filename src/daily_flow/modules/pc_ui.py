@@ -140,10 +140,11 @@ def read_pc(frame, task, features, mode):
             return Snapshot()
         if opening:
             result = _calendar(frame, hit, True)
-            if not result:
-                return Snapshot()
             entry = hit('calendar_menu', 47, 161, 318, 246)
             targets = (Target('calendar_entry', entry),) if entry else ()
+            if not result:
+                # #93：页头已确认但卡片未读全或冲突，只交付导航目标，不交付领取目标。
+                return page(SIGN, targets, ('unknown',))
             return page(SIGN, targets+result[1], result[0])
         entry = hit('sign_entry', 46, 221, 332, 362, threshold=.84)
         targets = (Target('sign_entry', entry),) if entry else ()

@@ -3,7 +3,7 @@ from PySide6.QtCore import QObject, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
 from src.vision import private_screenshot
-from src.overview import Overview
+from src.overview import Overview, PendingWatch, attach_pending_entry
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QPlainTextEdit
 from ok.ui.qt.debug.diagnosis_page import ScreenshotView
 
@@ -20,6 +20,14 @@ class Preview(QObject):
         QApplication.setWindowIcon(window.windowIcon())
         self.window = window
         self.dialog = None
+        from ok import og
+        from src.windows import install_auto_connect, install_game_start
+        install_game_start(og.app)
+        try:
+            install_auto_connect()
+        except Exception:
+            pass
+        self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口
 
     @Slot(object, object)
     def show_result(self, frame, text):
@@ -60,4 +68,5 @@ class Preview(QObject):
             result.setReadOnly(True)
             result.setPlainText(text)
             layout.addWidget(result, 1)
+        attach_pending_entry(layout)
         dialog.show()
