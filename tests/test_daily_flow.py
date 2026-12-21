@@ -517,6 +517,142 @@ class DailyFlowTests(unittest.TestCase):
                     observation = emit.call_args.args[1]
                     self.assertTrue(all(item.value == 'not_authorized' for item in observation.items))
 
+    def timed(self, timeout, modules=None, clock=None, task=None, manager=None):
+        clock = clock if clock is not None else [100.0]
+        modules = modules if modules is not None else [FakeModule()]
+        config = {'自动执行授权': True}
+        if timeout is not MISSING:
+            config['总超时（秒）'] = timeout
+        report = DailyOrchestrator(task or SimpleNamespace(), modules, self.gateway, config=config,
+                                   lease_manager=manager or self.manager, clock=lambda: clock[0]).run()
+        return report, modules
+
+    def test_invalid_total_timeout_refused_before_lease(self):
+        invalid = ('bad', '600s', '', '  ', 'nan', 'NaN', 'inf', '-inf', 'Infinity', '1e400', '-1e400',
+                   float('nan'), float('inf'), float('-inf'), -1, -0.5, '-1', True, False,
+                   10 ** 400, -10 ** 400, 10 ** 5000, '9' * 5000, None, [600], {'s': 600}, b'600')
+        for value in invalid:
+            big = type(value) is int and abs(value) > 10 ** 9 or isinstance(value, str) and len(value) > 16
+            with self.subTest(value=f'{type(value).__name__}（超长）' if big else value):  # 超长整数 repr 会报错。
+                manager = CountingLeaseManager()
+                before = self.snapshot()
+                self.gateway.deadline = 'untouched'
+                try:
+                    report, modules = self.timed(value, [FakeModule('a', 'A', 10), FakeModule('b', 'B', 20)],
+                                                 manager=manager)
+                except Exception as error:  # 配置错误不得变成未处理异常。
+                    self.fail(f'未处理异常：{error!r}')
+                self.assertEqual([m.calls for m in modules], [0, 0])
+                self.assertEqual(manager.acquired, 0)
+                self.assertEqual(self.gateway.deadline, 'untouched')
+                self.assertEqual(report.overall_status, 'failed')
+                self.assertIn('总超时（秒）', report.notes[0])
+                self.assertIn('无效', report.notes[0])
+                self.assertEqual([r.status for r in report.modules], [ModuleStatus.PENDING] * 2)
+                self.assertTrue(all('总超时' in r.note for r in report.modules))
+                self.assertEqual(self.snapshot(), before)
+
+    def test_invalid_timeout_keeps_existing_pending_record(self):
+        self.journal.legacy_path.write_text('old pending', encoding='utf8')
+        report, modules = self.timed('nan')
+        self.assertEqual(modules[0].calls, 0)
+        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
+        self.assertTrue(report.pending)  # 已有记录照旧提示待核验，不被配置错误掩盖。
+
+    def test_valid_total_timeout_values_and_zero_convention(self):
+        for value, deadline in ((600, 700.0), (600.0, 700.0), (1, 101.0), (1.5, 101.5), ('600', 700.0),
+                                (' 600 ', 700.0), ('1.5', 101.5), ('1e3', 1100.0), (3600, 3700.0)):
+            with self.subTest(value=value):
+                seen = []
+                module = FakeModule()
+                module.run = lambda task, lease, gateway, m=module: (
+                    seen.append(gateway.deadline) or FakeModule.run(m, task, lease, gateway))
+                report, _ = self.timed(value, [module])
+                self.assertEqual(seen, [deadline])
+                self.assertEqual(report.overall_status, 'completed')
+        for value in (MISSING, 0, 0.0, -0.0, '0', '0.0'):
+            with self.subTest(value=value):
+                seen = []
+                module = FakeModule()
+                module.run = lambda task, lease, gateway, m=module: (
+                    seen.append(gateway.deadline) or FakeModule.run(m, task, lease, gateway))
+                report, _ = self.timed(value, [module])
+                self.assertEqual(seen, [None])  # 缺省与零值：不设整轮时限（原约定）。
+                self.assertEqual(report.overall_status, 'completed')
+
+    def test_total_timeout_stops_following_modules_on_simulated_clock(self):
+        clock = [0.0]
+
+        class Slow(FakeModule):
+            def run(self, task, lease, gateway):
+                clock[0] += 400
+                return super().run(task, lease, gateway)
+
+        modules = [Slow('a', 'A', 10), Slow('b', 'B', 20), Slow('c', 'C', 30)]
+        report, _ = self.timed('600', modules, clock)
+        self.assertEqual([m.calls for m in modules], [1, 1, 0])
+        self.assertEqual(report.overall_status, 'timed_out')
+        self.assertEqual(report.modules[-1].status, ModuleStatus.PENDING)
+        self.assertIn('超过总超时', report.modules[-1].note)
+
+    def test_resume_keeps_round_deadline_and_pending_record(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS, blocked
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+        clock = [0.0]
+        seen = []
+
+        class Popup(FakeModule):
+            def run(self, task, lease, gateway):
+                seen.append(gateway.deadline)
+                if not seen[1:]:
+                    self.calls += 1
+                    clock[0] = 100.0
+                    raise blocked('所选窗口不在前台，已停止输入。')
+                return super().run(task, lease, gateway)
+
+        def wait(lease, gateway):
+            clock[0] = 200.0
+            return True
+
+        module = Popup()
+        report, _ = self.timed(600, [module], clock, SimpleNamespace(wait_window_ready=wait))
+        self.assertEqual((module.calls, report.overall_status), (2, 'completed'))
+        self.assertEqual(seen, [600.0, 600.0])  # 恢复后不按新时刻重算整轮截止时间。
+
+        # 恢复等待越过整轮时限：停止，不再重进。
+        clock[0], seen[:] = 0.0, []
+
+        def late(lease, gateway):
+            clock[0] = 700.0
+            return True
+
+        module = Popup()
+        report, _ = self.timed(600, [module], clock, SimpleNamespace(wait_window_ready=late))
+        self.assertEqual((module.calls, seen), (1, [600.0]))
+        self.assertNotEqual(report.overall_status, 'completed')
+
+        # 已发出领取留下待核验记录：不恢复，记录原样保留。
+        clock[0] = 0.0
+        driver = Driver()
+
+        class Sent(FakeModule):
+            def run(self, task, lease, gateway):
+                self.calls += 1
+                gateway.dispatch(ActionPlan('m', 'claim', 'HOME', 'claim', '领取', mutating=True), lease,
+                                 driver=driver, observe_fresh=lambda: (SimpleNamespace(page='HOME'), ()),
+                                 target_ok=lambda *_: True)
+                raise blocked('所选窗口不在前台，已停止输入。')
+
+        module = Sent()
+        report, _ = self.timed(600, [module], clock, SimpleNamespace(wait_window_ready=wait))
+        record = self.journal.path.read_bytes()
+        self.assertEqual((module.calls, len(driver.calls)), (1, 1))
+        self.assertTrue(report.pending)
+        report, _ = self.timed(600, [FakeModule()], clock, SimpleNamespace(wait_window_ready=wait))
+        self.assertEqual(report.overall_status, 'uncertain')
+        self.assertEqual(self.journal.path.read_bytes(), record)
+
     def test_report_schema_observation_and_save(self):
         report = DailyReport.create()
         report.modules.append(ModuleResult('estate', ModuleStatus.COMPLETED, '城市地产',
