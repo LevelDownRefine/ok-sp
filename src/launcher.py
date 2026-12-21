@@ -210,13 +210,13 @@ def connect_task():
             stable_since = time.monotonic()
         if current and (running or time.monotonic() - stable_since >= 8):
             config = connect_game()
-            install_task_entry()
+            install_task_entry(already_running=running)
             return config
         time.sleep(1)
     raise RuntimeError("等待白银之城窗口超时，未重复点击启动器")
 
 
-def enter_game(interaction, task):
+def enter_game(interaction, task, *, already_running):
     from src.child_session_runtime import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
@@ -224,6 +224,7 @@ def enter_game(interaction, task):
         _title_entry_snapshot,
     )
 
+    from src.daily_flow.frame_gate import FrameGate
     from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
     driver = interaction.foreground_input()
@@ -234,9 +235,16 @@ def enter_game(interaction, task):
         retry_at = 0
         paused = False
 
+        gate = FrameGate()
+
+        def next_frame():
+            return gate.accept(
+                task.next_frame(), task.executor, client_size=driver.size
+            )
+
         def guard():
             driver.check()
-            if not _title_entry_snapshot(task.next_frame(), task):
+            if not _title_entry_snapshot(next_frame(), task):
                 raise RuntimeError("登录画面已变化，取消点击")
 
         while time.monotonic() < deadline:
@@ -253,8 +261,13 @@ def enter_game(interaction, task):
                 paused = False
                 task.sleep(3)
                 continue
-            frame = task.next_frame()
-            page = _task_start_page(frame, task) if frame is not None else None
+            frame = next_frame()
+            # 游戏已运行时，仅在标题页进入登录流程。
+            if already_running:
+                if not _title_entry_snapshot(frame, task):
+                    return
+                already_running = False
+            page = _task_start_page(frame, task)
             if page and page == previous:
                 driver.check()
                 task.log_info(f"已确认游戏页面 {page}")
@@ -269,7 +282,7 @@ def enter_game(interaction, task):
                 task.log_info("识别到标题页，等待 3 秒复核")
                 task.sleep(3)
                 driver.check()
-                if not _title_entry_snapshot(task.next_frame(), task):
+                if not _title_entry_snapshot(next_frame(), task):
                     continue
                 driver.click_client("title_entry", TITLE_ENTRY_CENTER, guard)
                 attempts += 1
@@ -283,7 +296,7 @@ def enter_game(interaction, task):
             monitors.remove(driver)
 
 
-def install_task_entry():
+def install_task_entry(*, already_running):
     from ok.task.TaskExecutor import TaskExecutor
     from src.child_session_runtime import _task_needs_title_entry
     from src.windows import focus_game
@@ -302,7 +315,7 @@ def install_task_entry():
         hwnd = interaction.capture.hwnd_window.hwnd
         task.log_info(f"游戏截图已连接，切换前台 hwnd={hwnd}")
         focus_game(hwnd)
-        enter_game(interaction, task)
+        enter_game(interaction, task, already_running=already_running)
 
     TaskExecutor._prepare_task_for_run = prepare
 

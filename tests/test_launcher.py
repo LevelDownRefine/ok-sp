@@ -6,6 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, call, patch
 
+import numpy as np
+
 from src import child_session_agent as agent
 from src import launcher
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
@@ -89,10 +91,37 @@ class LauncherTests(unittest.TestCase):
                 agent._click_launcher_button(7, point)
             user32.mouse_event.assert_not_called()
 
+    def test_running_game_skips_login_outside_title_screen(self):
+        task, interaction = Mock(), Mock()
+        driver = interaction.foreground_input.return_value
+        driver.size = (2560, 1440)
+        driver.hwnd_window.visible_monitors = [driver]
+        task.executor._last_frame_time = 1
+        task.next_frame.return_value = np.zeros((1440, 2560, 3), np.uint8)
+        with (
+            patch(
+                "src.child_session_runtime._title_entry_snapshot", return_value=False
+            ) as title,
+            patch("src.child_session_runtime._task_start_page") as home,
+        ):
+            launcher.enter_game(interaction, task, already_running=True)
+        self.assertEqual(title.call_args.args[0].shape[:2], (1080, 1920))
+        home.assert_not_called()
+        driver.click_client.assert_not_called()
+        task.sleep.assert_not_called()
+
     def test_login_recovers_focus_retries_title_and_confirms_home(self):
         task, interaction = Mock(), Mock()
         driver = interaction.foreground_input.return_value
         driver.hwnd_window.visible_monitors = [driver]
+        driver.size = (1280, 720)
+        task.executor._last_frame_time = 0
+
+        def capture():
+            task.executor._last_frame_time += 1
+            return np.zeros((720, 1280, 3), np.uint8)
+
+        task.next_frame.side_effect = capture
         driver.click_client.side_effect = lambda action, point, guard: guard()
         driver.check.side_effect = chain(
             [WindowTemporarilyBlocked("focus")], repeat(None)
@@ -103,12 +132,17 @@ class LauncherTests(unittest.TestCase):
 
         with (
             patch.object(launcher.time, "monotonic", side_effect=elapsed),
-            patch("src.child_session_runtime._title_entry_snapshot", return_value=True),
+            patch(
+                "src.child_session_runtime._title_entry_snapshot", return_value=True
+            ) as title,
             patch(
                 "src.child_session_runtime._task_start_page",
                 side_effect=lambda *_: "reward_home" if elapsed() >= 35 else None,
-            ),
+            ) as home,
         ):
-            launcher.enter_game(interaction, task)
+            launcher.enter_game(interaction, task, already_running=False)
+        for check in (title, home):
+            for args, _ in check.call_args_list:
+                self.assertEqual(args[0].shape[:2], (1080, 1920))
         self.assertEqual(driver.click_client.call_count, 2)
         self.assertEqual(driver.hwnd_window.visible_monitors, [])

@@ -31,9 +31,9 @@ class EstateRun:
         self.before = None
         self.notes = []
 
-    def _send(self, action, expected, now, *, timeout=10):
+    def _send(self, action, expected, now):
         self.expected = expected
-        self.deadline = now + timeout
+        self.deadline = now + 10
         self.session.last = None
         return action
 
@@ -84,7 +84,7 @@ class EstateRun:
         if stable == MENU:
             return self._send(CITY, CITY, now)
         if stable == CITY:
-            return self._send("地产", ESTATE, now, timeout=30)
+            return self._send('地产', ESTATE, now)
 
         if self.pending == BONUS:
             old = self.before
