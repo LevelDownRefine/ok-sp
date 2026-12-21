@@ -1,21 +1,18 @@
 from pathlib import Path
 
-from src.config import apply_first_run_defaults, configure_app, startup_config
+from src.config import startup_config
 
 
 def create_app(config):
     """创建 OK 实例并在启动前准备子会话设备。"""
     from src.windows import install_startup_patches
     install_startup_patches(config)
-    first_run = configure_app(config)
 
     import ok
     app = ok.OK(config)
     if config.get('child_session'):
         from src.child_session_runtime import prepare_device_manager
         prepare_device_manager(app.device_manager)
-    if first_run:
-        apply_first_run_defaults(app)
     return app
 
 

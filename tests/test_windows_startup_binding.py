@@ -52,6 +52,33 @@ class WindowsStartupBindingTest(unittest.TestCase):
         finally:
             os.chdir(Path(__file__).resolve().parent.parent)
 
+    def test_first_run_defaults_preserve_saved_choices(self):
+        from tempfile import TemporaryDirectory
+        from ok.util.GlobalConfig import (
+            CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT, GlobalConfig, register_basic_options,
+        )
+        from ok.util.config import Config
+        from src.config import startup_config
+
+        with TemporaryDirectory() as folder, patch.object(Config, 'config_folder', folder), \
+             patch.object(sys, 'argv', ['main.py']), patch.dict(os.environ, OK_SP_GAME_EXE=''), \
+             patch('os.chdir'), patch('pyappify.is_package_install', return_value=False), \
+             patch('ok.ui.qt.common.config.cfg', Mock(path=folder)):
+            def load():
+                config = startup_config(Path(main.__file__))
+                return register_basic_options(GlobalConfig(config['global_configs']))
+
+            options = load()
+            self.assertEqual(options['Start/Stop'], 'None')
+            self.assertFalse(options['Auto Resize Game Window'])
+            self.assertFalse(options[CREATE_DESKTOP_SHORTCUT])
+            self.assertFalse(options[CREATE_START_MENU_SHORTCUT])
+            options['Start/Stop'] = 'F10'
+            options[CREATE_DESKTOP_SHORTCUT] = True
+            saved = load()
+            self.assertEqual(saved['Start/Stop'], 'F10')
+            self.assertTrue(saved[CREATE_DESKTOP_SHORTCUT])
+
     def test_tools_still_uses_choose(self):
         try:
             with patch.object(sys, "argv", ["main.py", "--tools"]), \

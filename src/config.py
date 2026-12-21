@@ -173,44 +173,31 @@ def startup_config(script: Path) -> dict | None:
             config = game_config()
         if config:
             register_tasks(config, combat=combat, activities=activities)
-    return config
+    if not config:
+        return None
 
-
-def configure_app(config: dict) -> bool:
-    """为当前配置注册全局选项并设置首次运行语言。
-
-    Args:
-        config: 传给 OK 的配置，原地更新。
-
-    Returns:
-        是否首次运行。必须在 OK 创建基础配置文件之前判断。
-    """
     from ok import ConfigOption
-    from ok.util.GlobalConfig import basic_options
     from ok.ui.qt.common.config import cfg, Language
+    from ok.util.GlobalConfig import (
+        CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT, create_basic_options,
+    )
 
-    config['global_configs'] = [ConfigOption(
+    if not Path(cfg.path).exists():
+        cfg.set_language(Language.CHINESE_SIMPLIFIED)
+
+    basic = create_basic_options()
+    basic.default_config.update({
+        'Start/Stop': 'None',
+        'Auto Resize Game Window': False,
+        CREATE_DESKTOP_SHORTCUT: False,
+        CREATE_START_MENU_SHORTCUT: False,
+    })
+    advanced = ConfigOption(
         '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2},
         description='重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
         config_type={'红藤重试次数': {'min': 1, 'max': 5},
                      '红藤重新识别次数': {'min': 1, 'max': 5},
                      '红藤重试间隔（秒）': {'min': 1, 'max': 5}},
-    )]
-    if not Path(cfg.path).exists():
-        cfg.set_language(Language.CHINESE_SIMPLIFIED)
-    return not Path(config['config_folder'], basic_options.name + '.json').exists()
-
-
-def apply_first_run_defaults(app) -> None:
-    """仅在首次运行时设置快捷键、窗口大小和快捷方式选项。
-
-    Args:
-        app: 已初始化全局配置的 OK 实例。
-    """
-    from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
-
-    options = app.global_config.get_config(basic_options)
-    options['Start/Stop'] = 'None'
-    options['Auto Resize Game Window'] = False
-    options[CREATE_DESKTOP_SHORTCUT] = False
-    options[CREATE_START_MENU_SHORTCUT] = False
+    )
+    config['global_configs'] = [advanced, basic]
+    return config
