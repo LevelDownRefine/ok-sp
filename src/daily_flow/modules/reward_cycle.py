@@ -33,6 +33,11 @@ class FlowError(RuntimeError):
     pass
 
 
+class UnstableEvidence(FlowError):
+    """stable() 用完复核次数仍未取得连续两帧一致的预期页面。文字与 FlowError 相同，
+    只供调用方按类型识别（#89），不改变任何模块的说明。"""
+
+
 class DriverProbe:
     """只记是否进入过输入驱动；pending 与 send 原样转交，不改网关和驱动的约定。"""
 
@@ -189,8 +194,8 @@ class RewardModule:
                     previous = None
                 task.sleep(.15)
             if not staged:
-                raise FlowError('未取得连续一致的页面证据')
-            raise FlowError('预期页面持续出现但读数不稳定' if matched == budget else
+                raise UnstableEvidence('未取得连续一致的页面证据')
+            raise UnstableEvidence('预期页面持续出现但读数不稳定' if matched == budget else
                             '预期页面闪现但未连续两帧一致' if matched else
                             '预期页面状态变化，与提交前确认不一致' if other and on_same == other else
                             '页面已识别但不是预期页面' if other else '持续未识别页面')

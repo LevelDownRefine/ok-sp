@@ -1,6 +1,6 @@
 """只处理漫游页可见的满进度任务和亮起的足迹礼盒。"""
 from src.daily import DONE, READY, TIERS, TODO, Word, _list_tasks, words_from_boxes
-from src.daily_flow.modules.reward_ui import ROAM, Snapshot, Target
+from src.daily_flow.modules.reward_ui import OVERLAY, ROAM, UNKNOWN, Snapshot, Target
 from src.daily_flow.modules.pc_ui import TODO_TRAINING, _red, page
 from src.daily_flow.modules.reward_cycle import RewardModule
 
@@ -121,6 +121,148 @@ def _full_receipt(before, after):
             and old[count] == new[0] and new[0].state in (TODO, READY))
 
 
+# 领取后核验的证据分类（#89）。只记数量、差额和原因，不记任务名、画面或识别文字。
+ARRIVED = 'arrived'
+REASONS = {
+    'unknown': '未识别页面',
+    'overlay': '奖励弹层',
+    'other': '其他页面',
+    'format': '漫游读数格式不符',
+    'unchanged': '漫游页与领取前相同',
+    'tier': '礼盒档位状态不合法',
+    'row_value': '剩余行奖励读数变化',
+    'target': '目标行仍在',
+    'not_increased': '目标行已消失但足迹未增加',
+    'counting': '足迹增加未达已消失行合计，可能仍在计数动画',
+    'excess': '足迹增加超过已消失行合计',
+    'full': '足迹已满，列表变化未确认',
+    'list': '领取礼盒后足迹或任务列表变化',
+    'gift': '目标礼盒仍可领或未勾选',
+    ARRIVED: '符合到账条件',
+}
+
+
+def _tiers_legal(total, gifts, done):
+    # 与 read_roam 一致：不超过足迹的档位必须恰好可领或已领，其余锁定。
+    gifts, done = set(gifts), set(done)
+    return not gifts & done and gifts | done == {t for t in TIERS if t <= total}
+
+
+def receipt_evidence(before, after):
+    """领取后单帧证据：返回 (原因代码, 差额说明)。只有 ARRIVED 可作为到账依据。"""
+    if after.page != ROAM:
+        return ('unknown' if after.page == UNKNOWN else 'overlay' if after.page == OVERLAY
+                else 'other'), ''
+    if before.page != ROAM or any(len(v.payload) not in (4, 5) for v in (before, after)):
+        return 'format', ''
+    total, rows, gifts, done = before.payload[:4]
+    new_total, new_rows, new_gifts, new_done = after.payload[:4]
+    detail = f'足迹差额 {new_total-total:+d}'
+    if after.payload == before.payload:
+        return 'unchanged', detail
+    if not _tiers_legal(new_total, new_gifts, new_done):
+        return 'tier', detail
+    if rows:
+        remaining = dict(new_rows)
+        removed = [row for row in rows if row[0] not in remaining]
+        expected = sum(v for _, v in removed)
+        detail += f'，消失 {len(removed)} 行合计 +{expected}'
+        if new_total == total:
+            if _full_receipt(before.payload, after.payload):
+                return ARRIVED, detail
+            return ('full' if total >= max(TIERS) else 'target' if rows[0] not in removed
+                    else 'not_increased'), detail
+        if any(name in remaining and remaining[name] != value for name, value in rows):
+            return 'row_value', detail
+        if rows[0] not in removed:
+            return 'target', detail
+        if new_total <= total:
+            # 与原判定一致：足迹必须增加，不能靠合计为零或负数的行抵消。
+            return 'not_increased', detail
+        if new_total < total + expected:
+            return ('counting' if new_total > total else 'not_increased'), detail
+        if new_total > total + expected:
+            return 'excess', detail
+        if set(done) != set(new_done) or not set(gifts) <= set(new_gifts):
+            return 'tier', detail
+        return ARRIVED, detail
+    if not gifts:
+        return 'unchanged', detail
+    if new_rows or total != new_total:
+        return 'list', detail
+    if gifts[0] not in new_done:
+        return ('gift' if gifts[0] in new_gifts else 'tier'), detail
+    if (set(done) <= set(new_done) and set(new_gifts) < set(gifts)
+            and set(new_gifts) | set(new_done) == set(gifts) | set(done)):
+        return ARRIVED, detail
+    return 'tier', detail
+
+
+class ReceiptWatch:
+    """逐帧记录领取后的证据分类，用于说明为何未能确认；不参与到账判断。
+
+    礼盒领取分两段：先等奖励弹层或到账，关闭弹层后再等到账。两段分别计数。"""
+
+    def __init__(self, before, *, overlay=False):
+        self.before = before
+        self.overlay = overlay  # 本次领取是否接受奖励弹层（礼盒）
+        self.opened = None      # 弹层已关闭时，关闭前一段的计数
+        self._reset()
+
+    def _reset(self):
+        self.counts = {}
+        self.previous = None    # 上一帧符合到账条件的画面
+        self.unstable = 0       # 相邻两帧都符合条件但画面不一致的次数
+        self.parts = set()
+        self.last = None        # 最后一帧不符合条件的漫游页 (代码, 差额)
+
+    def closed(self):
+        """已按一次关闭弹层：此后的帧另起一段计数。"""
+        self.opened = self.counts
+        self._reset()
+
+    def see(self, view):
+        code, detail = receipt_evidence(self.before, view)
+        self.counts[code] = self.counts.get(code, 0) + 1
+        if code == ARRIVED:
+            if self.previous is not None and self.previous != view:
+                self.unstable += 1
+                self.parts.add('读数' if self.previous.payload != view.payload else '目标位置')
+            self.previous = view
+            return
+        self.previous = None
+        if view.page == ROAM:
+            self.last = code, detail
+
+    @staticmethod
+    def _seen(counts):
+        frames = sum(counts.values())
+        return frames, '，'.join(f'{REASONS[code]} {count} 帧' for code, count in counts.items())
+
+    def reason(self):
+        frames, seen = self._seen(self.counts)
+        if self.opened is None:
+            text = f'漫游领取后复核 {frames} 帧未确认到账（{seen}）'
+        else:
+            before, opened = self._seen(self.opened)
+            text = (f'漫游领取后弹层已关闭（关闭前复核 {before} 帧：{opened}）；'
+                    f'关闭后复核 {frames} 帧未确认到账（{seen}）')
+        arrived = self.counts.get(ARRIVED, 0)
+        if arrived and self.unstable:
+            parts = '、'.join(sorted(self.parts))
+            text += f'：已符合到账条件但画面不稳定，相邻新帧{parts}不一致 {self.unstable} 次'
+        elif arrived:
+            text += '：已符合到账条件但未连续两帧出现，画面不稳定'
+        elif self.overlay and self.opened is None and self.counts.get('overlay'):
+            text += '：领取弹层未稳定，未连续两帧一致或缺少关闭按钮，未关闭'
+        elif self.last:
+            code, detail = self.last
+            text += f'：核验条件不符，最后一帧漫游页为{REASONS[code]}' + (f'（{detail}）' if detail else '')
+        else:
+            text += '：核验条件不符，未见可识别的漫游页'
+        return text
+
+
 class RoamModule(RewardModule):
     module_id, title, config_key, order = 'roam', '城中漫游/足迹', '城中漫游/足迹', 40
     mode, page = 'roam', ROAM
@@ -128,19 +270,5 @@ class RoamModule(RewardModule):
 
     @staticmethod
     def verified(before, after):
-        if before.page != ROAM or after.page != ROAM or any(len(v.payload) not in (4, 5) for v in (before, after)):
-            return False
-        total, rows, gifts, done = before.payload[:4]
-        new_total, new_rows, new_gifts, new_done = after.payload[:4]
-        if rows:
-            if new_total == total:
-                return _full_receipt(before.payload, after.payload)
-            remaining = dict(new_rows)
-            if any(name in remaining and remaining[name] != value for name, value in rows):
-                return False
-            removed = [row for row in rows if row[0] not in remaining]
-            return (rows[0] in removed and total < new_total == total + sum(v for _, v in removed)
-                    and set(done) == set(new_done) and set(gifts) <= set(new_gifts))
-        return (bool(gifts) and not new_rows and total == new_total and gifts[0] in new_done
-                and set(done) <= set(new_done) and set(new_gifts) < set(gifts)
-                and set(new_gifts) | set(new_done) == set(gifts) | set(done))
+        # 足迹增量等于已消失行合计、目标行已消失、礼盒档位合法；足迹已满时走列表变化分支。
+        return receipt_evidence(before, after)[0] == ARRIVED

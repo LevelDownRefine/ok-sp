@@ -2,9 +2,10 @@
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
-from src.daily_flow.modules.reward_cycle import FlowError
+from src.daily_flow.modules.reward_cycle import FlowError, UnstableEvidence
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
+from src.daily_flow.modules.roam import ReceiptWatch
 from src.daily_flow.modules.signin import READY, DONE
 
 
@@ -41,17 +42,36 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         send(view, key)
         return stable(lambda v: v.page in pages, budget=52)
 
-    def claim(view, key, confirmed, *, overlay=True):
+    def claim(view, key, confirmed, *, overlay=True, watch=None):
         receipt = send(view, key, claim=True)
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
         def is_result(v):
             return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
                     or confirmed(v))
-        result = stable(is_result, budget=230 if key == 'calendar_claim' else 44)
-        if result.page == OVERLAY:
-            send(result, CLOSE, continuation=receipt.token)
-            result = stable(confirmed, budget=44)
+        wait_result, wait_confirmed = is_result, confirmed
+        if watch is not None:
+            # 只旁听每帧的证据分类，判定仍由 confirmed 与连续两帧一致决定（#89）。
+            def observed(predicate):
+                def check_view(v):
+                    watch.see(v)
+                    return predicate(v)
+                return check_view
+            wait_result, wait_confirmed = observed(is_result), observed(confirmed)
+        try:
+            result = stable(wait_result, budget=230 if key == 'calendar_claim' else 44)
+            if result.page == OVERLAY:
+                send(result, CLOSE, continuation=receipt.token)
+                if watch is not None:
+                    watch.closed()
+                result = stable(wait_confirmed, budget=44)
+        except UnstableEvidence as error:
+            # 待核验记录原样保留；只把笼统的未确认换成具体原因，不重试、不换目标。
+            if watch is None:
+                raise
+            reason = watch.reason()
+            task.info_set('漫游复核', reason)
+            raise FlowError(reason) from error
         check()
         gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
         counts.verified += 1
@@ -175,7 +195,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 raise FlowError('目标已操作，本轮不再领取')
             submitted.add(identity)
             before = current
-            current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows)
+            current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows,
+                            watch=ReceiptWatch(before, overlay=not rows))
             # 一次点击可能领取多行或多档，所有已核验消失的目标都防重。
             remaining = dict(current.payload[1])
             submitted.update('row:'+name for name, _ in rows if name not in remaining)
