@@ -35,18 +35,82 @@ SINGLE = '允许无计时单目标（0/1）'
 SINGLE_MARKS = ('single_active', 'single_active_alt', 'single_done', 'single_done_alt')
 PARRY_MARKS = ('combat_parry_bright', 'combat_parry_dark')
 PARRY_PARTS = ('combat_parry_icon', 'combat_parry_text')
+DODGE_PARTS = ('combat_dodge_key', 'combat_dodge_text')
+# 中央提示淡入时先以约 0.8 倍出现，数帧内放大到原尺寸（#76 录像逐帧测得）。按键与字样须在同一比例下命中。
+PROMPT_SCALES = (1.0, .95, .9, .85, .8)
+
+
+def _scaled(hit):
+    return getattr(hit, 'scaled', False) is True
+
+
+def _center_prompt(hit, parts, key_box, text_box, key_threshold, text_threshold):
+    """中央按键在上、动作字样在下，水平居中对齐。任一部件单独出现都不算提示。
+
+    只有声明 scaled 的 hit（frame_hit）才做多比例匹配；旅馆选门等其他调用方仍只匹配原尺寸。
+    """
+    for scale in PROMPT_SCALES if _scaled(hit) else (1.0,):
+        extra = {} if scale == 1.0 else {'scale': scale}
+        key = hit(parts[0], *key_box, threshold=key_threshold, **extra)
+        if not key:
+            continue
+        text = hit(parts[1], *text_box, threshold=text_threshold, **extra)
+        if text and abs(key[0]-text[0]) <= 5 and 22 <= text[1]-key[1] <= 37:
+            return True
+    return False
 
 
 def center_parry(hit):
     # 仅匹配固定的鼠标右键图标和下方文字，避开两者之间的角色衣服或火光。
-    icon = hit(PARRY_PARTS[0], 947, 689, 973, 721, threshold=.90)
-    if icon:
-        text = hit(PARRY_PARTS[1], 940, 723, 981, 751, threshold=.75)
-        if text and abs(icon[0]-text[0]) <= 5 and 22 <= text[1]-icon[1] <= 37:
-            return True
+    # 战斗循环（frame_hit）：字样在火光和淡入中常只有 0.55～0.75，非提示画面录像最高约 0.34，
+    # 故字样门槛取 0.60，图标仍须 0.90。旅馆选门等原尺寸调用方保持修改前的区域和 0.75 门槛。
+    text = ((940, 720, 981, 751), .60) if _scaled(hit) else ((940, 723, 981, 751), .75)
+    if _center_prompt(hit, PARRY_PARTS, (947, 689, 973, 721), text[0], .90, text[1]):
+        return True
     # 保留旧包中已确认的、同时包含图标和文字的亮底和暗底模板。
     return any(hit(name, 920, 668, 1001, 770, threshold=threshold)
                for name, threshold in zip(PARRY_MARKS, (.94, .88)))
+
+
+def center_dodge(hit):
+    # 中央「Shift」键帽与下方「闪避」。常驻说明「闪避 [Shift]」在右侧 HUD、字样在键帽左侧，
+    # 靠中央搜索区和「字样在下方」排除。居中出现「键帽在上、闪避在下」的其他界面（如教程）会被误认，未验证。
+    # 非提示画面录像中键帽最高约 0.47、字样约 0.49。只在战斗循环（frame_hit）中启用，旅馆选门不参与。
+    return _scaled(hit) and _center_prompt(hit, DODGE_PARTS, (922, 686, 998, 724), (936, 721, 985, 750), .80, .60)
+
+
+def frame_hit(frame, features):
+    """run_combat 与回放共用的局部匹配。scale 仅供中央提示的淡入缩放，仍交给 OK 的 find_feature。"""
+    from src.daily_flow.template_match import Feature, unique_hit, valid_point
+
+    def hit(name, x, y, r, b, threshold=.90, scale=1.0):
+        feature = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
+        if scale == 1.0:
+            return unique_hit(frame, features, feature, threshold)
+        if scale not in PROMPT_SCALES or not features.check_size(frame) or not features.feature_exists(feature.name):
+            return None
+        import cv2
+        template = cv2.resize(features.feature_dict[feature.name].mat, None, fx=scale, fy=scale,
+                              interpolation=cv2.INTER_AREA)
+        h, w = frame.shape[:2]
+        if (template.shape[0] > (b-y)*h/1080 or template.shape[1] > (r-x)*w/1920
+                or max(v[0] for v in cv2.meanStdDev(template)[1]) < 5):
+            raise RuntimeError('无效视觉模板')
+        hits = features.find_feature(frame, feature.name, threshold=threshold, x=x/1920, y=y/1080,
+                                     to_x=r/1920, to_y=b/1080, limit=2, template=template) or ()
+        # 与 unique_hit 相同：同一区域多处命中属于冲突画面，越界命中不算。
+        if len(hits) > 1:
+            raise RuntimeError('视觉目标存在多个匹配')
+        if not hits:
+            return None
+        box = hits[0]
+        if (box.width <= 0 or box.height <= 0 or not (x*w/1920 <= box.x and box.x+box.width <= r*w/1920
+                                                         and y*h/1080 <= box.y and box.y+box.height <= b*h/1080)):
+            return None
+        point = (round((box.x+box.width/2)*1920/w), round((box.y+box.height/2)*1080/h))
+        return point if valid_point(point) else None
+    hit.scaled = True
+    return hit
 
 
 def _timed_objective(hit):
@@ -125,16 +189,19 @@ class Player:
 
         # 同步平移的两种 HUD 布局。右侧说明只能证明所处场景。
         lock_hint = right('lock_hint', (1780, 528, 1859, 571), .76)
-        center = (getattr(task, 'config', {}).get(OPTIONAL['parry']) is True and center_parry(hit))
-        if not (center or right('shift', (1767, 614, 1856, 655), .67)
+        config = getattr(task, 'config', {})
+        center = config.get(OPTIONAL['parry']) is True and center_parry(hit)
+        center_shift = config.get(OPTIONAL['dodge']) is True and center_dodge(hit)
+        if not (center or center_shift or right('shift', (1767, 614, 1856, 655), .67)
                 or right('shift_key', (1789, 608, 1860, 660), .80)
                 or right('guard_hint', (1780, 568, 1859, 616), .73)
                 or lock_hint):
             return unknown
         parry, dodge = (bool(name in self.prompts and find(name+'_prompt', *self.prompts[name], .94))
                          for name in ('parry', 'dodge'))
-        # 简化模式时缓：必须是居中鼠标右键图案和「化解」提示。背景闪光不参与判断。
+        # 简化模式时缓：必须是居中鼠标右键图案和「化解」，或居中 Shift 键帽和「闪避」。背景闪光不参与判断。
         parry |= center
+        dodge |= center_shift
         if parry and dodge:
             return unknown
         e = right('e_lit', (1775, 834, 1844, 909), .77)
@@ -156,6 +223,9 @@ class Player:
 ATTACK = '左键长按普攻'
 LOCK_ONCE = '开场按一次中键锁敌（请从未锁定开始）'
 OPTIONAL = {'parry': '右键格挡（时缓中央化解提示）', 'dodge': 'Shift 闪避（需本地预警模板）'}
+# 选项名是已保存配置的键，沿用旧名；是否改名由维护者决定。界面说明写清现状。
+DODGE_DESCRIPTION = ('识别画面中央「Shift」键帽与下方「闪避」字样后短按一次 Shift。识别模板已随包提供，'
+                     '无需本地预警模板；如另有本地预警模板，两者任一命中即响应。闪避是否成功未核验。')
 KEYS = {'lock': ('middle', .05), 'parry': ('right', .045), 'dodge': ('shift', .045), 'ultimate_ready': ('q', .05),
         'skill_ready': ('e', .05), 'attack': ('left', .10)}
 
@@ -168,6 +238,10 @@ def prompt_regions(features, config):
             continue
         if name == 'parry' and any(all(features.feature_exists('sp_auto_'+k) for k in group)
                                    for group in (PARRY_PARTS, PARRY_MARKS)):
+            continue
+        # 随包闪避模板齐全时不再要求本地模板；用户自备的本地模板仍会加入，两者任一命中即可。
+        if (name == 'dodge' and not features.feature_exists(key)
+                and all(features.feature_exists('sp_auto_'+k) for k in DODGE_PARTS)):
             continue
         if not features.feature_exists(key):
             raise RuntimeError('缺少已核验的预警模板：'+key)
@@ -256,6 +330,11 @@ class Decision:
                 del self.consumed[flag]
         # 提示每帧都要记录，按 OPTIONAL 顺序优先化解；关闭的选项不留证据。
         # 两种提示同帧出现已在上面按矛盾处理，故一帧至多派发一种。
+        # 相邻帧交替出现两种提示也属矛盾：看到一种时，另一种尚未确认的证据作废。已派发的段落不受影响。
+        for flag, other in (('parry', 'dodge'), ('dodge', 'parry')):
+            record = self.prompts.get(flag)
+            if state.get(other) and record and not record[1]:
+                del self.prompts[flag]
         fire, hold = None, False
         for flag, option in OPTIONAL.items():
             if config.get(option) is not True:
@@ -503,7 +582,6 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     from time import monotonic
     from src.daily_flow.key_runtime import check_key_runtime
     from src.daily_flow.frame_gate import FrameGate
-    from src.daily_flow.template_match import Feature, unique_hit
     gate, decision, evidence = FrameGate(), Decision(), SkillEvidence()
     features = task.executor.feature_set
     player = None
@@ -518,6 +596,8 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
     lost = False
     prompts = 0
     previous_prompt = False
+    dodges = dodge_prompts = 0
+    previous_dodge = False
 
     def guard():
         exit_policy = getattr(task, 'check_exit_policy', None)
@@ -561,9 +641,7 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                 prompts_config = prompt_regions(features, task.config)
                 player = Player(prompts_config, extra_objective=extra_objective, timed_only=hotel)
 
-            def hit(name, x, y, r, b, threshold=.90):
-                feature = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
-                return unique_hit(frame, features, feature, threshold)
+            hit = frame_hit(frame, features)
 
             state = player.step(frame, task, hit)
             guard()
@@ -578,6 +656,10 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     prompts += 1
                     task.info_set('化解提示段数', prompts)
                 previous_prompt = state['parry']
+                if state['dodge'] and not previous_dodge:
+                    dodge_prompts += 1
+                    task.info_set('闪避提示段数', dodge_prompts)
+                previous_dodge = state['dodge']
             options = task.config
             if hotel or not allow_manual_skills:
                 options = dict(options, **{'大招 Q': False, '技能 E': False})
@@ -639,6 +721,9 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
                     if action == 'parry':
                         parries += 1
                         task.info_set('右键派发次数', parries)
+                    elif action == 'dodge':
+                        dodges += 1
+                        task.info_set('Shift 派发次数', dodges)
                 if action != 'attack' or (total == 1 and started):
                     task.info_set('上次操作意图', {'lock': '中键锁敌', 'attack': '左键普攻', 'parry': '右键格挡', 'dodge': 'Shift 闪避',
                                              'ultimate_ready': '大招 Q', 'skill_ready': '技能 E'}[action])
@@ -660,3 +745,5 @@ def run_combat(task, native, lease, journal, *, training=False, extra_objective=
             task.info_set('普攻统计', f'左键按下 {attacks} 次，长按请求 {held_frames} 帧，未核验伤害')
             task.info_set('技能回执', evidence.report())
             task.info_set('格挡统计', f'提示 {prompts} 段，右键派发 {parries} 次，格挡结果未核验')
+            if task.config.get(OPTIONAL['dodge']) is True:
+                task.info_set('闪避统计', f'提示 {dodge_prompts} 段，Shift 派发 {dodges} 次，闪避结果未核验')
