@@ -7,7 +7,7 @@ from ok import Box
 from ok.feature.FeatureSet import TemplateFormatError
 
 from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY, UNKNOWN
-from src.estate_run import REJECT, TITLE, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
+from src.estate_run import REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
 
 # 名称、参考像素搜索区。模板可选，使用者本机保存。
 CROPS = {
@@ -115,15 +115,17 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         if ESTATE not in title and 'sp_estate' not in hits:
             buttons = names(scan(238, 385, 811, 660, 1.4))
             if CITY in title:
-                if ('地产' in buttons or 'estate_city' in hits) and 'estate_menu' not in hits:
+                if 'estate_menu' in hits:
+                    return reject(MARKER)
+                if '地产' in buttons or 'estate_city' in hits:
                     return View(CITY)
-                return reject(TITLE)
+                return reject(ENTRY_MISSING)
             if (CITY in buttons or 'estate_menu' in hits) and {'待办事项', '背包'} <= buttons:
                 return View(MENU)
             found = home()
-            return found if found.page != UNKNOWN else reject(TITLE)
+            return found if found.page != UNKNOWN else reject(TITLE_MISSING)
         if CITY in title or hits & {'estate_hud', 'estate_menu', 'estate_city'}:
-            return reject(TITLE)
+            return reject(MARKER)
 
         def bright(x, y, r, b):
             return int((image[y:b, x:r].min(axis=2) > 214).sum())

@@ -38,6 +38,14 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                      allowed_actions: Iterable[str] | None = None,
                      error_types: tuple[type[BaseException], ...] = (RuntimeError, OSError)) -> EstateCycleResult:
     allowed = None if allowed_actions is None else frozenset(allowed_actions)
+    observe = getattr(flow, 'observe', None)
+    read_page = next_image
+
+    def next_image():
+        # 一键日常与独立入口共用：记下本帧拒绝分类，标题已确认但读数不全时换成 PARTIAL（#90）。
+        view, boxes, logs = read_page()
+        return (observe(view, logs) if callable(observe) else view), boxes, logs
+
     action_count = verified_actions = mutating_dispatched = action_seq = 0
     locked_actions: list[str] = []
     error = ''
@@ -87,8 +95,12 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                 def observe_fresh() -> tuple[Any, Any]:
                     if live:
                         current, fresh, _ = next_image()
+                        checked = getattr(flow, 'checked', None)
+                        if callable(checked):
+                            # 复读帧被拒会中止本轮，tick 不再运行；先记下它的分类再判断。
+                            checked(current, monotonic())
                         if monotonic() > flow.deadline:
-                            raise RuntimeError('点击前页面或目标变化，本次未点击。')
+                            raise RuntimeError('点击前复读超时（超过本步时限），本次未发送。')
                         if action == ESC:
                             if current.page != view.page:
                                 raise RuntimeError('返回前页面变化，本次未发送。')
@@ -123,6 +135,10 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                 )
                 gateway.dispatch(plan, lease, driver=driver, observe_fresh=observe_fresh,
                                  target_ok=target_ok, driver_managed_pending=True)
+                # 驱动已发送：入页计时从这里开始，发送前复读和前台核对不占用等待时间（#90）。
+                dispatched = getattr(flow, 'dispatched', None)
+                if callable(dispatched):
+                    dispatched(action, monotonic())
                 action_count += 1
                 if mutating:
                     mutating_dispatched += 1

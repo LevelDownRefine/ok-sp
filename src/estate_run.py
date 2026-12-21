@@ -6,16 +6,23 @@ BONUS = '可获得奖励'
 INCOME = '当前可领取'
 # 识别拒绝分类（#79）。estate_reader.inspect 在日志里写 REJECT + 分类，只记分类，不记原文或画面。
 REJECT = '未确认 · '
-TITLE, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME = (
-    '标题/冲突', '暗场或收益动画', '可领取/冷却', '可领取/冷却冲突', '里程碑', '计划阶段', '速率证据不足',
-    '画面比例')
-REASONS = (TITLE, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME)
+# #90 把原「标题/冲突」拆为标题证据缺失、仍在城中动向但入口缺失、其他页面标志冲突。
+TITLE_MISSING, ENTRY_MISSING, MARKER = '标题证据缺失', '仍在城中动向但入口缺失', '其他页面标志冲突'
+DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME = (
+    '暗场或收益动画', '可领取/冷却', '可领取/冷却冲突', '里程碑', '计划阶段', '速率证据不足', '画面比例')
+REASONS = (TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME)
 # 标题已确认、未变暗且无收益动画，只是局部读数不全：确认在地产页，但不得领取。
 # 可领取与冷却同时出现属于冲突，不在其中：只读等待，到时限停止输入。
 PAGE_CONFIRMED = frozenset({INCOME_STATE, MILESTONE, PLAN, RATE})
 # 已确认地产页、读数不全时的占位。inspect 的地产读数总带可领取或冷却，不会等于它。
 PARTIAL = View(ESTATE)
 PARTIAL_FRAMES, PARTIAL_SECONDS = 6, 4.0  # 已到地产但读数不全时的只读复核上限
+# 入页计时从地产点击成功派发起算（#90）：10 秒后最多追加 3 轮、每轮 5 秒只读复核，合计 25 秒。
+# 时长为任务卡建议值，尚无实机结论；另受一键日常总时限约束。
+ENTRY_SECONDS, EXTRA_ROUNDS, ROUND_SECONDS = 10, 3, 5.0
+ENTRY_TOTAL = ENTRY_SECONDS + EXTRA_ROUNDS * ROUND_SECONDS
+# 互斥标志连续两帧以上（稳定冲突）时不追加复核：到 10 秒即停止输入。单帧过渡不算。
+STOP_REASONS = frozenset({MARKER, CONFLICT})
 NEXT_PAGE = {ESTATE: CITY, CITY: MENU, MENU: HOME}
 TAKEOVER = '接手提示：请手动关闭弹窗或等待加载结束，返回主界面后再运行。'
 
@@ -53,7 +60,11 @@ class EstateRun:
         self.notes = []
         self.reason = None  # 读取方写入的本帧拒绝分类
         self.rejected = 0  # 当前阶段连续未确认帧
-        self.last_reject = None  # (阶段, 分类, 连续帧数)
+        self.same = 0  # 当前阶段连续同类未确认帧
+        self.last_reject = None  # (阶段, 分类, 连续未确认帧, 连续同类帧, 本阶段累计秒数)
+        self.stage_start = now
+        self.entry_end = None
+        self.rounds = 0
         self.partial_since = None
         self.partial_count = 0
 
@@ -72,12 +83,36 @@ class EstateRun:
     def _entry(self):
         return self.expected == ESTATE and not self.returning and not self.pending
 
+    def _count(self, view, now, stage):
+        if view.page == UNKNOWN or view == PARTIAL:
+            reason = self.reason or '未分类'
+            last = self.last_reject[1] if self.last_reject and self.rejected else None
+            self.same = self.same + 1 if reason == last else 1
+            self.rejected += 1
+            self.last_reject = (stage, reason, self.rejected, self.same, now - self.stage_start)
+        else:
+            self.rejected = self.same = 0
+
+    def checked(self, view, now):
+        """执行循环在发送前复读后调用：复读帧被拒时 tick 不会再运行，这里记下诊断（Codex #84）。"""
+        self._count(view, now, '发送前复核')
+
+    def dispatched(self, action, now):
+        """执行循环在驱动成功发送后调用。地产入页计时从实际点击起算，其他动作不变（#90）。"""
+        if action == '地产' and self._entry():
+            self.deadline = now + ENTRY_SECONDS
+            self.entry_end = now + ENTRY_TOTAL
+            self.stage_start = now
+            self.rounds = 0
+
     def diagnosis(self):
-        """脱敏诊断：只含阶段、拒绝分类和帧数。"""
+        """脱敏诊断：只含阶段、拒绝分类、帧数和耗时。"""
         if self.last_reject is None:
             return ''
-        stage, reason, count = self.last_reject
-        return f'{stage}最后拒绝：{reason}，连续 {count} 帧'
+        stage, reason, count, same, elapsed = self.last_reject
+        rounds = f'，追加复核 {self.rounds} 轮' if self.rounds and stage == '入页确认' else ''
+        return (f'{stage}最后拒绝：{reason}，同类连续 {same} 帧，未确认连续 {count} 帧，'
+                f'累计 {elapsed:.1f} 秒{rounds}')
 
     def _entry_stop(self, stable, now, what=''):
         """入页确认失败：未领取。只有已确认的页面才按 Esc 逐级返回，未知画面不输入。"""
@@ -100,8 +135,11 @@ class EstateRun:
         self.expected = expected
         self.deadline = now + 10
         self.session.last = None
-        self.rejected = self.partial_count = 0
+        self.rejected = self.same = self.partial_count = 0
         self.partial_since = None
+        self.stage_start = now
+        self.entry_end = now + ENTRY_TOTAL
+        self.rounds = 0
         return action
 
     def _leave(self, now):
@@ -114,11 +152,13 @@ class EstateRun:
         previous = self.session.last
         previous_time = self.session.last_time
         stable = self.session.feed(view, now).page
-        if view.page == UNKNOWN or view == PARTIAL:
-            self.rejected += 1
-            self.last_reject = (self._stage(), self.reason or '未分类', self.rejected)
-        else:
-            self.rejected = 0
+        self._count(view, now, self._stage())
+        while (now >= self.deadline and self._entry() and self.rounds < EXTRA_ROUNDS
+                and now < self.entry_end and stable not in (HOME, MENU)
+                and not (view.page == UNKNOWN and self.reason in STOP_REASONS and self.same >= 2)):
+            # 只读追加复核：不重置总期限，不再点地产；本帧若已稳定则照常处理。帧间隔超过一轮时连续顺延。
+            self.rounds += 1
+            self.deadline = min(self.deadline + ROUND_SECONDS, self.entry_end)
         if now >= self.deadline:
             if self._entry():
                 # 时限那一帧才稳定的完整地产页同样不领取：按已确认页面返回，说明如实区分。
@@ -134,10 +174,15 @@ class EstateRun:
             if self.pending:
                 self.notes.append('未确认' + self.expected + '，已停止。')
             else:
-                diag = self.diagnosis()
+                # 只引用本阶段的拒绝记录，不把入页阶段的诊断写进返回阶段的说明。
+                current = self.last_reject is not None and self.last_reject[0] == self._stage()
+                diag = self.diagnosis() if current else ''
                 self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
                                   + f'，已停止输入。{TAKEOVER}')
             return
+        if self._entry() and self.rounds and stable in (HOME, MENU):
+            # 追加复核中已稳定回到主界面或主菜单：立即处理，不等本轮结束。
+            return self._entry_stop(stable, now)
         if self.expected == HOME and not self.returning and stable == MENU:
             self.expected = MENU
         if self.income_status_only and self.pending == INCOME:
