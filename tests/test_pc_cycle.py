@@ -827,3 +827,73 @@ class MailEscRetryTests(unittest.TestCase):
         result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.home,))
         self.assertEqual(self.sent, ['mail_entry', ESC, ESC])
         self.assertFalse(result.returned_home)
+
+    def run_clocked(self, *, failures, extra_delay=2.0, first_delay=3.0):
+        """按时钟计的游戏模型：task.sleep 推进时钟，读取不耗时。邮件 Esc 直达主界面，主界面 Esc
+        打开主菜单。首次 Esc first_delay 秒后生效，补按 extra_delay 秒后生效，其后的 Esc 立即生效。
+        补按后第 3 张主界面帧起连续 failures 次截图暂时失败（快速失败，不经 sleep）。"""
+        clock = [0.0]
+        task = SimpleNamespace(info_set=lambda *_: None, sleep=lambda dt: clock.__setitem__(0, clock[0] + dt))
+        gateway = ActionGateway(task, self.journal)
+        gate, executor = FrameGate(), SimpleNamespace(_last_frame_time=1.0)
+        menu = self.menu
+        state = {'view': menu, 'queue': [], 'homes': 0, 'fail': 0}
+
+        def apply(key):
+            view = state['view']
+            if key == 'mail_entry' and view.page == MENU:
+                state['view'] = self.done
+            elif key == ESC:
+                state['view'] = {MAIL: self.home, MENU: self.home, HOME: menu}.get(view.page, view)
+
+        def read():
+            due = [k for at, k in state['queue'] if at <= clock[0]]
+            state['queue'] = [(at, k) for at, k in state['queue'] if at > clock[0]]
+            for key in due:
+                apply(key)
+            if self.sent.count(ESC) >= 2 and state['view'].page == HOME and state['homes'] >= 0:
+                state['homes'] += 1
+                if state['homes'] == 3:
+                    state['fail'], state['homes'] = failures, -1
+            if state['fail'] > 0:
+                state['fail'] -= 1
+                raise RuntimeError(CAPTURE_ERROR)
+            executor._last_frame_time += .2
+            return gate.accept(SimpleNamespace(view=state['view']), executor).view
+
+        def send(key, _):
+            self.sent.append(key)
+            escs = self.sent.count(ESC)
+            delay = first_delay if key == ESC and escs == 1 else extra_delay if key == ESC and escs == 2 else 0
+            if delay:
+                state['queue'].append((clock[0] + delay, key))
+            else:
+                apply(key)
+
+        with WindowLeaseManager().acquire() as lease:
+            result = MailModule(Profile(execution_scope=PC)).execute(
+                task, lease, gateway, SimpleNamespace(send=send), read)
+        return result, state['view'].page, [k for _, k in state['queue']], clock[0]
+
+    def test_recovery_hold_counts_paced_reads_not_failed_captures(self):
+        # Codex（#122）：补按 2 秒后才生效；恢复中 28 次快速截图失败后只读到 4 张主界面帧，
+        # 不能据此报告已回主界面。守候须由成功读取（各经 0.15 秒间隔）累计满 32 次。
+        result, final, queued, _ = self.run_clocked(failures=29)
+        self.assertEqual(self.sent, ['mail_entry', ESC, ESC])
+        self.assertEqual(queued, [])
+        self.assertFalse(result.returned_home and final != HOME)
+        self.assertFalse(result.returned_home)
+
+    def test_clocked_controls(self):
+        # 对照一：没有截图失败，补按后守候看到迟到的 Esc 打开主菜单，按原规则再按 Esc 回主界面。
+        result, final, queued, _ = self.run_clocked(failures=0)
+        self.assertEqual(self.sent, ['mail_entry', ESC, ESC, ESC])
+        self.assertTrue(result.returned_home)
+        self.assertEqual((final, queued), (HOME, []))
+        # 对照二：首次 Esc 丢失、补按很快生效，恢复中有快速截图失败：守满成功读取后确认主界面。
+        self.sent.clear()
+        result, final, _, elapsed = self.run_clocked(failures=29, extra_delay=.1, first_delay=10 ** 6)
+        self.assertEqual(self.sent, ['mail_entry', ESC, ESC])
+        self.assertTrue(result.returned_home)
+        self.assertEqual(final, HOME)
+        self.assertGreaterEqual(elapsed, 2.4 + 32 * .15)  # 切页等待 16 次、恢复守候 32 次成功读取

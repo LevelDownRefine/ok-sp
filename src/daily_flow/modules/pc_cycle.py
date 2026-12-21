@@ -44,12 +44,14 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
 
     def hold(view, last):
         # 补按后：读到最后一次补按之后 _ESC_HOLD 次，且末尾 _ESC_QUIET 帧完全相同才报告该页。
-        streak = 2
+        # used 只随成功读取增加（每次后等待一次读取间隔），截图失败在此直接抛出、不计入守候。
+        streak, empty = 2, 0
         while used < last + _ESC_HOLD or streak < _ESC_QUIET:
-            if used >= _ESC_TOTAL:
+            if used >= _ESC_TOTAL or empty >= _ESC_TOTAL:
                 raise UnstableEvidence('补按 Esc 后页面未稳定')
             frame = one()
             if frame is None:
+                empty += 1
                 streak = 0  # 没有画面证据，连续计数作废
                 continue
             view, streak = (view, streak + 1) if frame == view else (frame, 1)
@@ -118,10 +120,15 @@ def _read_one(stable, wrap=lambda predicate: predicate):
 
 
 def _recover_after_retry(stable):
-    """补按过而守候未完成（异常、截图暂时失败或次数用完）：不按键，先读满 _ESC_HOLD 次、
-    且末尾 _ESC_QUIET 帧完全相同，才按该页报告；守不住即不确认。暂时的截图失败只打断连续计数。"""
-    view, streak = None, 0
-    for count in range(1, _ESC_HOLD + 4 * _ESC_QUIET + 1):
+    """补按过而守候未完成（异常、截图暂时失败或次数用完）：不按键，先成功读满 _ESC_HOLD 张新帧、
+    且末尾 _ESC_QUIET 帧完全相同，才按该页报告；守不住即不确认。
+
+    守候按成功读取计：每次成功读取后 stable 才等待一次读取间隔，快速失败的截图不耗时，
+    不计入守候（#122），只打断连续计数。成功读取与失败各有上限，用完即不确认。"""
+    view, streak, count = None, 0, 0
+    for _ in range(2 * (_ESC_HOLD + 4 * _ESC_QUIET)):
+        if count >= _ESC_HOLD + 4 * _ESC_QUIET:
+            break
         try:
             frame = _read_one(stable)
         except RuntimeError as error:
@@ -131,6 +138,7 @@ def _recover_after_retry(stable):
         if frame is None:
             view, streak = None, 0
             continue
+        count += 1
         view, streak = (view, streak + 1) if frame == view else (frame, 1)
         if count >= _ESC_HOLD and streak >= _ESC_QUIET:
             return view.page == HOME
