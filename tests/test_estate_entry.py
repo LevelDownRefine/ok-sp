@@ -1282,6 +1282,12 @@ class InspectRejectionTests(unittest.TestCase):
         view, boxes, logs = self.inspect(self.image() if image is None else image, features, read)
         return view, rejection(logs), boxes
 
+    def test_estate_search_regions_are_normalized(self):
+        from src.estate_reader import ICONS
+        for key, (_, _, (x, y, right, bottom)) in ICONS.items():
+            with self.subTest(key=key):
+                self.assertTrue(0 <= x < right <= 1 and 0 <= y < bottom <= 1)
+
     def test_navigation_icons_skip_ocr_and_keep_click_targets(self):
         from src.estate_run import button
         for page, keys, action, point in (

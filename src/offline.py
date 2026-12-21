@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLa
 
 from src.overview import Overview
 from src.read_daily import FOLDER, LABELS, REGIONS, analyze, offline_features
-from src.estate_reader import CROPS, client, inspect
+from src.estate_reader import client, inspect
 
 
 def read_image(path):
@@ -24,14 +24,12 @@ def read_image(path):
     return frame
 
 
-def save_crop(frame, key, rect, folder=FOLDER, estate=False):
+def save_crop(frame, key, rect, folder=FOLDER):
+    if key not in LABELS:
+        raise ValueError('此类别不支持本地裁图。')
     h, w = frame.shape[:2]
     x, y, width, height = rect
-    if estate:
-        x0, y0, x1, y1 = CROPS[key][1]
-        left, top, right, bottom = x0/1920, y0/1080, x1/1920, y1/1080
-    else:
-        left, top, right, bottom = REGIONS[key]
+    left, top, right, bottom = REGIONS[key]
     if not (width >= 8 and height >= 8 and left*w <= x and top*h <= y
             and x + width <= right*w and y + height <= bottom*h):
         raise ValueError('选区太小或超出该类别的搜索范围。请只框选对应的局部标志。')
@@ -169,7 +167,8 @@ class OfflineDialog(QDialog):
         self.canvas = Canvas()
         layout.addWidget(self.canvas, 3)
         row = QHBoxLayout()
-        row.addWidget(QLabel('拖动框选已获授权的局部标志'))
+        self.crop_hint = QLabel('拖动框选已获授权的局部标志')
+        row.addWidget(self.crop_hint)
         self.kind = QComboBox()
         self.mode.currentIndexChanged.connect(self.change_mode)
         for key, name in LABELS.items():
@@ -191,9 +190,10 @@ class OfflineDialog(QDialog):
         layout.addWidget(self.tabs, 2)
 
     def change_mode(self, index):
-        self.kind.clear()
-        for key, item in (CROPS if index else LABELS).items():
-            self.kind.addItem(item[0] if index else item, key)
+        for widget in (self.crop_hint, self.kind, self.save):
+            widget.setVisible(index == 0)
+        self.canvas.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, index != 0)
+        self.canvas.fit()
         if self.path:
             self.load(self.path)
 
@@ -229,20 +229,21 @@ class OfflineDialog(QDialog):
             return
         frame = self.worker.frame
         self.canvas.set_frame(frame)
-        self.save.setEnabled(True)
+        self.save.setEnabled(not self.worker.estate)
         result, boxes, diagnostics = self.worker.result
         h, w = frame.shape[:2]
         self.status.setText(f'{w} × {h}  ·  {len(boxes)} 块文字  ·  {Path(self.path).name[:28]}')
         self.fields[0].show_observation(result)
         self.fields[1].setPlainText('\n'.join(f'{b.confidence:.2f}   ({b.x}, {b.y})   {b.name}' for b in boxes))
-        self.fields[2].setPlainText('\n'.join(diagnostics) or '未加载本地模板。当前使用 OCR。')
+        fallback = '未命中内置地产模板。' if self.worker.estate else '未加载本地模板。当前使用 OCR。'
+        self.fields[2].setPlainText('\n'.join(diagnostics) or fallback)
 
     def save_selected(self):
         if self.canvas.rect_px is None:
             self.status.setText('请在图中按住鼠标左键拖动框选。')
             return
         try:
-            target = save_crop(self.worker.frame, self.kind.currentData(), self.canvas.rect_px, estate=self.worker.estate)
+            target = save_crop(self.worker.frame, self.kind.currentData(), self.canvas.rect_px)
             self.status.setText(f'已保存 {target.name}，可重新识别')
         except (ValueError, OSError, cv2.error) as exc:
             QMessageBox.warning(self, '未保存模板', str(exc))

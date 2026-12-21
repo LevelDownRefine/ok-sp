@@ -9,36 +9,24 @@ from ok.feature.FeatureSet import TemplateFormatError
 from src.estate import View, CITY, ESTATE, HOME, MENU
 from src.estate_run import BONUS, INCOME, REJECT, TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MILESTONE, PLAN, RATE, FRAME
 
-# 名称、参考像素搜索区。内置模板和本地模板共用搜索区。
-CROPS = {
-    'estate_hud': ('地产导航 · 主界面 H 图标', (243, 10, 370, 110)),
-    'estate_menu': ('地产导航 · 主菜单城中动向', (260, 485, 545, 663)),
-    'estate_city': ('地产导航 · 动向页地产入口', (353, 510, 701, 666)),
-    'sp_estate': ('城市地产', (10, 15, 280, 110)),
-    'sp_income_ready': ('地产 · 当前可领取', (239, 84, 470, 150)),
-    'estate_milestone': ('地产 · 里程碑标题', (22, 235, 220, 311)),
-    'estate_plan': ('地产 · 计划阶段标题', (870, 118, 1050, 195)),
-}
-
-
-# 内置图标复用本地模板的证据名，保留原有离线裁图类别。
+# 内置图标的搜索区按客户区宽高归一化，顺序为左、上、右、下。
 ICONS = {
-    'sp_auto_hud_alt': ('esc', '主界面 Alt', (1780, 77, 1895, 135)),
-    'sp_auto_estate_esc': ('esc', '主界面 Esc', (1780, 77, 1895, 135)),
-    'sp_auto_estate_hud': ('estate_hud', '主界面四角星', (243, 10, 370, 110)),
-    'sp_auto_estate_todo': ('todo', '待办事项图标', (510, 400, 604, 480)),
-    'sp_auto_estate_bag': ('bag', '背包图标', (510, 521, 604, 590)),
-    'sp_auto_estate_menu': ('estate_menu', '城中动向图标', (260, 485, 545, 663)),
-    'sp_auto_estate_city_title': ('city_title', '城中动向页标', (10, 15, 130, 110)),
-    'sp_auto_estate_city_entry': ('estate_city', '地产入口插画', (353, 510, 701, 666)),
-    'sp_auto_estate_title': ('sp_estate', '城市地产页标', (10, 15, 130, 110)),
-    'sp_auto_estate_ready': ('sp_income_ready', '可领收益图标', (260, 90, 323, 138)),
-    'sp_auto_estate_cooldown': ('cooldown', '冷却收益图标', (180, 90, 250, 138)),
-    'sp_auto_estate_milestone': ('estate_milestone', '里程碑四瓣花', (22, 235, 100, 311)),
-    'sp_auto_estate_reward': ('reward', '奖励行四菱形', (24, 330, 80, 480)),
-    'sp_auto_estate_plan': ('estate_plan', '计划阶段徽章', (890, 20, 1030, 80)),
+    'sp_auto_hud_alt': ('esc', '主界面 Alt', (0.9270, 0.0712, 0.9870, 0.1250)),
+    'sp_auto_estate_esc': ('esc', '主界面 Esc', (0.9270, 0.0712, 0.9870, 0.1250)),
+    'sp_auto_estate_hud': ('estate_hud', '主界面四角星', (0.1265, 0.0092, 0.1928, 0.1019)),
+    'sp_auto_estate_todo': ('todo', '待办事项图标', (0.2656, 0.3703, 0.3146, 0.4445)),
+    'sp_auto_estate_bag': ('bag', '背包图标', (0.2656, 0.4824, 0.3146, 0.5463)),
+    'sp_auto_estate_menu': ('estate_menu', '城中动向图标', (0.1354, 0.4490, 0.2839, 0.6139)),
+    'sp_auto_estate_city_title': ('city_title', '城中动向页标', (0.0052, 0.0138, 0.0678, 0.1019)),
+    'sp_auto_estate_city_entry': ('estate_city', '地产入口插画', (0.1838, 0.4722, 0.3652, 0.6167)),
+    'sp_auto_estate_title': ('sp_estate', '城市地产页标', (0.0052, 0.0138, 0.0678, 0.1019)),
+    'sp_auto_estate_ready': ('sp_income_ready', '可领收益图标', (0.1354, 0.0833, 0.1683, 0.1278)),
+    'sp_auto_estate_cooldown': ('cooldown', '冷却收益图标', (0.0937, 0.0833, 0.1303, 0.1278)),
+    'sp_auto_estate_milestone': ('estate_milestone', '里程碑四瓣花', (0.0114, 0.2175, 0.0521, 0.2880)),
+    'sp_auto_estate_reward': ('reward', '奖励行四菱形', (0.0125, 0.3055, 0.0417, 0.4445)),
+    'sp_auto_estate_plan': ('estate_plan', '计划阶段徽章', (0.4635, 0.0185, 0.5365, 0.0741)),
 }
-TEMPLATES = {**ICONS, **{key: (key, *item) for key, item in CROPS.items()}}
+
 
 
 def client(frame):
@@ -81,27 +69,25 @@ def numbers(words, left, top, right, bottom):
 
 def inspect(frame, features, read, recognize=None, *, hud_only=False):
     image = client(frame)
-    boxes, logs, hits = [], [], set()
+    boxes, logs = [], []
     icons = {}
+    hits = icons.keys()
     if image is None:
         return View(), boxes, ['请使用完整的 16:9 客户区。', REJECT + FRAME]
     try:
         if features and features.check_size(image):
-            for key, (evidence, label, (x, y, r, b)) in TEMPLATES.items():
+            for key, (evidence, label, (x, y, r, b)) in ICONS.items():
                 if evidence in hits or (hud_only and evidence not in ('estate_hud', 'esc')):
                     continue
                 if not features.feature_exists(key):
                     continue
                 matches = features.find_feature(
-                    image, key, threshold=.92, x=x/1920, y=y/1080, to_x=r/1920, to_y=b/1080,
+                    image, key, threshold=.92, x=x, y=y, to_x=r, to_y=b,
                     limit=2)
                 if matches and len(matches) == 1:
-                    if key in ICONS:
-                        icons[evidence] = matches[0]
-                    hits.add(evidence)
+                    icons[evidence] = matches[0]
                     logs.append('模板命中 · ' + label)
     except (TemplateFormatError, OSError, ValueError, cv2.error):
-        hits.clear()
         icons.clear()
         logs = ['模板无效，停止页面识别。']
 
@@ -125,7 +111,9 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
     def target(key, action, dx, dy, width, height):
         # 从唯一图标换算同帧按钮区域，仍由 estate_run.button 校验点击范围。
         icon = icons[key]
-        box = Box(icon.x + dx, icon.y + dy, width, height, icon.confidence, action)
+        h, w = image.shape[:2]
+        box = Box(icon.x + round(dx*w), icon.y + round(dy*h),
+                  round(width*w), round(height*h), icon.confidence, action)
         boxes.append(box)
         return box
 
@@ -138,11 +126,11 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         if 'sp_estate' not in hits:
             if {'estate_hud', 'esc'} <= hits:
                 return View(HOME)
-            if {'city_title', 'estate_city'} <= icons.keys():
-                target('estate_city', '地产', 34, 65, 44, 24)
+            if {'city_title', 'estate_city'} <= hits:
+                target('estate_city', '地产', 0.01771, 0.06019, 0.02292, 0.02222)
                 return View(CITY)
-            if {'estate_menu', 'todo', 'bag'} <= icons.keys():
-                target('estate_menu', CITY, 98, 42, 79, 28)
+            if {'estate_menu', 'todo', 'bag'} <= hits:
+                target('estate_menu', CITY, 0.05104, 0.03889, 0.04115, 0.02593)
                 return View(MENU)
             return reject(ENTRY_MISSING if 'city_title' in hits else TITLE_MISSING)
         if 'estate_city' in hits:
@@ -176,8 +164,8 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         if 'estate_plan' not in hits:
             return reject(PLAN)
         if ready:
-            target('sp_income_ready', INCOME, 42, 0, 102, 23)
-        preview = target('reward', BONUS, 32, 0, 110, icons['reward'].height)
+            target('sp_income_ready', INCOME, 0.02187, 0.00000, 0.05312, 0.02130)
+        preview = target('reward', BONUS, 0.01667, 0.00000, 0.05729, 0.02500)
         y = round(preview.y + preview.height/2)
         panel = scan(42, 132, 442, 217)
 

@@ -5,20 +5,22 @@ from pathlib import Path
 import cv2
 from ok.feature.FeatureSet import FeatureSet, TemplateFormatError
 
+from src.estate_reader import ICONS
 from src.rewards import EXTRA
 from src.mail import MAIL_REGIONS
 from src.daily import CARD_MARKS, GIFT_MARKS, TITLES, Word, observe
 
 ROOT = Path(__file__).resolve().parents[1]
 FOLDER = ROOT / 'assets' / 'templates'
+ESTATE_READY = 'sp_auto_estate_ready'
 LABELS = {**TITLES, **EXTRA, 'sp_points': '卡片 · 足迹', **{k: '卡片 · ' + v for k, v in CARD_MARKS.items()},
-          **{k: '礼盒 · ' + v for k, v in GIFT_MARKS.items()}, 'sp_income_ready': '地产 · 当前可领取'}
+          **{k: '礼盒 · ' + v for k, v in GIFT_MARKS.items()}}
 REGIONS = {**dict.fromkeys(EXTRA, (0, 0, 1, 1)),
            **MAIL_REGIONS,
            **dict.fromkeys(TITLES, (0, 0, .24, .14)),
            **dict.fromkeys((*CARD_MARKS, 'sp_points'), (.245, .12, .895, .96)),
            **dict.fromkeys(GIFT_MARKS, (.12, .26, .22, .9)),
-           'sp_income_ready': (0, .10, .30, .255)}
+           ESTATE_READY: ICONS[ESTATE_READY][2]}
 
 
 def offline_features():
@@ -40,12 +42,14 @@ def analyze(frame, features, read):
                     raise ValueError('模板过大或缺乏纹理')
                 found = features.find_feature(frame, key, threshold=.92, x=x, y=y, to_x=right,
                                               to_y=bottom, limit=1 if key in TITLES else 16)
-                diagnostics.append(f'{LABELS[key]} · {len(found)} 处')
+                label = ICONS[key][1] if key == ESTATE_READY else LABELS[key]
+                diagnostics.append(f'{label} · {len(found)} 处')
                 for b in found:
                     if key in TITLES:
                         hits.add(TITLES[key])
                     else:
-                        marks.append(Word(key, (b.x + b.width/2) / width, (b.y + b.height/2) / height))
+                        mark = ICONS[key][0] if key == ESTATE_READY else key
+                        marks.append(Word(mark, (b.x + b.width/2) / width, (b.y + b.height/2) / height))
                     diagnostics.append(f'  {b.confidence:.3f}   ({b.x}, {b.y})')
     except (TemplateFormatError, ValueError, OSError, cv2.error):
         hits.clear()
