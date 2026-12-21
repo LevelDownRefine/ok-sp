@@ -2,10 +2,12 @@
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_plan import plan_roam
 from src.daily_flow.modules.reward_ui import HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, ESC
-from src.daily_flow.modules.reward_cycle import FlowError
+from src.daily_flow.modules.reward_cycle import FlowError, PRESEND_REJECTED, UnstableEvidence
+from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.pc_ui import ENTRY, TODO_TRAINING
 from src.daily_flow.modules.detective import TRACK, TASKS, verified as pass_verified
-from src.daily_flow.modules.signin import READY, DONE
+from src.daily_flow.modules.roam import ReceiptWatch, recheck_reason, receipt_same
+from src.daily_flow.modules.signin import READY, DONE, readable, recheck, template_loaded, unread_note
 
 
 _RETREAT = {
@@ -14,6 +16,81 @@ _RETREAT = {
     'roam': {ROAM: {MENU, HOME}, TODO_TRAINING: {MENU, HOME}},
     'detective': {TRACK: {MENU, HOME}, TASKS: {MENU, HOME}},
 }
+
+
+# #103：只有邮件页在首次 Esc 后可有限补按。按模式启用，其他模块照旧只按一次。
+_ESC_RETRY = {'mail': MAIL}
+# 切页留出的读取数、补按上限；补按后须守住的读取数（迟到的按键在此期间落地）与末尾连续不变的帧数；
+# 全部等待共用的读取数，足够 3 次补按各自守满。
+_ESC_SETTLE, _ESC_RETRIES, _ESC_HOLD, _ESC_QUIET, _ESC_TOTAL = 16, 3, 32, 4, 96
+
+
+def leave_with_retry(before, destinations, stable, send, gateway):
+    """发一次 Esc 并等待切页。先留出 _ESC_SETTLE 次读取的切页时间；之后只有两张独立新帧
+    与发送前确认的页面完全相同、无待核验记录、未失焦或接管、剩余读取足以核验时才补按，
+    补按仍经网关发送前复读。补按过就守住 _ESC_HOLD 次读取，按最后连续不变的页面报告，
+    不把迟到的按键留给下一项。未知页、弹层或页面状态变化只等待，用完共用次数即停止。"""
+    used = 0
+
+    def counted(predicate):
+        def check_view(view):
+            nonlocal used
+            used += 1
+            return predicate(view)
+        return check_view
+
+    def one():
+        frames = []
+        try:  # 只读一张独立新帧，不作判定
+            stable(counted(lambda v: frames.append(v)), budget=1)
+        except UnstableEvidence:
+            pass
+        return frames[0]
+
+    def hold(view, last):
+        # 补按后：读到最后一次补按之后 _ESC_HOLD 次，且末尾 _ESC_QUIET 帧完全相同才报告该页。
+        streak = 2
+        while used < last + _ESC_HOLD or streak < _ESC_QUIET:
+            if used >= _ESC_TOTAL:
+                raise UnstableEvidence('补按 Esc 后页面未稳定')
+            frame = one()
+            view, streak = (view, streak + 1) if frame == view else (frame, 1)
+        if not arrived(view):
+            raise UnstableEvidence('补按 Esc 后页面未稳定')
+        return view
+
+    arrived = lambda v: v.page in destinations
+    send(before, ESC)
+    pressed = last = 0
+    try:
+        for retry in range(_ESC_RETRIES + 1):
+            if retry < _ESC_RETRIES:
+                try:
+                    current = stable(counted(arrived), budget=min(_ESC_SETTLE, _ESC_TOTAL - used))
+                except UnstableEvidence:
+                    current = stable(counted(lambda v: arrived(v) or v == before), budget=_ESC_TOTAL - used)
+            else:
+                current = stable(counted(arrived), budget=_ESC_TOTAL - used)
+            if arrived(current):
+                return (hold(current, last) if pressed else current), pressed
+            if _ESC_TOTAL - used - 1 < _ESC_HOLD:
+                # 剩余读取不足以核验补按：不补按，只用剩余次数等待回执。
+                return (hold(stable(counted(arrived), budget=_ESC_TOTAL - used), last) if pressed
+                        else stable(counted(arrived), budget=_ESC_TOTAL - used)), pressed
+            if gateway.journal.has_pending():
+                raise FlowError('存在待核验记录，未补按 Esc')
+            if INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None:
+                raise FlowError('窗口失焦或用户接管，未补按 Esc 返回')
+            used += 1  # 网关发送前复读也占用共用次数
+            try:
+                send(current, ESC)
+                pressed, last = pressed + 1, used
+            except RuntimeError as error:
+                # 复读帧已不是原页：本次未发送，只继续等待回执，不改目标。
+                if type(error) is not RuntimeError or str(error) != PRESEND_REJECTED:
+                    raise
+    except UnstableEvidence as error:
+        raise UnstableEvidence(f'Esc 后未确认离开原页（已补按 {pressed} 次）') from error
 
 
 def recover_pc(module, stable, send, already_exited):
@@ -41,21 +118,61 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         send(view, key)
         return stable(lambda v: v.page in pages, budget=52)
 
-    def claim(view, key, confirmed, *, overlay=True):
+    def claim(view, key, confirmed, *, overlay=True, watch=None):
         receipt = send(view, key, claim=True)
         if not receipt.dispatched or not receipt.token:
             raise FlowError('领取记录缺失')
         def is_result(v):
             return ((overlay and v.page == OVERLAY and v.target(CLOSE) is not None)
                     or confirmed(v))
-        result = stable(is_result, budget=230 if key == 'calendar_claim' else 44)
-        if result.page == OVERLAY:
-            send(result, CLOSE, continuation=receipt.token)
-            result = stable(confirmed, budget=44)
+        wait_result, wait_confirmed = is_result, confirmed
+        equal, last_pair = None, []
+        if watch is not None:
+            # 漫游回执：下一目标位置微动不影响上一笔到账判断（#106）。记下最后一对是否完全相同。
+            def equal(a, b):
+                same = receipt_same(a, b)
+                if same:
+                    last_pair[:] = [a == b]
+                return same
+            # 只旁听每帧的证据分类，判定仍由 confirmed 与连续两帧一致决定（#89）。
+            def observed(predicate):
+                def check_view(v):
+                    watch.see(v)
+                    return predicate(v)
+                return check_view
+            wait_result, wait_confirmed = observed(is_result), observed(confirmed)
+        try:
+            result = (stable(wait_result, budget=230 if key == 'calendar_claim' else 44) if equal is None
+                      else stable(wait_result, budget=44, equal=equal))
+            if result.page == OVERLAY:
+                send(result, CLOSE, continuation=receipt.token)
+                if watch is not None:
+                    watch.closed()
+                result = (stable(wait_confirmed, budget=44) if equal is None
+                          else stable(wait_confirmed, budget=44, equal=equal))
+        except UnstableEvidence as error:
+            # 待核验记录原样保留；只把笼统的未确认换成具体原因，不重试、不换目标。
+            if watch is None:
+                raise
+            reason = watch.reason()
+            task.info_set('漫游复核', reason)
+            raise FlowError(reason) from error
         check()
         gateway.journal.confirm(receipt.token, '提交前后状态变化，连续新帧确认')
         counts.verified += 1
         task.info_set('已核验领取', counts.verified)
+        if equal is not None and last_pair == [False]:
+            # 到账按微动容忍确认；下一次点击不沿用这两帧的点位，须从新画面取得两帧完全一致、
+            # 且仍符合本笔到账条件的读数，再据此规划下一项。
+            seen = []
+            def recheck(v):
+                seen.append(v)
+                return confirmed(v)
+            try:
+                result = stable(recheck, budget=44)
+            except UnstableEvidence as error:
+                reason = recheck_reason(watch.before, seen)
+                raise FlowError(f'上一笔领取已核验；{reason}，未继续点击') from error
         return result
 
     if current.page in module.resume_pages:
@@ -77,7 +194,15 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         # 活动可能停在任一页。先处理当前活动，核验后只切换一次，不循环切页。
         if current.page == EVENTS and current.payload == ('other',):
             current = goto(current, 'sign_entry', {SIGN})
+        notes.append('活动页已打开')
         for index in range(2):
+            # #93：卡片未读全或下一入口未出现时只读复核，每页最多 3 次，不发送输入。
+            key = 'calendar_entry' if current.page == SIGN else 'sign_entry'
+            loaded = index == 0 and template_loaded(task, key)
+            # 先只等卡片读全并处理可领奖励；入口只用其后剩余的复核次数。
+            current, used, seen = recheck(current, readable, stable, task.sleep)
+            late = seen[0].target(key) is None
+            entry_rechecks = sum(v.target(key) is None for v in seen[:-1]) if loaded else 0
             if current.page == SIGN:
                 decision = module.decision(current)
                 if decision == 'claim':
@@ -86,9 +211,16 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                     notes.append('开幕签到已领取')
                 elif decision == 'skip':
                     notes.append('开幕签到无待领')
-                else:
+                elif readable(current):
                     partial = True
                     notes.append('未确认当日格')
+                else:
+                    partial = True
+                    notes.append(unread_note('开幕签到', used))
+                    if index == 0:
+                        # 卡片可能仍在加载：不在加载中切页，十四日推演本轮不检查。
+                        notes.append('十四日推演未检查（开幕签到卡片未读全，未切页）')
+                        break
                 key, destination, title = 'calendar_entry', EVENTS, '十四日推演'
             else:
                 if current.target('calendar_claim'):
@@ -97,16 +229,30 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                     notes.append('十四日推演已领取')
                 elif len(current.payload) == 7 and DONE in current.payload:
                     notes.append('十四日推演当前页无待领')
-                else:
+                elif readable(current):
                     partial = True
                     notes.append('十四日推演未确认')
+                else:
+                    partial = True
+                    notes.append(unread_note('十四日推演', used))
                 key, destination, title = 'sign_entry', SIGN, '开幕签到'
             if index == 1:
                 break
+            if not loaded:
+                partial = True
+                notes.append(f'{title}入口模板未加载，未点击')
+                break
+            late |= current.target(key) is None
+            # 领取后的新画面可能暂未显示入口：只用本页剩余次数重读，不补发领取。
+            current, used, more = recheck(current, lambda v: v.target(key) is not None, stable, task.sleep, used)
+            entry_rechecks += sum(v.target(key) is None for v in more[:-1])
             if not current.target(key):
                 partial = True
-                notes.append(f'{title}入口未匹配，未点击')
+                counted = (f'入口复核{entry_rechecks}次' if entry_rechecks else '本页复核次数已用完，入口未复核')
+                notes.append(f'{title}入口未匹配，未点击（{counted}；入口缺失不能证明活动已结束）')
                 break
+            if late:
+                notes.append(f'{title}入口复核{entry_rechecks}次后出现')
             current = goto(current, key, {destination})
     elif current.page in (TRACK, TASKS):
         # 先收纪事经验，升级后重读行录。只接受相同页签的新画面回执。
@@ -175,7 +321,8 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
                 raise FlowError('目标已操作，本轮不再领取')
             submitted.add(identity)
             before = current
-            current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows)
+            current = claim(current, key, lambda v: module.verified(before, v), overlay=not rows,
+                            watch=ReceiptWatch(before, overlay=not rows))
             # 一次点击可能领取多行或多档，所有已核验消失的目标都防重。
             remaining = dict(current.payload[1])
             submitted.update('row:'+name for name, _ in rows if name not in remaining)
@@ -191,7 +338,12 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     for source, destinations in ((SIGN, {HOME, MENU, EVENTS}), (EVENTS, {MENU, HOME}),
                                  (MAIL, {MENU, HOME}), (ROAM, {MENU, HOME})):
         if current.page == source:
-            current = goto(current, ESC, destinations)
+            if _ESC_RETRY.get(module.mode) != source:
+                current = goto(current, ESC, destinations)
+                continue
+            current, pressed = leave_with_retry(current, destinations, stable, send, gateway)
+            if pressed:
+                notes.append(f'Esc 后未及时切页，补按 {pressed} 次后返回')
     if current.page == MENU and (not keep_menu or partial):
         current = goto(current, ESC, {HOME})
     if current.page not in (HOME, MENU):

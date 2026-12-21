@@ -7,6 +7,7 @@ body:
     attributes:
       value: |
         一张卡只写一件能独立验收的事。认领方法见 [CONTRIBUTING.md](https://github.com/Xicheng-Z/ok-sp/blob/main/CONTRIBUTING.md#认领任务)。
+        所有玩法都可以随 PR 提交相关识别模板，数量不限，无需单独申请。请脱敏并同步清单与校验。
         不要贴整帧游戏截图、录屏、日志、账号名、UID 或个人配置；需要证据时写本地路径或描述。
   - type: dropdown
     id: priority

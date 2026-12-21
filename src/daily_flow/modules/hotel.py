@@ -416,6 +416,12 @@ def run_hotel(task, native, lease, journal):
                 return None  # 选人页已提交登记，等待进房载入，禁止重复点击。
             decision = hotel_roster.roster_action(frame, task, recognizer=get_char_recog())
             if decision is not None:
+                if expected is None:
+                    roster_ready_msg = '无法确认最高已解锁档，请从旅馆大厅或登记页启动。'
+                    return None
+                if decision.status == 'unavailable':
+                    roster_ready_msg = decision.reason
+                    return None
                 if decision.team is not None:
                     update_team(decision.team)
                 if decision.status == 'ready' and not task.config.get(hotel_roster.CFG_AUTO_REGISTER, True):

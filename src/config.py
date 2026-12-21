@@ -13,10 +13,12 @@ GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
 GAME_CLASS = 'UnrealWindow'
 
 
-def game_window(windows, class_name):
+def game_window(windows, class_name, *, allow_missing=False):
     matches = [(hwnd, title, exe, path) for hwnd, title, exe, path in windows
                if exe.casefold() == GAME_EXE.casefold() and title.strip() == 'SilverPalace'
                and class_name(hwnd) == GAME_CLASS]
+    if not matches and allow_missing:
+        return None
     if not matches:
         raise RuntimeError('未找到白银之城。请打开游戏并保持窗口可见，然后重试连接。')
     if len(matches) != 1:
@@ -59,6 +61,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str = '', *, diagnostics
         'links': {'default': {'github': 'https://github.com/Xicheng-Z/ok-sp'}},
         'onetime_tasks': [['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
                           ['src.tasks.AutoEstateTask', 'GameEstateTask']] if not diagnostics else [
+                          ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
                           ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],
                           ['src.tasks.DailyReadTask', 'DailyReadTask'],
                           ['src.tasks.DailyRoundTask', 'DailyRoundTask'],

@@ -8,6 +8,15 @@
 - `src/windows.py`：自动绑定游戏窗口；只在自动任务运行时创建带窗口校验的键鼠实例。升级 ok-script 时复核其中替换的窗口元数据查询。
 - `src/tasks/`：OK 原生任务入口（BaseTask），每个文件一项任务，例如 `DailyUnifiedTask.py`（一键日常）、`CombatTask.py`、`TrainingTask.py`、`ActivityTask.py`、`AutoEstateTask.py`。
 
+## 启动入口的协作边界
+
+以下是并行开发时的分工和兼容约定，正在评审的功能以各 PR 状态为准。
+
+- 桌面界面负责显示主窗口、响应用户开始操作与连接前台游戏。直接显示主窗口不等于启动游戏。窗口身份、遮挡与紧急停止检查保持生效。
+- 子会话负责会话内捕获、输入及切换。复用同一主窗口，切换时释放旧输入，初始化失败后不得继续向旧目标发送操作。
+- 命令行复用已有的启动器识别和登录流程，保留各模式的业务编号。默认 `-t 1` 为一键日常，`-t 2` 为城市地产。`--combat -t 1` 为自动战斗。`--activities` 下 `-t 1`、`-t 2`、`-t 3` 依次为咖啡、红藤、骑术。启动失败不继续派发业务任务。
+- 公共入口只保留一份模式选择和任务注册逻辑。只读诊断不启动游戏、不发送输入。改动公共入口时，连同其他模式的入口测试一起复核。
+
 ## 一键日常与功能模块
 
 - `src/daily_flow/orchestrator.py` 的 `DailyOrchestrator` 只编排已有能力，不另建截图、OCR、输入或任务队列。
@@ -20,7 +29,7 @@
 
 ## 模板与发布
 
-- 所有玩法均可按 [模板贡献说明](../CONTRIBUTING.md#游戏识别模板) 提交对识别有明显帮助的游戏图片。`assets/templates/` 中的 PNG 默认被忽略，应逐张添加并同步 `assets/templates.sha256`，只有清单内经核对的识别模板进入发布包。
+- 所有玩法均可按 [模板贡献说明](../CONTRIBUTING.md#游戏识别模板) 新增、替换或补充游戏识别图。`assets/templates/` 中的 PNG 默认被忽略，请按文件名添加本次用到的图片并同步 `assets/templates.sha256`，只有清单内经核对的识别模板进入发布包。
 - `tools/verify_release.py` 校验 Release 的 PyAppify 索引和公开包，其中写死了清单的哈希；清单变动时需要同时更新。
 - `tools/build_portable.py` 构建便携包；`.github/workflows/` 负责 PyAppify 打包和 Mirror 酱发布。
 

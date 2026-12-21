@@ -174,9 +174,24 @@ class HotelRosterTests(unittest.TestCase):
             patch.object(hotel_roster, '_read', side_effect=lambda _f, _t, *box: self.ocr_map.get(box, ()))
         )
 
+    def test_roster_is_opt_in_and_missing_avatars_are_reported(self):
+        frame = _make_roster_frame(self.recog, self.roster_slugs, focused=0)
+        self.assertIsNone(hotel_roster.roster_action(frame, self.task, recognizer=self.recog))
+        self.task.config[hotel_roster.CFG_AUTO_ROSTER] = True
+        decision = hotel_roster.roster_action(frame, self.task, recognizer=SimpleNamespace(avatars={}))
+        self.assertEqual(decision.status, 'unavailable')
+        self.assertIsNone(decision.action)
+
     def test_step_by_step_placement_focus_and_verification(self):
         desired = ['灰姑娘', '汀思黎', '馨西亚二世', '法索']
         # 1. 空槽 + 焦点在 1 号槽 → 选 1 号位灰姑娘卡片
+        unknown = _make_roster_frame(self.recog, self.roster_slugs)
+        for arrows in ((), (0, 1)):
+            for i in arrows:
+                _draw_focus_arrow(unknown, *HOTEL_SLOT_CENTERS[i])
+            blocked = hotel_roster.plan_roster_step(unknown, self.task, recognizer=self.recog, desired=desired)
+            self.assertEqual(blocked.status, 'blocked')
+            self.assertIsNone(blocked.action)
         f0 = _make_roster_frame(self.recog, self.roster_slugs, filled_slots=(), focused=0)
         d0 = hotel_roster.plan_roster_step(f0, self.task, recognizer=self.recog, desired=desired)
         self.assertEqual(d0.status, 'select_card')
@@ -255,6 +270,13 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
                              ('确认纪念品', hotel_special.CHOICE_CONFIRM))
 
     def test_run_hotel_performs_roster_selection_and_passes_team_to_card_scoring(self):
+        self._run_roster('最低')
+
+    def test_unconfirmed_highest_difficulty_stops_before_roster_input(self):
+        for mode in ('最高', '最高-X'):
+            self._run_roster(mode)
+
+    def _run_roster(self, mode):
         team = TeamState('cinderella', ('cinderella', 'tinsley', 'cynthia-ii', 'firtho'), 'hotel_slots', 0.95)
         decisions = {
             'roster1': hotel_roster.RosterDecision(True, 'select_card', ('上阵1号位灰姑娘', (106, 185)), reason='上阵1号位'),
@@ -266,7 +288,7 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
         actions = []
         window = SimpleNamespace(hwnd=21)
         task = SimpleNamespace(
-            config={hotel_roster.CFG_AUTO_ROSTER: True, hotel_roster.CFG_AUTO_REGISTER: True},
+            config={'旅馆难度': mode, hotel_roster.CFG_AUTO_ROSTER: True, hotel_roster.CFG_AUTO_REGISTER: True},
             executor=SimpleNamespace(feature_set=object(), method=SimpleNamespace(hwnd_window=window)),
             next_frame=lambda: next(frames, ('paid', (1, 8), 'I')),
             sleep=lambda n: now.__setitem__(0, now[0] + n),
@@ -293,6 +315,10 @@ class HotelSmartSouvenirAndFlowIntegrationTests(unittest.TestCase):
             patch.object(hotel.hotel_special, 'stop_reason', side_effect=lambda f, *a: '停止' if f[0] == 'paid' else None),
         ):
             msg = hotel.run_hotel(task, native, lease, journal)
+        if mode != '最低':
+            self.assertIn('最高', msg)
+            self.assertEqual(actions, [])
+            return
         self.assertEqual(msg, '停止')
         self.assertEqual(actions, ['hotel_上阵1号位灰姑娘', 'hotel_选人登记入住'])
         self.assertEqual(task._hotel_team, team)

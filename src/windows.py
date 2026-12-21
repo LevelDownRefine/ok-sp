@@ -49,6 +49,43 @@ class 地产前台键鼠(只读):
         return self._new_input(EstateInput)
 
 
+def prepare_desktop():
+    # 与 OK 初始化时采用相同的物理像素坐标，避免绑定后客户区尺寸变化。
+    import ctypes
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+
+
+def focus_game(hwnd):
+    import ctypes
+    from contextlib import ExitStack
+
+    import win32con
+    import time
+
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    foreground = win32gui.GetForegroundWindow()
+    if foreground == hwnd:
+        return
+    current = ctypes.windll.kernel32.GetCurrentThreadId()
+    attach = ctypes.windll.user32.AttachThreadInput
+    targets = {win32process.GetWindowThreadProcessId(window)[0]
+               for window in (hwnd, foreground) if window}
+    with ExitStack() as cleanup:
+        for thread in targets - {current}:
+            if attach(current, thread, True):
+                cleanup.callback(attach, current, thread, False)
+        try:
+            win32gui.BringWindowToTop(hwnd)
+            win32gui.SetForegroundWindow(hwnd)
+        except pywintypes.error:
+            if win32gui.GetForegroundWindow() != hwnd:
+                raise
+    time.sleep(.1)
+    if win32gui.GetForegroundWindow() != hwnd:
+        raise RuntimeError('游戏未保持前台，已停止输入')
+
+
 def configure(config):
     if config.get('child_session'):
         from src.child_session_runtime import install as install_child_session
@@ -124,7 +161,22 @@ def choose(tools=False):
         viewer.exec()
         viewer.deleteLater()
 
+    after_check = []
+
+    def show_check():
+        # 只读自检；模态期间等待窗口暂停轮询连接（见 poll），关闭后重新计算等待时限。
+        from src.connection_check import show_dialog
+        check = show_dialog(dialog)
+        check.exec()
+        check.deleteLater()
+        for hook in after_check:
+            hook()
+
     from src.estate_local import launch
+    check = QPushButton('连接自检（只读）')
+    check.setAutoDefault(False)
+    check.clicked.connect(show_check)
+    row.addWidget(check)
     if tools:
         diagnostics = QPushButton('窗口诊断（只读）')
         diagnostics.clicked.connect(lambda: run(lambda: connect_game(diagnostics=True)))
@@ -181,6 +233,7 @@ def choose(tools=False):
             timer.start(1500)
 
         timer.timeout.connect(poll)
+        after_check.append(lambda: elapsed.restart() if timer.isActive() else None)
         start.clicked.connect(start_game)
 
         def finish_wait():

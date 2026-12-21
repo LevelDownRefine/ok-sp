@@ -274,12 +274,22 @@ class Overview(QTextEdit):
                       'not_implemented': '缺少适配', 'not_authorized': '未启用', 'pending': '未执行',
                       'uncertain': '待核账', 'not_returned': '未返回', 'failed': '已停止'}
             lines = ['<h3>一键日常</h3>', escape(result.note), '<hr>']
+            blocked = any(row.group == '记录' and row.value == 'uncertain' for row in result.items)
+            not_started = []
             for row in result.items:
+                if blocked and row.group == '记录':
+                    lines.append(f'<p><b>{escape(row.name)}</b><br>{escape(row.evidence)}</p>')
+                    continue
+                if blocked and row.value == 'pending':
+                    not_started.append(escape(row.name))
+                    continue
                 state = labels.get(row.value, row.value)
                 color = '#147052' if row.value == 'completed' else '#7a4323'
                 lines.append(f'<p><b>{escape(row.name)}</b>　'
                              f'<span style="color:{color}">{escape(state)}</span>'
                              f'<br>{escape(row.evidence)}</p>')
+            if not_started:
+                lines.append(f'<p><b>未开始（{len(not_started)} 项）</b><br>' + '、'.join(not_started) + '</p>')
             if (any(row.value == 'uncertain' for row in result.items)
                     or pending_count(self.pending_journal)):
                 lines.append(f'<hr><p><a href="{PENDING_LINK}">{PENDING_ENTRY}</a>　'

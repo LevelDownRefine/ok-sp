@@ -8,8 +8,8 @@
 - 四条奖励赛道（均 2 圈）：四冠街金融区 06（GameplayID 11231901）、白日大道教堂北区 07（11411901）、四冠街公司分部 08（11251901）、莫戈街桥前区 10（11141901）。表内有同名的非奖励条目，不能只按名称选取。
 - 分支：feat/riding-tracks（阶段 1，已合入）；feat/riding-tracks-stage2（阶段 2）
 - 执行者（负责 HANDOFF.md）：yyan160
-- 文件边界：`ActivityTask.py` 骑术部分；`riding_nav.py`、`riding.py`、`riding_input.py`、`riding_reward.py` 及对应 `tests/test_riding*.py`；可增加骑术专用的赛道配置文件。不改其他玩法或公共输入层。 对本任务识别有明显帮助时，可同步修改 `assets/templates/` 中的对应图片、`assets/templates.sha256`、`tools/verify_release.py` 的清单摘要与数量和 `tests/test_distribution.py` 的预期数量。
-- 约束与不做的事：只在已确认的页面和唯一目标上输入，未知或冲突时停止，不猜坐标。允许使用资料包和维护者提供的脱敏演示提取对识别有明显帮助的图片，按 CONTRIBUTING.md 同步模板、清单及校验。
+- 文件边界：`ActivityTask.py` 骑术部分；`riding_nav.py`、`riding.py`、`riding_input.py`、`riding_reward.py` 及对应 `tests/test_riding*.py`；可增加骑术专用的赛道配置文件。不改其他玩法或公共输入层。本任务也可同步修改 `assets/templates/` 中的对应图片、`assets/templates.sha256`、`tools/verify_release.py` 的清单摘要。模板数量按清单自动核对。
+- 约束与不做的事：只在已确认的页面和唯一目标上输入，未知或冲突时停止，不猜坐标。允许使用资料包和维护者提供的脱敏演示提取识别图，按 CONTRIBUTING.md 同步模板、清单及校验。
 - 已有资料与缺口：#28 提供四条赛道脱敏演示（v0.0.33-beta.1 附件 ride-06/07/08/10，1920×1080、30 fps），可核对赛前、赛中、结算和接待员提示。演示从接待员附近开始，活动地点列表、选中目标和传送前详情仍需对应页面证据。资料包没有 09、02 的画面。
 - 维护者授权（#28 评论，2026-12-20）：资料包图片和上述演示可直接提取必要图块，随功能 PR 提交模板并加入清单；不提交整帧、录像原件、账号信息或无关素材。
 - 验收标准：

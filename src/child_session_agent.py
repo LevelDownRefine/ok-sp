@@ -357,6 +357,43 @@ def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=No
     return launchers
 
 
+def _click_launcher_button(hwnd, point):
+    import win32api
+    import win32con
+    import win32gui
+
+    def check_target():
+        if win32gui.GetForegroundWindow() != hwnd:
+            raise RuntimeError("launcher window is not in front")
+        if _root_window(win32gui.WindowFromPoint(point)) != hwnd:
+            raise RuntimeError("launcher start button is covered")
+        down = _pressed_vks()
+        if F10_VK in down:
+            raise RuntimeError("F10 pressed, launcher click cancelled")
+        if down:
+            raise RuntimeError("manual key/button pressed")
+
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+    win32gui.BringWindowToTop(hwnd)
+    if win32gui.GetForegroundWindow() != hwnd:
+        win32gui.SetForegroundWindow(hwnd)
+    time.sleep(0.35)
+    check_target()
+    win32api.SetCursorPos(point)
+    time.sleep(0.15)
+    if tuple(win32gui.GetCursorPos()) != point:
+        raise RuntimeError("cursor did not land on launcher start button")
+    check_target()
+    user32 = ctypes.windll.user32
+    user32.mouse_event(0x0002, 0, 0, 0, 0)
+    try:
+        time.sleep(0.08)
+    finally:
+        user32.mouse_event(0x0004, 0, 0, 0, 0)
+
+
 def _launcher_control_on_sta(invoke=False):
     """Inspect/click the official launcher; runs only on its persistent STA worker."""
     import win32gui
@@ -424,37 +461,7 @@ def _launcher_control_on_sta(invoke=False):
                  (int(rect.top) + int(rect.bottom)) // 2)
         result["point"] = [point[0], point[1]]
         try:
-            import win32api
-            import win32con
-            if win32gui.IsIconic(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-            win32gui.BringWindowToTop(hwnd)
-            try:
-                win32gui.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
-            time.sleep(0.35)
-            if int(win32gui.GetForegroundWindow() or 0) != hwnd:
-                result["reason"] = "launcher window is not in front"
-                return result
-            if _root_window(win32gui.WindowFromPoint(point)) != hwnd:
-                result["reason"] = "launcher start button is covered"
-                return result
-            if _pressed_vks():
-                result["reason"] = "manual key/button pressed"
-                return result
-            win32api.SetCursorPos(point)
-            time.sleep(0.15)
-            if tuple(win32gui.GetCursorPos()) != point:
-                result["reason"] = "cursor did not land on launcher start button"
-                return result
-            user32 = ctypes.windll.user32
-            user32.mouse_event(0x0002, 0, 0, 0, 0)  # left down
-            try:
-                time.sleep(0.08)
-            finally:
-                user32.mouse_event(0x0004, 0, 0, 0, 0)  # left up
+            _click_launcher_button(hwnd, point)
             result["invoked"] = True
             result["method"] = "guarded_mouse_click"
             return result
@@ -678,7 +685,6 @@ def _install():
         original_init(self, *args, **kwargs)
         self.input._probe_agent = self
     agent_server.Agent.__init__ = agent_init
-    original_frame = agent_server.Agent.frame
     original_serve = agent_server.Agent.serve
 
     def _get_wgc_worker(self):

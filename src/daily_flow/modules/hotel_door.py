@@ -805,14 +805,12 @@ class DoorTrack:
     def __init__(self, *, compensate=False):
         self.compensate = compensate
         self.close_approach = False
-        self.commit_until = 0.
         self.side_steps = 0
         self.stalls = 0
         self.correct_stall = False
         self.midpoint_check = False
         self.portal = None
         self.portal_until = 0.
-        self.cross_until = 0.
         self.crossing = False
 
     def direction(self, *, walking=False):
@@ -856,7 +854,6 @@ class DoorTrack:
         self.template_reads = 0
         self.portal = None
         self.portal_until = 0.
-        self.cross_until = 0.
         self.crossing = False
 
     def _locate(self, frame, reach):
@@ -893,20 +890,17 @@ class DoorTrack:
 
     def begin_crossing(self):
         self.review_choice = False
-        # 仅外层多帧确认 W 后进入。短时遮挡不重置计时，HUD、失焦与停止检查照常。
-        self.commit_until = 0.
+        # 仅记录穿门阶段。每帧仍需核验门洞、方向和唯一性。
         if self.compensate and self.close_approach and self.portal:
-            self.commit_until = monotonic() + 1.35
             self.crossing = True
 
     def _threshold_direction(self, frame):
         action = self._portal_direction(walking=True)
-        if action and not self.cross_until and self.close_approach:
-            # 仅在已锁定的门口、已按住 W 且宽光幕与前进线重合时承诺最后一小段。
+        if action and not self.crossing and self.close_approach:
+            # 仅在已锁定的门口、已按住 W 且宽光幕与前进线重合时记录穿门状态。
             # 不在这里重新按键或续期。房号、难度、停止键与焦点仍逐帧检查。
             glows = list(_threshold_openings(frame, floor_only=True))
             if len(glows) == 1 and abs(glows[0][0]-self.x) <= 60 and abs(glows[0][0]-720) <= 72:
-                self.cross_until = min(self.portal_until, monotonic()+.85)
                 self.crossing = True
         return action
 
@@ -940,21 +934,12 @@ class DoorTrack:
                 return None
         # 近门字样会从顶部移出。仅持键中可延续同一门洞，不能用门框起步或转向。
         if walking and self.portal:
-            if self.commit_until and monotonic() < self.commit_until:
-                self.reason = ''
-                return '靠近'+self.kind, 'w'
             self.reason = '近门不再可见'
             x, top, width = self.portal
             if monotonic() > self.portal_until:
                 return None
-            if top < 610 and self.crossing and monotonic() < self.cross_until:
-                return '靠近'+self.kind, 'w'
             if top >= 610:
                 openings = list(_threshold_openings(frame))
-                # 遮挡保护只补缺帧。出现偏离或竞争入口时不能压过新证据。
-                if not openings and self.crossing and monotonic() < self.cross_until:
-                    self.reason = ''
-                    return '靠近'+self.kind, 'w'
                 if openings and max(p[0] for p in openings)-min(p[0] for p in openings) > 70:
                     self.reason = '门槛不唯一'
                     return None
@@ -984,10 +969,9 @@ class DoorTrack:
                     or not width-25 <= size <= width+120):
                 return None
             self.portal = current
-            if (self.compensate and size >= 235 and not self.cross_until
+            if (self.compensate and size >= 235 and not self.crossing
                     and abs(cx-aim_x_for(65)) <= 52):
                 self.crossing = True
-                self.cross_until = min(self.portal_until,monotonic()+.85)
             self.x, self.y = cx, cy
             self.reason = ''
             return self._portal_direction(walking=True)

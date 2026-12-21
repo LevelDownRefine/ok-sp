@@ -518,8 +518,9 @@ class HotelDoorTest(unittest.TestCase):
         self.assertEqual(read(), ('靠近光幕','w'))
         self.assertEqual(track.follow_portal(self.frame), ('靠近光幕','w'))
         track.begin_crossing()
-        self.frame[610:] = 0
         self.assertEqual(track.follow(self.frame,walking=True), ('靠近光幕','w'))
+        self.frame[610:] = 0
+        self.assertIsNone(track.follow(self.frame,walking=True))
         self.frame[290:325,:310] = 0
         self.assertIsNone(track.follow(self.frame,walking=True))
         track.portal = (819,717,380)
@@ -704,13 +705,14 @@ class HotelDoorTest(unittest.TestCase):
             self.assertEqual(track.follow(self.frame,walking=True), ('靠近战斗门','w'))
             self.assertEqual(track.portal, (774,667,210))
             self.assertTrue(track.crossing)
+            track.begin_crossing()
             rival = self.frame.copy()
             rival[667:800,1122:1227] = (60,142,195)
             self.assertIsNone(track.follow(rival, walking=True))
             self.assertEqual(track.reason, '门槛不唯一')
         self.frame[610:980] = 0
         with patch.object(hotel_door,'monotonic',return_value=10.7):
-            self.assertEqual(track.follow(self.frame,walking=True), ('靠近战斗门','w'))
+            self.assertIsNone(track.follow(self.frame,walking=True))
             changed = self.frame.copy()
             changed[290:325,:310] = 0
             self.assertIsNone(track.follow(changed,walking=True))

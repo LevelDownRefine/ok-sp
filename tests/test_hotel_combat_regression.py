@@ -74,7 +74,8 @@ class HotelCombatTests(unittest.TestCase):
 
     def prepare_defense(self):
         self.task.executor.feature_set.feature_exists.side_effect = (
-            lambda key: key != 'sp_auto_combat_dodge_prompt')
+            lambda key: key != 'sp_auto_combat_dodge_prompt' and key not in {
+                'sp_auto_' + part for part in combat.PARRY_PARTS})
         self.task.config.update({combat.HOTEL_DODGE: True, combat.OPTIONAL['parry']: True})
         self.image[:] = 15
         self.image[694:716,940:980:3] = 220
@@ -138,16 +139,16 @@ class HotelCombatTests(unittest.TestCase):
     def test_dodge_requires_aligned_pair_and_ignores_side_hud(self):
         self.prepare_defense()
         self.scene = 'dodge'
-        self.assertTrue(combat.center_dodge(self.image, self.task))
+        self.assertTrue(combat.hotel_center_dodge(self.image, self.task))
         self.words[1].name = '化解'
-        self.assertFalse(combat.center_dodge(self.image, self.task))
+        self.assertFalse(combat.hotel_center_dodge(self.image, self.task))
         self.words[1].name = '闪避'
         self.words[1].x += 36
-        self.assertFalse(combat.center_dodge(self.image, self.task))
+        self.assertFalse(combat.hotel_center_dodge(self.image, self.task))
         self.image[:,1700:] = 245
         self.image[:,880:1040] = 0
         self.task.ocr.reset_mock()
-        self.assertFalse(combat.center_dodge(self.image, self.task))
+        self.assertFalse(combat.hotel_center_dodge(self.image, self.task))
         self.task.ocr.assert_not_called()
 
     def test_disabled_dodge_ignores_legacy_setting(self):
@@ -218,7 +219,7 @@ class HotelCombatTests(unittest.TestCase):
     def test_hotel_reads_center_without_dodge_template_but_non_hotel_stays_strict(self):
         features = self.task.executor.feature_set
         features.feature_exists.side_effect = (
-            lambda name: name != 'sp_auto_combat_dodge_prompt')
+            lambda name: name not in ('sp_auto_combat_dodge_prompt', 'sp_auto_combat_dodge_key'))
         self.task.config = dict(self.task.config, **{combat.OPTIONAL['dodge']: True})
         result = self.play([(0, 'combat'), (.05, 'combat'), (.1, 'cards')])
         self.assertIn('选卡', result)

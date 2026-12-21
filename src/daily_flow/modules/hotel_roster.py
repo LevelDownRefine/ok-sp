@@ -51,7 +51,7 @@ _SEP_RE = re.compile(r'[,，、/|;\s]+')
 @dataclass(frozen=True)
 class RosterDecision:
     page_matched: bool
-    status: str  # not_roster_page | select_card | focus_slot | clear_slots | register | ready | blocked
+    status: str  # not_roster_page | select_card | focus_slot | clear_slots | register | ready | blocked | unavailable
     action: tuple[str, tuple[int, int]] | None
     cards: tuple[RosterCard, ...] = ()
     slots: tuple[SlotState, ...] = ()
@@ -64,7 +64,7 @@ class RosterDecision:
 def configure(task) -> None:
     """为旅馆任务注册可选的选人排位配置项（不影响原有配置键）。"""
     task.default_config.update({
-        CFG_AUTO_ROSTER: True,
+        CFG_AUTO_ROSTER: False,
         CFG_LINEUP: '',
         CFG_ELEMENT: '自动',
         CFG_STYLE: '自动',
@@ -73,6 +73,7 @@ def configure(task) -> None:
     task.config_type[CFG_ELEMENT] = {'type': 'drop_down', 'options': list(_ELEMENT_CHOICES)}
     task.config_type[CFG_STYLE] = {'type': 'drop_down', 'options': list(_STYLE_CHOICES)}
     if hasattr(task, 'config_description'):
+        task.config_description[CFG_AUTO_ROSTER] = '实验功能，默认关闭。若缺少角色头像模板，请手动选人。'
         task.config_description[CFG_LINEUP] = (
             '按 1~4 号位顺序填写角色名（逗号分隔，如：灰姑娘,汀思黎,馨西亚二世,法索）；留空则自动选人。'
         )
@@ -237,6 +238,8 @@ def plan_roster_step(
         return RosterDecision(False, 'not_roster_page', None, reason='非选人页面')
 
     recog = recognizer or CharacterRecognizer()
+    if not recog.avatars:
+        return RosterDecision(True, 'unavailable', None, reason='缺少角色头像模板，请关闭自动选人并手动选人。')
     cards = tuple(recog.recognize_roster_grid(img, task=task, read_levels=read_levels))
     if len(cards) < 2:
         return RosterDecision(True, 'blocked', None, cards=cards, reason=f'左侧仅识别到 {len(cards)} 名角色，不足 2 人')
@@ -297,7 +300,10 @@ def plan_roster_step(
     next_idx = next((i for i in range(n) if not slots[i].occupied), None)
     if next_idx is not None:
         focused = detect_focused_slot(img)
-        if focused is not None and focused != next_idx:
+        if focused is None:
+            return RosterDecision(True, 'blocked', None, cards=cards, slots=slots, target=target,
+                                  reason='无法确认当前焦点槽位，暂停选人。')
+        if focused != next_idx:
             return RosterDecision(
                 True, 'focus_slot', (f'选中{next_idx + 1}号槽位', HOTEL_SLOT_CENTERS[next_idx]),
                 cards=cards, slots=slots, target=target, missing=missing,
@@ -346,7 +352,7 @@ def roster_action(
 ) -> RosterDecision | None:
     """按 `task.config` 自动执行选人排位决策；若未开启自动选人则返回 None。"""
     cfg = getattr(task, 'config', None) or {}
-    if not cfg.get(CFG_AUTO_ROSTER, True):
+    if not cfg.get(CFG_AUTO_ROSTER, False):
         return None
     decision = plan_roster_step(
         frame,

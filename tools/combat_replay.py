@@ -1,6 +1,7 @@
 """Local-only video replay. Pixel features are cues, not gameplay or input facts."""
 import argparse
 import csv
+import json
 import math
 import os
 from pathlib import Path
@@ -73,8 +74,9 @@ def observe(frame):
                 q_input="unknown", q_release="unconfirmed")
 
 
-def replay(capture, box, every):
-    if not capture.isOpened() or not isinstance(every, int) or every < 1:
+def _decoded(capture, box):
+    """Yield (index, timestamp, client) and reject unreadable or inconsistent video."""
+    if not capture.isOpened():
         raise ValueError("unreadable video or invalid sample spacing")
     fps = float(capture.get(FPS))
     if not math.isfinite(fps) or fps <= 0:
@@ -94,21 +96,149 @@ def replay(capture, box, every):
         if not math.isfinite(timestamp) or timestamp < 0 or timestamp <= previous:
             raise ValueError(f"decoder did not provide increasing timestamps at frame {index}")
         previous = timestamp
-        if index % every == 0:
-            yield dict(frame=index, t_s=f"{timestamp:.6f}", **observe(client))
+        yield index, timestamp, client
         index += 1
     if index != expected:
         raise ValueError(f"incomplete or inconsistent video: decoded {index} of {int(expected)} frames")
 
 
-def _export(output, rows):
+def replay(capture, box, every):
+    if not isinstance(every, int) or every < 1:
+        raise ValueError("unreadable video or invalid sample spacing")
+    for index, timestamp, client in _decoded(capture, box):
+        if index % every == 0:
+            yield dict(frame=index, t_s=f"{timestamp:.6f}", **observe(client))
+
+
+# 中央化解/闪避提示回放：只调用真实 Player.step 与 Decision，记录识别和拟派发动作，不发送输入。
+PROMPT_FIELDS = ("frame", "t_s", "raw_parry", "raw_dodge", "page", "parry", "dodge", "action", "error")
+
+
+def load_features(root):
+    """与 OK 运行时相同的 FeatureSet 与模板目录；需安装 ok-script。"""
+    from ok.feature.FeatureSet import FeatureSet
+    root = Path(root).resolve()
+    return FeatureSet(False, str(root / "assets" / "features.json"), 0, 0,
+                      template_folder=str(root / "assets" / "templates"))
+
+
+def prompt_replay(capture, box, every, features, config):
+    if not isinstance(every, int) or every < 1:
+        raise ValueError("unreadable video or invalid sample spacing")
+    return prompt_steps(((index, timestamp, client) for index, timestamp, client in _decoded(capture, box)
+                         if index % every == 0), features, config)
+
+
+def prompt_steps(frames, features, config):
+    """frames：按时间递增的 (帧号, 秒, 1920×1080 客户区)。录像与帧序列回放（tools/offline_replay.py）共用。"""
+    from types import SimpleNamespace
+    from src.daily_flow.modules import combat
+    task = SimpleNamespace(config=config)
+    player = decision = None
+    for index, timestamp, client in frames:
+        if player is None:
+            if not features.check_size(client):
+                raise ValueError("templates not loaded")
+            player = combat.Player(combat.prompt_regions(features, config))
+            decision = combat.Decision()
+        hit = combat.frame_hit(client, features) if hasattr(combat, "frame_hit") else _legacy_hit(client, features)
+        error = ""
+        try:
+            # 只看中央提示本身，不经页面确认，用来区分识别漏检与页面未确认。
+            raw = {kind: int(bool(getattr(combat, "center_" + kind, lambda _: False)(hit)))
+                   for kind in ("parry", "dodge")}
+            state = player.step(client, task, hit)
+        except RuntimeError as failure:
+            # 实机中同样的异常会停止战斗任务。这里记录后按未知画面继续统计。
+            error = str(failure)
+            raw = dict(parry=0, dodge=0)
+            state = dict(page="unknown", parry=False, dodge=False)
+        if error:
+            decision.interrupt()
+            action = None
+        else:
+            action = decision.next_action(state, config, timestamp)
+        yield dict(frame=index, t_s=f"{timestamp:.6f}", raw_parry=raw["parry"], raw_dodge=raw["dodge"],
+                   page=state["page"], parry=int(bool(state.get("parry"))), dodge=int(bool(state.get("dodge"))),
+                   action=action or "", error=error)
+
+
+def _legacy_hit(client, features):
+    """供对照旧版 combat.py（无 frame_hit）时使用，与旧 run_combat 内的 hit 相同。"""
+    from src.daily_flow.template_match import Feature, unique_hit
+
+    def hit(name, x, y, r, b, threshold=.90):
+        return unique_hit(client, features, Feature("sp_auto_" + name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+    return hit
+
+
+def read_labels(path):
+    """标注 CSV：kind(parry/dodge),first,last（含首尾帧号，逐帧人工核对）。"""
+    with open(path, encoding="utf-8", newline="") as stream:
+        labels = [(row["kind"], int(row["first"]), int(row["last"]))
+                  for row in csv.DictReader(line for line in stream if not line.startswith("#"))]
+    for kind, first, last in labels:
+        if kind not in ("parry", "dodge") or not 0 <= first <= last:
+            raise ValueError(f"invalid label {kind},{first},{last}")
+    return labels
+
+
+def _spread(values):
+    return [round(min(values), 3), round(sum(values) / len(values), 3), round(max(values), 3)] if values else None
+
+
+def summarise(rows, labels, fps=30.0):
+    """按提示类型分别统计：段数、识别（不经页面确认/经页面确认）、首次识别与派发延迟、拟派发、漏检、误判和重复触发。"""
+    rows = [dict(r, frame=int(r["frame"])) for r in rows]
+    result = {}
+    for kind in ("parry", "dodge"):
+        segments = [(a, b) for k, a, b in labels if k == kind]
+
+        def inside(frame):
+            return any(a <= frame <= b for a, b in segments)
+
+        def flag(row, name):
+            return str(row.get(name, "")) == "1"
+        raw, gated, fired, counts, frames, seen = [], [], [], [], 0, 0
+        for a, b in segments:
+            part = [r for r in rows if a <= r["frame"] <= b]
+            frames += len(part)
+            seen += sum(flag(r, "raw_" + kind) for r in part)
+            for out, test in ((raw, lambda r: flag(r, "raw_" + kind)), (gated, lambda r: flag(r, kind)),
+                              (fired, lambda r: r["action"] == kind)):
+                hits = [r["frame"] for r in part if test(r)]
+                out.append((hits[0] - a) / fps if hits else None)
+            # 派发只会发生在识别到提示的帧上，段外派发都计为误触发。
+            counts.append(sum(r["action"] == kind for r in part))
+        stray = [r["frame"] for r in rows if r["action"] == kind and not inside(r["frame"])]
+        result[kind] = dict(
+            segments=len(segments),
+            raw_detected=sum(v is not None for v in raw),
+            raw_first_s=_spread([v for v in raw if v is not None]),
+            raw_frames=f"{seen}/{frames}",
+            raw_false_frames=[r["frame"] for r in rows if flag(r, "raw_" + kind) and not inside(r["frame"])],
+            page_detected=sum(v is not None for v in gated),
+            page_first_s=_spread([v for v in gated if v is not None]),
+            false_frames=[r["frame"] for r in rows if flag(r, kind) and not inside(r["frame"])],
+            answered=sum(v is not None for v in fired),
+            first_action_s=_spread([v for v in fired if v is not None]),
+            intended=sum(counts) + len(stray),
+            missed=[seg for seg, v in zip(segments, fired) if v is None],
+            repeated=[seg for seg, n in zip(segments, counts) if n > 1],
+            false_actions=stray,
+            errors=sum(1 for r in rows if r.get("error")),
+        )
+    return result
+
+
+def _export(output, rows, fields=FIELDS):
     """Publish a complete file without replacing a concurrent writer's output."""
     stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=output.parent,
                                          prefix=".replay-", suffix=".tmp", delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
-            writer = csv.DictWriter(stream, FIELDS)
+            writer = csv.DictWriter(stream, fields)
             writer.writeheader()
             writer.writerows(rows)
         if os.name == "nt":
@@ -125,18 +255,43 @@ def main(argv=None):
     parser.add_argument("--client", nargs=4, type=int, metavar=("X", "Y", "W", "H"), required=True)
     parser.add_argument("--every", type=int, default=3, help="sample every N decoded frames")
     parser.add_argument("--output", type=Path, required=True, help="new feature-only CSV")
+    parser.add_argument("--prompts", action="store_true",
+                        help="replay center parry/dodge recognition and intended actions (needs ok-script)")
+    parser.add_argument("--enable", nargs="+", choices=("parry", "dodge", "attack"),
+                        default=["parry", "dodge", "attack"], help="options switched on for --prompts")
+    parser.add_argument("--labels", type=Path, help="per-segment labels CSV; prints a summary (with --prompts)")
     args = parser.parse_args(argv)
     if not args.video.is_file() or args.video.suffix.lower() not in {".mp4", ".mov", ".mkv", ".avi", ".webm"}:
         parser.error("provide a local video file")
+    if args.labels and not args.prompts:
+        parser.error("--labels requires --prompts")
     if os.path.lexists(args.output):
         raise FileExistsError(args.output)
     if not callable(getattr(cv2, "VideoCapture", None)):
         parser.error("当前 OpenCV 缺少视频解码功能。请在单独安装 opencv-python-headless 的离线环境运行。")
+    labels = read_labels(args.labels) if args.labels else None
     capture = cv2.VideoCapture(str(args.video))
     try:
-        _export(args.output, replay(capture, args.client, args.every))
+        if not args.prompts:
+            _export(args.output, replay(capture, args.client, args.every))
+            return
+        from src.daily_flow.modules import combat
+        # 回放开启化解、闪避与普攻，观察提示与普攻的让位；Q/E 不参与。
+        config = {combat.OPTIONAL["parry"]: "parry" in args.enable, combat.OPTIONAL["dodge"]: "dodge" in args.enable,
+                  combat.ATTACK: "attack" in args.enable, "大招 Q": False, "技能 E": False}
+        features = load_features(Path(__file__).resolve().parents[1])
+        fps = float(capture.get(FPS))
+        rows = []
+
+        def collect():
+            for row in prompt_replay(capture, args.client, args.every, features, config):
+                rows.append(row)
+                yield row
+        _export(args.output, collect(), PROMPT_FIELDS)
     finally:
         capture.release()
+    if labels is not None:
+        print(json.dumps(summarise(rows, labels, fps=fps), ensure_ascii=False))
 
 
 if __name__ == "__main__":

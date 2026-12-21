@@ -8,6 +8,8 @@ SECONDS_CAP = 24.0   # 同一场补找累计用时
 ROUND_CAP = 4        # 首次搜索加退回搜索的总轮数
 STILL_CAP = 6        # 连续实际转动后，同侧屏边提示或标记位置仍不变
 STILL_PX = 6
+REREAD_SECONDS = 1.5  # 接近中转向后未连续确认指引时，单次原地重读时长（不发输入，计入累计用时）
+REREAD_PX = 64        # 重读确认：相邻两帧标记横纵位移不超过此值（与接近流程的换边确认相同）
 
 
 def side(page):
@@ -23,6 +25,17 @@ def conflicting(a, b):
     return None not in (side(a.page), side(b.page)) and side(a.page) != side(b.page)
 
 
+def steady(a, b):
+    """相邻两帧给出同一指引：页面相同；两帧都有标记时位移不超过 REREAD_PX。
+
+    Scene 比较不含标记坐标，这里补上：跳到别处的同名标记不算连续确认。"""
+    if a is None or b is None or a.page != b.page:
+        return False
+    if a.reward_marker is None or b.reward_marker is None:
+        return True
+    return max(abs(p-q) for p, q in zip(a.reward_marker, b.reward_marker)) <= REREAD_PX
+
+
 @dataclass
 class SearchBudget:
     turns: int = 0       # training_turn 返回 turned
@@ -30,8 +43,10 @@ class SearchBudget:
     recovers: int = 0    # recentered / edge_retry
     stills: int = 0      # 连续转动后画面所示方向不变
     rounds: int = 0
+    rereads: int = 0     # 接近中转向后原地重读的次数（不转动、不开新轮）
     spent: float = 0.
     reason: str = '尚未搜索'
+    tail: tuple = ()     # 补找与重读中最近两帧的画面类型
     _last: tuple | None = None
     _base: int = 0
     _pending: tuple | None = None
@@ -83,8 +98,11 @@ class SearchBudget:
             raise RuntimeError('补找转向未确认')
         self._pending = None
 
+    def saw(self, page):
+        self.tail = (*self.tail, page)[-2:]
+
     def summary(self, last_page):
         return (f'实际转向={self.turns}/{TURN_CAP}，对准转向={self.aimed}，'
                 f'回中/边缘={self.recovers}/{RECOVER_CAP}，无变化={self.stills}/{STILL_CAP}，'
-                f'轮次={self.rounds}/{ROUND_CAP}，用时={self.spent:.1f}/{SECONDS_CAP:.0f}秒，'
-                f'末次原因={self.reason}，末帧={last_page}')
+                f'轮次={self.rounds}/{ROUND_CAP}，重读={self.rereads}，用时={self.spent:.1f}/{SECONDS_CAP:.0f}秒，'
+                f'末次原因={self.reason}，末帧={last_page}，末两帧={"/".join(self.tail) or "无"}')
