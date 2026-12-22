@@ -50,12 +50,11 @@ class AutoEstateTask(BaseTask):
 
                     gate = FrameGate()
 
-                    def next_image():
+                    def read_page(frame):
                         if self.live:
                             driver.check()
                         else:
                             guard(driver.target)
-                        frame = self.next_frame()
                         frame = gate.accept(frame, self.executor,
                                             client_size=driver.size if self.live else (1920, 1080))
                         from src.resolution import supported_size
@@ -66,7 +65,7 @@ class AutoEstateTask(BaseTask):
                         return read_estate(self, frame, .75)
 
                     cycle = run_estate_cycle(
-                        self, flow, driver, next_image,
+                        self, flow, driver, read_page,
                         gateway=ActionGateway(self, journal), lease=lease,
                         live=self.live, scope=self.scope,
                         error_types=(RuntimeError, OSError, psutil.Error, pywintypes.error))

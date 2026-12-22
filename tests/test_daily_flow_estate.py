@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, ModuleStatus
 from src.daily_flow.estate_runner import EstateCycleResult, run_estate_cycle
+from tests.estate_wait import install_wait
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules.estate import ESTATE_ALLOWED_ACTIONS, EstateModule
@@ -52,6 +53,7 @@ def load_task():
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     obj = module.DailyUnifiedTask()
+    install_wait(obj)
     obj.config = dict(obj.default_config)
     return obj, ok.og.my_app.ready.emit
 
@@ -155,11 +157,13 @@ def replay(sequence):
 def shared_cycle(source, flow, driver, *, live=False, allowed_actions=None):
     task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock())
     next_image = source if callable(source) else replay(source)
+    task.next_frame = object
+    install_wait(task)
     lease = WindowLeaseManager().acquire()
     try:
         gateway = ActionGateway(task, NoPendingJournal())
         cycle = run_estate_cycle(
-            task, flow, driver, next_image, gateway=gateway, lease=lease,
+            task, flow, driver, lambda frame: next_image(), gateway=gateway, lease=lease,
             live=live, scope='test', allowed_actions=allowed_actions)
         return cycle, task
     finally:

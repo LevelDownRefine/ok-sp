@@ -47,12 +47,11 @@ class EstateModule:
         self._resume = None
 
     @staticmethod
-    def _next_image(task, driver):
+    def _page_reader(task, driver):
         gate = FrameGate()
 
-        def next_image():
+        def read_page(frame):
             driver.check()
-            frame = task.next_frame()
             frame = gate.accept(frame, task.executor, client_size=driver.size)
             from src.resolution import supported_size
             if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size)
@@ -61,63 +60,41 @@ class EstateModule:
                 raise RuntimeError('截图或绑定发生变化。')
             # 拒绝分类由共享执行循环 run_estate_cycle 记录（#90）。
             return _read_estate(task, frame, .75)
-        return next_image
+        return read_page
 
     @staticmethod
-    def _initial_page(task, next_image, lease) -> tuple[str | None, str]:
-        """点击「城中动向」前的起始页确认（#92）：只读，不发送输入。
-
-        连续两张独立新帧确认同一合法起点（主界面，或入口唯一的主菜单）才返回该页。
-        首次 2 帧不满足时最多再做 3 轮、每轮 2 帧的只读复核，容许切回前台、主界面与
-        主菜单切换和入口迟到。从未满足时返回 (None, 具体缺口)。失焦、切窗或用户接管
-        由 next_image 抛出，原样向上，不做恢复点击。
-        """
-        frames = 2 * (1 + START_ROUNDS)
-        previous, gap = None, '未取得画面'
-        for count in range(1, frames + 1):
-            lease.assert_valid()
-            view, boxes, _ = next_image()
-            check_task_runtime(task)
-            page = view.page
-            legal = page == HOME or (page == MENU and button(CITY, boxes) is not None)
-            if legal and previous == page:
-                return page, ''
-            if page == UNKNOWN:
-                gap = '起始页未知'
-            elif page not in (HOME, MENU):
-                gap = f'当前为{page}，不是主界面或主菜单'
-            elif not legal:
-                gap = '主菜单未读到唯一城中动向入口'
-            elif previous is not None:
-                gap = '主界面与主菜单切换中'
-            else:
-                gap = '仅一帧确认起始页'
-            previous = page if legal else None
-            if count < frames:
-                task.sleep(.2)
-        return None, f'{gap}；读取 {frames} 帧，只读复核 {START_ROUNDS} 轮'
-
-    @staticmethod
-    def _return_page(task, next_image, lease, flow, gateway=None) -> tuple[str | None, str]:
-        """恢复返回前的只读确认：连续两张新帧为同一已确认页面（地产、城中动向、主菜单或主界面）。"""
-        frames = 2 * (1 + START_ROUNDS)
-        previous, gap = None, '未取得画面'
+    def ensure_home(task, read_page, lease, gateway, *, resume=None):
+        """确认连续两帧的安全起点。已在主菜单时直接继续，恢复时只允许退出。"""
+        previous, gap, count = None, '未取得画面', 0
         expired = getattr(gateway, 'expired', None)
-        for count in range(1, frames + 1):
+
+        def sample():
+            nonlocal previous, gap, count
             lease.assert_valid()
+            check_task_runtime(task)
             if callable(expired) and expired():
                 raise RuntimeError('超过总超时，未发送输入。')
-            view, _, logs = next_image()
-            check_task_runtime(task)
-            page = flow.observe(view, logs).page
-            legal = page in (ESTATE, CITY, MENU, HOME)
-            if legal and previous == page:
-                return page, ''
-            gap = '当前页面未知' if not legal else '页面切换中' if previous else '仅一帧确认当前页面'
+            view, boxes, logs = read_page(task.frame)
+            count += 1
+            page = resume.observe(view, logs).page if resume else view.page
+            legal = False
+            if page == UNKNOWN:
+                gap = '当前页面未知' if resume else '起始页未知'
+            elif not resume and page not in (HOME, MENU):
+                gap = f'当前为{page}，不是主界面或主菜单'
+            elif not resume and page == MENU and button(CITY, boxes) is None:
+                gap = '主菜单未读到唯一城中动向入口'
+            else:
+                if previous == page:
+                    return page, ''
+                gap = '主界面与主菜单切换中' if previous else '仅一帧确认起始页'
+                legal = True
             previous = page if legal else None
-            if count < frames:
-                task.sleep(.2)
-        return None, f'{gap}；读取 {frames} 帧'
+            if count >= 2 * (1 + START_ROUNDS):
+                return None, f'{gap}；读取 {count} 帧，只读复核 {START_ROUNDS} 轮'
+
+        return task.wait_until(sample, time_out=30, settle_time=0,
+                               post_action=lambda: task.sleep(.2)) or (None, gap)
 
     def _keep_return(self, lease, gateway, flow, cycle):
         """返回阶段被可恢复中断打断且没有发出领取：记下来，窗口恢复后只继续返回。"""
@@ -185,10 +162,10 @@ class EstateModule:
             if journal is not None:
                 journal.assert_clear()
             driver = task.executor.interaction.estate_input()
-            next_image = self._next_image(task, driver)
+            read_page = self._page_reader(task, driver)
             if resume is not None:
-                return self._resume_return(task, lease, gateway, driver, next_image, flow, resume, errors)
-            start, gap = self._initial_page(task, next_image, lease)
+                return self._resume_return(task, lease, gateway, driver, read_page, flow, resume, errors)
+            start, gap = self.ensure_home(task, read_page, lease, gateway)
             if start is None:
                 return ModuleResult(
                     module_id=self.module_id,
@@ -202,7 +179,7 @@ class EstateModule:
             flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
             flow.expected = start
             cycle = run_estate_cycle(
-                task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,
+                task, flow, driver, read_page, gateway=gateway, lease=lease, live=True,
                 scope='一键日常 · 游戏窗口', allowed_actions=ESTATE_ALLOWED_ACTIONS | {BONUS},
                 error_types=errors)
             self._keep_return(lease, gateway, flow, cycle)
@@ -229,9 +206,9 @@ class EstateModule:
                 if driver in monitors:
                     monitors.remove(driver)
 
-    def _resume_return(self, task, lease, gateway, driver, next_image, flow, resume, errors):
+    def _resume_return(self, task, lease, gateway, driver, read_page, flow, resume, errors):
         """同一轮窗口恢复后：不再点城中动向、地产或领取，只从已确认页面逐级 Esc 回主界面。"""
-        page, gap = self._return_page(task, next_image, lease, flow, gateway)
+        page, gap = self.ensure_home(task, read_page, lease, gateway, resume=flow)
         if page is None:
             notes = (*resume.notes, f'窗口恢复后未确认当前页面（{gap}），未发送输入。{TAKEOVER}')
             return ModuleResult(
@@ -250,7 +227,7 @@ class EstateModule:
         flow.incomplete_evidence = resume.incomplete_evidence
         flow.skipped_cooldown = resume.skipped_cooldown
         cycle = run_estate_cycle(
-            task, flow, driver, next_image, gateway=gateway, lease=lease, live=True,
+            task, flow, driver, read_page, gateway=gateway, lease=lease, live=True,
             scope='一键日常 · 游戏窗口', allowed_actions=frozenset({ESC}), error_types=errors)
         self._keep_return(lease, gateway, flow, cycle)
         self._record(task, flow)

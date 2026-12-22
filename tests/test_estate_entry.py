@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.estate_runner import run_estate_cycle
+from tests.estate_wait import install_wait
 from src.daily_flow.journal import NoPendingJournal
 from src.daily_flow.modules.estate import EstateModule
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -557,6 +558,7 @@ class ModuleHarness(unittest.TestCase):
                                recover_daily=Mock(return_value=None))
         task.executor = Executor(driver, clock, step)
         task.next_frame = task.executor.next_frame
+        install_wait(task)
         self.enterContext(patch('src.daily_flow.estate_runner.monotonic', clock))
         self.enterContext(patch('src.daily_flow.modules.estate.monotonic', clock))
         self.enterContext(patch('src.daily_flow.modules.estate._read_estate', side_effect=screen.read))
@@ -794,12 +796,13 @@ class RunnerEntryTests(unittest.TestCase):
         flow = EstateRun(clock(), stop_uncertain=True)  # GameEstateTask 的设置
         self.enterContext(patch('src.daily_flow.estate_runner.monotonic', clock))
 
-        def next_image():
+        def next_image(frame):
             clock.t += step
             if slow_fresh and flow.expected == ESTATE and '地产' not in driver.sent:
                 clock.t += slow_fresh  # 点击前复读很慢
             return screen.read()
-        task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock())
+        task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock(), next_frame=object)
+        install_wait(task)
         gateway = ActionGateway(task, NoPendingJournal())
         gateway.clock = clock
         lease = WindowLeaseManager().acquire()
