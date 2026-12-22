@@ -37,36 +37,42 @@ class AutoEstateTask(BaseTask):
 
     def enter_estate(self, view):
         if view.page == HOME:
-            self._send(ESC, view)
-            view = self.wait_page(MENU)
-        self._send(CITY, view)
-        city = self.wait_page(CITY)
-        self._send('地产', city)
-        return self.wait_page(ESTATE, timeout=25)
+            view = self.act_and_wait(view, ESC, expect=MENU)
+        city = self.act_and_wait(view, CITY, expect=CITY)
+        return self.act_and_wait(city, '地产', expect=ESTATE, timeout=25)
 
     def collect_milestone(self, view):
         if view.milestone_ready:
-            return self._claim(BONUS, view, lambda v: v.milestone_ready is False)
+            return self.act_and_wait(view, BONUS, expect=ESTATE, check=lambda v: v.milestone_ready is False)
         if view.milestone_ready is None:
             self._notes.append('里程碑状态不明，跳过。')
         return view
 
     def collect_income(self, view):
         if view.available:
-            return self._claim(INCOME, view, lambda v: not v.available)
+            return self.act_and_wait(view, INCOME, expect=ESTATE, check=lambda v: not v.available)
         self._notes.append('普通收益冷却中，跳过。')
         return view
 
     def ensure_home(self, view):
         for page in (CITY, MENU, HOME):
-            self._send(ESC, view)
-            view = self.wait_page(page)
+            view = self.act_and_wait(view, ESC, expect=page)
 
-    def _claim(self, action, view, confirmed):
-        self._send(action, view)
-        after = self.wait_page(ESTATE, check=confirmed)
-        self._driver.confirmed(action)
-        self._notes.append(f'{action}已确认。')
+    def act_and_wait(self, view, action, *, expect, check=None, timeout=10):
+        """操作前复核新帧，只提交一次，确认领取后才清除待核记录。"""
+        claim = action in (BONUS, INCOME)
+        if claim and check is None:
+            raise ValueError('领取前必须指定确认条件。')
+        plan = ActionPlan('estate', f'{view.page}-{action}', view.page, action,
+                          '确认领取状态' if claim else '确认切页', mutating=claim)
+        self._gateway.dispatch(plan, self._lease, driver=self._driver,
+                               observe_fresh=lambda: self.read_page(self.next_frame()),
+                               target_ok=lambda current, _: current == view, driver_managed_pending=True)
+        self.sleep(.15 if claim else .4)
+        after = self.wait_page(expect, check=check, timeout=timeout)
+        if claim:
+            self._driver.confirmed(action)
+            self._notes.append(f'{action}已确认。')
         return after
 
     def wait_page(self, *pages, check=None, timeout=10):
@@ -75,7 +81,7 @@ class AutoEstateTask(BaseTask):
 
         def stable():
             nonlocal previous
-            view, _ = self._read(self.frame)
+            view, _ = self.read_page(self.frame)
             same = view == previous
             previous = view
             if same and view.page in pages and (check is None or check(view)):
@@ -86,29 +92,18 @@ class AutoEstateTask(BaseTask):
             raise RuntimeError('领取结果不明，停止操作。' if check else f'未确认{"或".join(pages)}，停止操作。')
         return view
 
-    def _send(self, action, view):
-        def valid(current, boxes):
-            return current == view and (action == ESC or button(action, boxes) is not None)
-
-        claim = action in (BONUS, INCOME)
-        plan = ActionPlan('estate', f'{view.page}-{action}', view.page, action,
-                          '确认领取状态' if claim else '确认切页', mutating=claim)
-        self._gateway.dispatch(plan, self._lease, driver=self._driver,
-                               observe_fresh=lambda: self._read(self.next_frame()),
-                               target_ok=valid, driver_managed_pending=True)
-        self.sleep(.15 if claim else .4)
-
-    def _read(self, frame):
+    def read_page(self, frame):
+        """确认截图和输入指向同一窗口，返回页面和这一帧的点击框。"""
         driver = self._driver
         if self.live:
             driver.check()
         else:
             guard(driver.target)
-        image = self._gate.accept(frame, self.executor, client_size=driver.size if self.live else (1920, 1080))
-        if (image.shape[:2] != (1080, 1920) or self.executor.method.hwnd_window is not driver.hwnd_window
-                or driver.hwnd_window.hwnd != driver.target):
-            raise RuntimeError('截图或绑定发生变化。')
-        return self._identify(image)
+        window = self.executor.method.hwnd_window
+        if window is not driver.hwnd_window or window.hwnd != driver.target:
+            raise RuntimeError('窗口绑定发生变化。')
+        size = driver.size if self.live else (1920, 1080)
+        return self._identify(self._gate.accept(frame, self.executor, client_size=size))
 
     def _identify(self, image):
         """模板文件名提供参考位置，所有匹配都使用同一帧。"""
@@ -142,21 +137,24 @@ class AutoEstateTask(BaseTask):
         if (ready is None) == (cooldown is None) or _income_flying(image, ready is not None):
             return View(), []
         boxes = [ready.copy(name=INCOME, x_offset=.04*w)] if ready else []
-        bonus = None
         reward = hit('reward', vertical=.10)
         if reward:
             boxes.append(reward.copy(name=BONUS, x_offset=.038*w))
-        if reward and button(BONUS, boxes):
-            y = round(reward.y + reward.height/2)
-            # 只判断奖励行的红点和金色高亮，忽略计划阶段旁的红点。
-            dots = cv2.countNonZero(cv2.inRange(image[y-15:y+15, 177:221], (0, 0, 175), (100, 110, 255)))
-            band = image[y+14:y+31, 78:335].astype('int16')
-            gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
-            if dots > 60 and gold > .06:
-                bonus = True
-            elif dots < 6 and gold < .03:
-                bonus = False
+        point = button(BONUS, boxes)
+        bonus = self._milestone_ready(image, point[1]) if point else None
         return View(ESTATE, available=ready is not None, milestone_ready=bonus), boxes
+
+    @staticmethod
+    def _milestone_ready(image, y):
+        """只看奖励行的红点和金色高亮，两者不一致时跳过。"""
+        dots = cv2.countNonZero(cv2.inRange(image[y-15:y+15, 177:221], (0, 0, 175), (100, 110, 255)))
+        band = image[y+14:y+31, 78:335].astype('int16')
+        gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
+        if dots > 60 and gold > .06:
+            return True
+        if dots < 6 and gold < .03:
+            return False
+        return None
 
     @contextmanager
     def estate_session(self):
