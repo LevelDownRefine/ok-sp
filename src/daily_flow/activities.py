@@ -205,6 +205,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     stage_proposed = None
     stage_selection_sent = False
     waiting_animation = False
+    exit_block = None
     shop_checked = False
     played = False
     checked = False
@@ -297,6 +298,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             player.counter_pass = redeal_reviews if pending_hand is not None else 0
         state = player.step(frame, task, hit)
         page = state['page']
+        if state.get('exit_block') != exit_block:
+            # 只在原因变化时写一次。原因还在时，占住下面「等待牌局动画」的提示，不让它盖掉。
+            exit_block = state.get('exit_block')
+            task.info_set('牌局状态', f'结算页暂不退出：{exit_block}，期间不点击' if exit_block
+                          else '结算页画面已变化，继续核对')
+            waiting_animation = bool(exit_block)
         if mode == 'vine' and (state.get('resuming') or (page, state.get('label')) == ('stage', '继续游戏')):
             # 看到旧局续局入口，不论由谁点进去，都作废之前的开局点击（#147）。误读一帧只会让本局不购物。
             vine_new_game_started = False
@@ -555,7 +562,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     if context in ('当前选牌', '新回合未就绪'):
                         what = '当前选牌失败' if context == '当前选牌' else context
                         return f'{what}：「{last_click[1]}」后未确认活动画面，已停止'
-                return '未确认活动画面，停止操作' if not last_click else f'「{last_click[1]}」后未确认活动画面，已停止'
+                detail = f'（结算页未退出：{exit_block}）' if exit_block else ''
+                return ('未确认活动画面，停止操作' if not last_click
+                        else f'「{last_click[1]}」后未确认活动画面{detail}，已停止')
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):
