@@ -1,7 +1,7 @@
 """tools/linux_tests/suite.py 的结果判定：没跑完或没有执行任何用例时不能算通过。不需要 Docker。"""
 from unittest import TestCase
 
-from tools.linux_tests.suite import NO_SUMMARY, judge, reason
+from tools.linux_tests.suite import HEAVY, NO_SUMMARY, batches, judge, reason
 
 LINE = '-' * 70
 
@@ -34,3 +34,16 @@ class JudgeTests(TestCase):
         for code, text in ((-9, '内存超限'), (137, '内存超限'), (124, '超过')):
             self.assertEqual(judge(code, '...')[0], code)
             self.assertIn(text, reason({'code': code}))
+
+
+class BatchTests(TestCase):
+    def test_same_file_never_runs_in_two_environments_at_once(self):
+        # 部分用例在 tests/ 下建固定名称的临时目录，两套环境共用同一目录树，不能同时跑同一文件。
+        modules = ['tests.test_daily_flow', *sorted(HEAVY), 'tests.test_plan']
+        groups = batches(['plain', 'ok'], modules)
+        for group in groups:
+            self.assertEqual(len({module for _, module in group}), len(group))
+            if any(module in HEAVY for _, module in group):
+                self.assertEqual(len(group), 1)
+        self.assertEqual(sorted(pair for group in groups for pair in group),
+                         sorted((env, module) for env in ('plain', 'ok') for module in modules))

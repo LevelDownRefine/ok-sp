@@ -54,6 +54,18 @@ def run(env, module):
             'seconds': time.monotonic() - started, 'mb': usage.ru_maxrss // 1024}
 
 
+def batches(envs, modules):
+    """分批：同一批内并行，批与批之间依次执行。
+
+    两套环境共用同一目录树，部分用例在 tests/ 下建固定名称的临时目录，所以跑完一套再跑另一套。
+    """
+    groups = []
+    for env in envs:
+        groups.append([(env, module) for module in modules if module not in HEAVY])
+        groups += [[(env, module)] for module in modules if module in HEAVY]
+    return [group for group in groups if group]
+
+
 def reason(result):
     if result['code'] in (-9, 137):  # timeout -k 强制结束时同为 137
         return '被强制结束，通常是内存超限（或超时后未退出）；可单独运行该文件，或调高 OKSP_TEST_MEMORY'
@@ -81,10 +93,10 @@ def main():
         modules = modules[1:]
     modules = modules or ['tests.' + path.stem for path in sorted(pathlib.Path('tests').glob('test_*.py'))]
     started = time.monotonic()
-    pairs = [(env, module) for env in envs for module in modules]
+    results = []
     with concurrent.futures.ThreadPoolExecutor(max(1, options.jobs)) as pool:
-        results = list(pool.map(lambda pair: run(*pair), [p for p in pairs if p[1] not in HEAVY]))
-    results += [run(*pair) for pair in pairs if pair[1] in HEAVY]
+        for group in batches(envs, modules):
+            results += pool.map(lambda pair: run(*pair), group)
 
     failed = [r for r in results if r['code']]
     for result in failed:
