@@ -227,8 +227,10 @@ class ReserveRunTests(unittest.TestCase):
                         continue  # 一键日常只从历练列表开始
                     with self.subTest(daily=daily, reserve=reserve, balance=balance, start=start):
                         if daily:
-                            with self.assertRaisesRegex(tr.TrainingSkip, f'低于预留 {reserve}'):
+                            with self.assertRaisesRegex(tr.TrainingSkip, f'低于预留 {reserve}') as caught:
                                 self.chain(daily, tr.SINGLE, reserve, balance, start=start)
+                            # 核实余额后因预留拒绝属于正常上限，单独分类（#142 审查 N2）。
+                            self.assertEqual(type(caught.exception).__name__, 'LimitReached')
                         else:
                             result, receipt = self.chain(daily, tr.SINGLE, reserve, balance, start=start)
                             self.assertIn(f'低于预留 {reserve}', result)

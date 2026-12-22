@@ -127,6 +127,33 @@ class DailyBudgetRunTests(TestCase):
         self.assertEqual((verified, len(game.calls)), (1, 2))
         self.assertIn('不符', message)
 
+    def test_verified_reserve_refusal_on_later_round_is_a_normal_limit(self):
+        # 审查 N2：入场前核实余额后因预留拒绝，与预计值停止同样算正常到达上限；读数不符仍是异常。
+        limit = getattr(tr, 'LimitReached', None)
+        self.assertIsNotNone(limit, '缺少区分正常上限的拒绝类型')
+        self.assertTrue(issubclass(limit, tr.TrainingSkip))
+        for error, expected in ((limit('入场前核实余额 60，扣除本场 30 后低于预留 45，未进入'), True),
+                                (tr.TrainingSkip('精力读数和上场扣减不符（应剩 210），不继续挑战'), False),
+                                (tr.TrainingSkip('入场前未确认精力与授权，未进入'), False)):
+            with self.subTest(error=str(error)):
+                game = Game(None, 240)
+                original = game.execute
+
+                def execute(*args, error=error, **kwargs):
+                    if len(game.calls) == 1:
+                        game.calls.append(None)
+                        raise error
+                    return original(*args, **kwargs)
+                task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.BUDGET: 180}, info_set=Mock())
+                receipt = tr.TrainingReceipt()
+                with patch.object(tr, 'execute', side_effect=execute):
+                    message = tr.run_rounds(tr.RunPolicy.read(task, daily=True), task, Mock(), Mock(),
+                                            NoPendingJournal(), Mock(), lambda: None, target=tr.EXERCISE,
+                                            receipt=receipt, direct_only=True)
+                self.assertEqual(len(game.calls), 2)
+                self.assertIs(getattr(receipt, 'limit_reached', None), expected)
+                self.assertIn('第 2 场未入场', message)
+
     def test_standalone_keeps_round_count(self):
         task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 180},
                                info_set=Mock())
