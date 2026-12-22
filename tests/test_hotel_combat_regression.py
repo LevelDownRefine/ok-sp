@@ -75,7 +75,7 @@ class HotelCombatTests(unittest.TestCase):
     def prepare_defense(self):
         self.task.executor.feature_set.feature_exists.side_effect = (
             lambda key: key != 'sp_auto_combat_dodge_prompt' and key not in {
-                'sp_auto_' + part for part in combat.PARRY_PARTS})
+                'sp_auto_' + part for part in (*combat.PARRY_PARTS, *combat.DODGE_PARTS)})
         self.task.config.update({combat.HOTEL_DODGE: True, combat.OPTIONAL['parry']: True})
         self.image[:] = 15
         self.image[694:716,940:980:3] = 220
@@ -223,7 +223,7 @@ class HotelCombatTests(unittest.TestCase):
         self.task.config = dict(self.task.config, **{combat.OPTIONAL['dodge']: True})
         result = self.play([(0, 'combat'), (.05, 'combat'), (.1, 'cards')])
         self.assertIn('选卡', result)
-        self.task.info_set.assert_any_call('闪避提示', '中央 Shift + 闪避文字识别')
+        self.task.info_set.assert_any_call('闪避提示', '随包模板，文字识别补充')
         with self.assertRaisesRegex(
                 RuntimeError, '缺少已核验的预警模板：sp_auto_combat_dodge_prompt'):
             combat.prompt_regions(features, self.task.config)
