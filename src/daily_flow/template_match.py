@@ -40,9 +40,6 @@ def unique_hit(frame, features, spec, threshold=.92, *, gray=False, scale=1.0):
             not (x*w <= hit.x and hit.x+hit.width <= r*w and
                  y*h <= hit.y and hit.y+hit.height <= b*h)):
         return None
-    if (w, h) == (1920, 1080):
-        p = hit.center()
-    else:
-        # 先换算到基准分辨率，再取整，避免重复舍入。
-        p = (round((hit.x+hit.width/2)*1920/w), round((hit.y+hit.height/2)*1080/h))
+    cx, cy = hit.center()
+    p = round(cx*1920/w), round(cy*1080/h)
     return p if valid_point(p) else None
