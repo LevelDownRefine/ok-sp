@@ -1,6 +1,5 @@
-"""城市地产自动适配器：复用 EstateRun、EstateSession 和现有 LiveInput。"""
+"""城市地产自动适配器：复用 EstateRun 和现有 LiveInput。"""
 from dataclasses import dataclass
-from time import monotonic
 from typing import Any
 
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
@@ -61,7 +60,7 @@ class EstateModule:
 
     def _keep_return(self, lease, gateway, flow, cycle):
         """返回阶段被可恢复中断打断且没有发出领取：记下来，窗口恢复后只继续返回。"""
-        if (INTERRUPTIONS.resumable() and flow.returning and not flow.home and not cycle.pending
+        if (INTERRUPTIONS.resumable() and flow.return_only and not flow.home and not cycle.pending
                 and cycle.mutating_actions == 0):
             self._resume = _ReturnResume(
                 lease, gateway, tuple(n for n in cycle.notes if n != cycle.error),
@@ -70,7 +69,7 @@ class EstateModule:
     @staticmethod
     def _record(task, flow):
         # 脱敏诊断：阶段、拒绝分类和帧数，不含整帧、OCR 原文或个人信息。
-        text = getattr(flow, 'diagnosis', lambda: '')()
+        text = flow.diagnostic
         if text:
             task.info_set('地产识别诊断', text)
             task.log_info('城市地产识别诊断：' + text)
@@ -81,7 +80,7 @@ class EstateModule:
             note = cycle.error or '存在未核验提交，停止领取，不重试。'
         elif cycle.error:
             status = ModuleStatus.PARTIAL if cycle.verified_actions else ModuleStatus.FAILED
-            diagnosis = getattr(flow, 'diagnosis', lambda: '')()
+            diagnosis = flow.diagnostic
             note = cycle.error + ('；' + diagnosis if diagnosis else '')
         elif not flow.home:
             status = ModuleStatus.NOT_RETURNED
@@ -117,7 +116,7 @@ class EstateModule:
         resume, self._resume = getattr(self, '_resume', None), None
         if resume is not None and not (resume.lease is lease and resume.gateway is gateway):
             resume = None
-        flow = EstateRun(monotonic(), stop_uncertain=True, income_status_only=True)
+        flow = EstateRun(allow_accrual=True, income_status_only=True)
         driver = None
         errors = estate_error_types()
         try:
@@ -127,7 +126,7 @@ class EstateModule:
             driver = task.executor.interaction.estate_input()
             read_page = self._page_reader(task, driver)
             if resume is not None:
-                flow.returning = True
+                flow.return_only = True
                 flow.notes.extend(resume.notes)
                 note = '窗口恢复后继续返回，未再进入地产。'
                 if note not in flow.notes:

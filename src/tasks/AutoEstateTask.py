@@ -1,4 +1,3 @@
-from time import monotonic
 
 from ok import BaseTask, og
 from ok.ui.qt.kit import icon
@@ -26,7 +25,7 @@ class AutoEstateTask(BaseTask):
         self.description = '从主界面自动导航、领取、核账并返回。仅操作本次创建的测试窗口。'
 
     def run(self):
-        flow = EstateRun(monotonic(), stop_uncertain=self.live)
+        flow = EstateRun(allow_accrual=self.live)
         driver = None
         try:
             with acquire_window_lease() as lease:

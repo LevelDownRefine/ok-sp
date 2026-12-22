@@ -1,12 +1,14 @@
-"""从 AutoEstateTask 提取的共享地产执行循环，不改变 EstateRun 的判定规则。"""
+"""一键日常与独立任务共用的顺序地产流程。"""
 from dataclasses import dataclass, replace
 from time import monotonic
-from typing import Any, Callable, Iterable
 
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
-from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, pair
-from src.estate_run import BONUS, ESC, INCOME, PARTIAL, button
+from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, EstateSession, clock, pair
+from src.estate_run import (
+    BONUS, ESC, INCOME, PARTIAL, ENTRY_SECONDS, ENTRY_TOTAL, NEXT_PAGE, PAGE_CONFIRMED,
+    PARTIAL_FRAMES, PARTIAL_SECONDS, STOP_REASONS, TAKEOVER, button, receipt, rejection,
+)
 
 
 @dataclass
@@ -33,178 +35,276 @@ def estate_error_types() -> tuple[type[BaseException], ...]:
     return (RuntimeError, OSError, psutil.Error, pywintypes.error)
 
 
-def run_estate_cycle(task: Any, flow: Any, driver: Any, read_page: Callable[[Any], tuple[Any, Any, Any]], *,
-                     gateway: Any, lease: Any, live: bool, scope: str,
-                     allowed_actions: Iterable[str] | None = None,
-                     error_types: tuple[type[BaseException], ...] = (RuntimeError, OSError)) -> EstateCycleResult:
-    allowed = None if allowed_actions is None else frozenset(allowed_actions)
-    observe = getattr(flow, 'observe', None)
+class EstateRunner:
+    """只在等待返回后操作，wait_until 回调不发送输入。"""
 
-    def observe_frame(frame):
-        # 一键日常与独立入口共用：记下本帧拒绝分类，标题已确认但读数不全时换成 PARTIAL（#90）。
-        view, boxes, logs = read_page(frame)
-        return (observe(view, logs) if callable(observe) else view), boxes, logs
+    def __init__(self, task, flow, driver, read_page, gateway, lease, live, allowed):
+        self.task, self.flow, self.driver = task, flow, driver
+        self.read_page, self.gateway, self.lease = read_page, gateway, lease
+        self.live, self.allowed = live, allowed
+        self.actions = self.claims = self.verified = 0
+        self.locked = []
 
-    action_count = verified_actions = mutating_dispatched = 0
-    locked_actions: list[str] = []
-    error = ''
+    def run(self):
+        if self.flow.return_only:
+            return self.ensure_home(self.wait_page(HOME, MENU, CITY, ESTATE))
+        start = self.wait_start()
+        estate = self.enter_estate(start)
+        if estate.page == ESTATE and estate != PARTIAL:
+            estate = self.collect_income(estate)
+        self.ensure_home(estate)
 
-    view, boxes = None, []
-    start_frames, previous_start = 0, None
+    def enter_estate(self, start):
+        if start.page == HOME:
+            self.send(ESC, start)
+            start = self.wait_page(MENU)
+        self.send(CITY, start)
+        city = self.wait_page(CITY)
+        self.send('地产', city)
+        return self.wait_page(ESTATE, entry=True)
 
-    def ensure_start():
-        """复用首组稳定帧。中断恢复只允许返回，正常启动必须在大世界或主菜单。"""
-        nonlocal start_frames, previous_start
-        start_frames += 1
-        page = view.page
-        previous, previous_start = previous_start, None
-        if page == UNKNOWN:
-            gap = '起始页未知'
-        elif not flow.returning and page not in (HOME, MENU):
-            gap = f'当前为{page}，不是主界面或主菜单'
-        elif not flow.returning and page == MENU and button(CITY, boxes) is None:
-            gap = '主菜单未读到唯一城中动向入口'
-        elif previous and previous.page == page:
-            flow.session.last = previous
-            if flow.returning:
-                flow.resume_return(page, monotonic())
-            return True
-        else:
-            previous_start = view
-            gap = '主界面与主菜单切换中' if previous else '仅一帧确认起始页'
-        if start_frames >= 8:
-            raise RuntimeError(f'未确认稳定起点（{gap}；读取 8 帧，只读复核 3 轮），未发送输入。')
-        return False
+    def ensure_home(self, current):
+        self.flow.return_only = True
+        while current.page != HOME:
+            destination = NEXT_PAGE[current.page]
+            self.send(ESC, current)
+            current = self.wait_page(destination)
+        self.flow.home = True
 
-    def decide():
-        nonlocal verified_actions, view, boxes
-        lease.assert_valid()
-        check_task_runtime(task)
-        expired = getattr(gateway, 'expired', None)
-        if callable(expired) and expired():
-            raise RuntimeError('超过总超时，未发送输入。')
-        view, boxes, _ = observe_frame(task.frame)
-        check_task_runtime(task)
-        task.info_set('识别页面', view.page)
-        if not action_count and not ensure_start():
-            return None
-        if view == PARTIAL:
-            # 已确认地产页但读数不全（#79），不显示 '? / ?' 或 None。
-            for name in ('普通收益', '余额', '里程碑可领', '冷却秒数'):
-                task.info_set(name, '读数不全')
-        elif view.page == ESTATE:
-            task.info_set('普通收益', pair(view.amount))
-            task.info_set('余额', pair(view.balance))
-            task.info_set('里程碑可领', str(view.milestone_ready))
-            task.info_set('冷却秒数', str(view.cooldown))
-        tick_view = view
-        locked_milestone = allowed is not None and BONUS not in allowed and view.milestone_ready is True
-        if locked_milestone:
-            tick_view = replace(view, milestone_ready=False)
-        pending = flow.pending
-        notes_before = len(flow.notes)
-        action = flow.tick(tick_view, monotonic())
-        if locked_milestone:
-            if BONUS not in locked_actions:
-                locked_actions.append(BONUS)
-            for index in range(notes_before, len(flow.notes)):
-                if flow.notes[index] == '里程碑未亮，跳过。':
-                    flow.notes[index] = '里程碑操作未纳入统一入口证据范围，已锁定。'
-                    break
-        if pending and pending != flow.pending:
-            driver.confirmed(pending)
-            verified_actions += 1
-            task.info_set('到账核验', pending)
-        return action or flow.finished
+    def collect_income(self, view):
+        if view.milestone_ready and self.allowed is not None and BONUS not in self.allowed:
+            self.locked.append(BONUS)
+            self.flow.notes.append('里程碑操作未纳入统一入口证据范围，已锁定。')
+            view = replace(view, milestone_ready=False)
+        elif view.milestone_ready is False:
+            self.flow.notes.append('里程碑未亮，跳过。')
+        elif view.milestone_ready is None:
+            self.flow.incomplete_evidence = True
+            self.flow.notes.append('里程碑证据不足，跳过。')
 
-    try:
-        while not flow.finished:
-            # wait_until 每轮先取帧。等待只读判定，点击始终放在回调外。
-            action = task.wait_until(decide, time_out=30, settle_time=0,
-                                     post_action=lambda: task.sleep(.15))
-            if flow.finished:
+        for action in (BONUS, INCOME):
+            if action == BONUS and not view.milestone_ready:
+                continue
+            if action == INCOME and view.cooldown is not None:
+                self.flow.skipped_cooldown = True
+                self.flow.notes.append(f'普通收益冷却 {clock(view.cooldown)}，直接跳过。')
                 break
-            if not action:
-                raise RuntimeError('等待地产操作超时，已停止输入。')
-            if allowed is not None and action not in allowed:
-                raise RuntimeError(f'操作 {action} 未纳入统一入口证据范围，未发送。')
-            check_task_runtime(task)
-            mutating = action in (BONUS, INCOME)
+            if ((view.cooldown is None and not view.ready) or view.stage is None
+                    or None in view.balance + view.amount + view.rate):
+                self.flow.incomplete_evidence = True
+                self.flow.notes.append('收益或基线不完整，未提交。')
+                break
+            self.send(action, view)
+            view = self.wait_receipt(action, view)
+            self.driver.confirmed(action)
+            self.verified += 1
+            self.task.info_set('到账核验', action)
+        return view
 
-            def observe_fresh() -> tuple[Any, Any]:
-                if live:
-                    current, fresh, _ = observe_frame(task.next_frame())
-                    checked = getattr(flow, 'checked', None)
-                    if callable(checked):
-                        # 复读帧被拒会中止本轮，tick 不再运行；先记下它的分类再判断。
-                        checked(current, monotonic())
-                    if monotonic() > flow.deadline:
-                        raise RuntimeError('点击前复读超时（超过本步时限），本次未发送。')
-                    if action == ESC:
-                        if current.page != view.page:
-                            raise RuntimeError('返回前页面变化，本次未发送。')
-                    elif (action == INCOME and getattr(flow, 'income_status_only', False)):
-                        # 收益仍可领取、阶段及里程碑状态未变化才允许使用当前帧的真实按钮。
-                        if not (current.page == ESTATE and current.ready and view.ready
-                                and view.stage is not None and current.stage == view.stage
-                                and current.milestone_ready == view.milestone_ready):
-                            raise RuntimeError('点击前地产状态已变化，本次未点击。')
-                    elif (current != view and not (
-                            action == BONUS and current.cooldown is not None
-                            and view.cooldown is not None and 0 < current.cooldown <= view.cooldown
-                            and view.cooldown-current.cooldown <= 3
-                            and replace(current, cooldown=view.cooldown) == view)):
-                        raise RuntimeError('点击前页面或目标变化，本次未点击。')
-                    return current, fresh
-                return view, boxes
+    def read(self, frame):
+        self.lease.assert_valid()
+        check_task_runtime(self.task)
+        if self.gateway.expired():
+            raise RuntimeError('超过总超时，未发送输入。')
+        view, boxes, logs = self.read_page(frame)
+        check_task_runtime(self.task)
+        reason = rejection(logs) if view.page == UNKNOWN else None
+        if reason in PAGE_CONFIRMED:
+            view = PARTIAL
+        self.boxes = boxes
+        return view, reason
 
-            def target_ok(current: Any, fresh: Any) -> bool:
-                if current.page != view.page:
+    def wait_start(self):
+        session = EstateSession()
+        pages = (HOME, MENU)
+        count = 0
+        gap = '起始页未知'
+
+        def sample():
+            nonlocal count, gap
+            view, _ = self.read(self.task.frame)
+            count += 1
+            previous = session.last
+            stable = session.feed(view, monotonic()).page
+            if view.page == MENU and button(CITY, self.boxes) is None:
+                session.last = None
+                gap = '主菜单未读到唯一城中动向入口'
+            elif stable in pages:
+                return True
+            elif view.page == UNKNOWN:
+                gap = '起始页未知'
+            elif view.page not in pages:
+                gap = f'当前为{view.page}，不是主界面或主菜单'
+            else:
+                gap = '主界面与主菜单切换中' if previous and previous.page in pages else '仅一帧确认起始页'
+            if count >= 8:
+                raise RuntimeError(f'未确认稳定起点（{gap}；读取 {count} 帧，只读复核 3 轮），未发送输入。')
+
+        if self.wait_until(sample, 30):
+            return session.last
+        raise RuntimeError(f'未确认稳定起点（{gap}；读取 {count} 帧），未发送输入。')
+
+    def wait_until(self, sample, seconds):
+        return self.task.wait_until(sample, time_out=seconds, settle_time=0,
+                                    post_action=lambda: self.task.sleep(.15))
+
+    def wait_receipt(self, action, before):
+        session = EstateSession()
+        settled = None
+
+        def confirmed():
+            nonlocal settled
+            view, _ = self.read(self.task.frame)
+            now = monotonic()
+            elapsed = now - self.sent_at
+            if elapsed >= 10:
+                raise RuntimeError(action + '结果不明，停止领取，不再提交。')
+            previous, previous_time = session.last, session.last_time
+            stable = session.feed(view, now).page
+            if action == INCOME and view.amount == (0, 0) and view.cooldown and settled is None:
+                settled = elapsed
+            if action == INCOME and self.flow.income_status_only:
+                if not (previous and all(v.page == ESTATE and v.stage == before.stage and not v.available
+                                         and v.amount == (0, 0) and v.cooldown for v in (previous, view))
+                        and 0 <= previous.cooldown - view.cooldown <= now - previous_time + 1.5):
                     return False
-                return action == ESC or button(action, fresh) is not None
+            elif stable != ESTATE:
+                return False
+            note = receipt(action, before, view, previous, settled,
+                           status_only=self.flow.income_status_only,
+                           allow_accrual=self.flow.allow_accrual)
+            if note:
+                self.flow.notes.append(note)
+                return True
 
-            plan = ActionPlan(
-                module_id='estate',
-                action_id=f'estate-{action_count + 1}-{action}',
-                expected_page=view.page,
-                target_key=action,
-                expected_effect='等待新画面核验' if mutating else '等待新页面稳定',
-                timeout=max(0.0, flow.deadline - monotonic()),
-                mutating=mutating,
-            )
-            gateway.dispatch(plan, lease, driver=driver, observe_fresh=observe_fresh,
-                             target_ok=target_ok, driver_managed_pending=True)
-            # 驱动已发送：入页计时从这里开始，发送前复读和前台核对不占用等待时间（#90）。
-            dispatched = getattr(flow, 'dispatched', None)
-            if callable(dispatched):
-                dispatched(action, monotonic())
-            action_count += 1
-            if mutating:
-                mutating_dispatched += 1
-            task.info_set('本次操作', action)
-            task.sleep(.15 if mutating else .4)
+        if self.wait_until(confirmed, 10):
+            return session.last
+        raise RuntimeError(action + '结果不明，停止领取，不再提交。')
+
+    def wait_page(self, *pages, entry=False):
+        """用连续新帧确认目标。"""
+        session = EstateSession()
+        started = self.sent_at if entry else monotonic()
+        budget = ENTRY_TOTAL if entry else 10
+        stage = '入页确认' if entry else '返回' if self.flow.return_only else '导航'
+        rejected = same = partial = 0
+        last_reason = partial_since = None
+        result = None
+
+        def sample():
+            nonlocal rejected, same, partial, last_reason, partial_since, result
+            view, reason = self.read(self.task.frame)
+            now = monotonic()
+            elapsed = now - started
+            self.task.info_set('识别页面', view.page)
+            if view.page == UNKNOWN or view == PARTIAL:
+                rejected += 1
+                same = same + 1 if last_reason == reason else 1
+                last_reason = reason
+                self.flow.diagnostic = (f'{stage}最后拒绝：{reason or "未分类"}，同类连续 {same} 帧，'
+                                        f'未确认连续 {rejected} 帧，累计 {elapsed:.1f} 秒')
+            else:
+                rejected = same = 0
+            if view.page == ESTATE:
+                for key, value in (('普通收益', pair(view.amount)), ('余额', pair(view.balance)),
+                                   ('里程碑可领', str(view.milestone_ready)), ('冷却秒数', str(view.cooldown))):
+                    self.task.info_set(key, '读数不全' if view == PARTIAL else value)
+
+            stable = session.feed(view, now).page
+            if entry:
+                if stable == ESTATE and view == PARTIAL:
+                    partial += 1
+                    if partial_since is None:
+                        partial_since = now
+                else:
+                    partial, partial_since = 0, None
+                if elapsed >= ENTRY_SECONDS and (stable in (HOME, MENU) or
+                        (reason in STOP_REASONS and same >= 2)):
+                    result = view if stable in (HOME, MENU) else None
+                    return True
+                if elapsed >= budget or partial >= PARTIAL_FRAMES or (
+                        partial_since is not None and now - partial_since >= PARTIAL_SECONDS):
+                    result = PARTIAL if stable == ESTATE else view if stable in NEXT_PAGE else None
+                    return True
+            if elapsed >= budget:
+                return True
+            if stable in pages and not (entry and view == PARTIAL):
+                result = view
+                return True
+
+        self.wait_until(sample, budget)
+        if result is None:
+            if entry and monotonic() - started >= ENTRY_TOTAL:
+                self.flow.diagnostic += '，追加复核 3 轮'
+            raise PageTimeout(f'未确认{pages[0]}（{self.flow.diagnostic}），已停止输入。{TAKEOVER}')
+        if entry and (result == PARTIAL or result.page != ESTATE):
+            self.flow.incomplete_evidence = True
+            what = '已到城市地产但读数不全' if result == PARTIAL else '页面未切换'
+            self.flow.notes.append(f'{what}（{self.flow.diagnostic}），未领取。')
+        return result
+
+    def send(self, action, view):
+        if self.allowed is not None and action not in self.allowed:
+            raise RuntimeError(f'未授权操作 {action}。')
+        mutating = action in (BONUS, INCOME)
+        started = monotonic()
+
+        def fresh():
+            if not self.live:
+                return view, self.boxes
+            current, reason = self.read(self.task.next_frame())
+            if reason:
+                self.flow.diagnostic = f'发送前复核最后拒绝：{reason}'
+            if monotonic() - started >= 10:
+                raise RuntimeError('点击前复读超时，本次未发送。')
+            if action == ESC:
+                if current.page != view.page:
+                    raise RuntimeError('返回前页面变化，本次未发送。')
+            elif action == INCOME and self.flow.income_status_only:
+                if not (current.page == ESTATE and current.ready and current.stage == view.stage
+                        and current.milestone_ready == view.milestone_ready):
+                    raise RuntimeError('点击前地产状态已变化，本次未点击。')
+            elif current != view and not (action == BONUS and current.cooldown and view.cooldown
+                    and 0 <= view.cooldown - current.cooldown <= 3
+                    and replace(current, cooldown=view.cooldown) == view):
+                raise RuntimeError('点击前页面或目标变化，本次未点击。')
+            return current, self.boxes
+
+        def valid(current, boxes):
+            return current.page == view.page and (action == ESC or button(action, boxes) is not None)
+
+        plan = ActionPlan('estate', f'estate-{self.actions+1}-{action}', view.page, action,
+                          '等待新画面核验' if mutating else '等待新页面稳定', timeout=10, mutating=mutating)
+        self.gateway.dispatch(plan, self.lease, driver=self.driver, observe_fresh=fresh,
+                              target_ok=valid, driver_managed_pending=True)
+        self.sent_at = monotonic()
+        self.actions += 1
+        self.claims += int(mutating)
+        self.task.info_set('本次操作', action)
+        self.task.sleep(.15 if mutating else .4)
+
+
+class PageTimeout(RuntimeError):
+    """无法确认安全页面，停止输入。"""
+
+
+def run_estate_cycle(task, flow, driver, read_page, *, gateway, lease, live, scope,
+                     allowed_actions=None, error_types=(RuntimeError, OSError)):
+    runner = EstateRunner(task, flow, driver, read_page, gateway, lease, live, allowed_actions)
+    error = ''
+    try:
+        runner.run()
+    except PageTimeout as exc:
+        flow.notes.append(str(exc))
     except error_types as exc:
         error = str(exc)
         flow.notes.append(error)
-        if getattr(driver, 'pending', None):
-            flow.notes.append('未核实提交结果，停止领取。')
-        task.log_info(str(exc))
-
+        task.log_info(error)
     report = flow.report(scope)
     task.info_set('任务结果', report)
     pending = getattr(driver, 'pending', None)
-    if mutating_dispatched > verified_actions and not pending:
+    if runner.claims > runner.verified and not pending:
         pending = '结果不明'
-    return EstateCycleResult(
-        report=report,
-        home=flow.home,
-        pending=pending,
-        actions=action_count,
-        mutating_actions=mutating_dispatched,
-        verified_actions=verified_actions,
-        incomplete_evidence=getattr(flow, 'incomplete_evidence', False),
-        skipped_cooldown=getattr(flow, 'skipped_cooldown', False),
-        locked_actions=tuple(locked_actions),
-        error=error,
-        notes=tuple(flow.notes),
-    )
+    return EstateCycleResult(report, flow.home, pending, runner.actions, runner.claims, runner.verified,
+                             flow.incomplete_evidence, flow.skipped_cooldown, tuple(runner.locked),
+                             error, tuple(flow.notes))

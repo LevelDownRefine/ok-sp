@@ -4,7 +4,6 @@ from pathlib import Path
 import shutil
 import sys
 from threading import Event
-from time import monotonic
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -100,43 +99,11 @@ class FakeExecutor:
         return SimpleNamespace(shape=(1080, 1920, 3))
 
 
-class FakeEstateRun:
-    last_income_status_only = None
-
-    def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False):
-        FakeEstateRun.last_income_status_only = income_status_only
-        self.returning = False
-        self.session = SimpleNamespace(last=None)
-        self.finished = False
-        self.home = False
-        self.pending = None
-        self.deadline = now + 30
-        self.notes = []
-        self.incomplete_evidence = False
-        self.skipped_cooldown = False
-        self.step = 0
-
-    def tick(self, view, now):
-        if self.step == 0:
-            self.step = 1
-            self.pending = INCOME
-            return INCOME
-        if self.step == 1:
-            self.step = 2
-            self.pending = None
-            return None
-        self.finished = True
-        self.home = True
-        return None
-
-    def report(self, scope):
-        return '城市地产 · ' + scope
-
-
 def income_boxes():
     return [
         SimpleNamespace(name=CITY, x=380, y=570, width=40, height=20),
         SimpleNamespace(name='地产', x=470, y=570, width=60, height=20),
+        SimpleNamespace(name=BONUS, x=110, y=390, width=20, height=20),
         SimpleNamespace(name=INCOME, x=345, y=106, width=30, height=12),
     ]
 
@@ -170,35 +137,6 @@ def shared_cycle(source, flow, driver, *, live=False, allowed_actions=None):
         return cycle, task
     finally:
         lease.release()
-
-
-def legacy_cycle(source, flow, driver, *, live=False):
-    task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock())
-    next_image = source if callable(source) else replay(source)
-    try:
-        while not flow.finished:
-            view, boxes, _ = next_image()
-            pending = flow.pending
-            action = flow.tick(view, monotonic())
-            if pending and pending != flow.pending:
-                driver.confirmed(pending)
-            if action:
-                if live and action != ESC:
-                    current, fresh, _ = next_image()
-                    if (current != view or not button(action, fresh)
-                            or monotonic() > flow.deadline):
-                        raise RuntimeError('点击前页面或目标变化，本次未点击。')
-                    boxes = fresh
-                driver.send(action, boxes)
-            if not flow.finished:
-                task.sleep(.15)
-    except (RuntimeError, OSError) as error:
-        flow.notes.append(str(error))
-        if getattr(driver, 'pending', None):
-            flow.notes.append('未核实提交结果，停止领取。')
-        task.log_info(str(error))
-    return (flow.report('test'), flow.home, flow.pending,
-            list(driver.sent), list(driver.confirmations))
 
 
 class WindowDriver(FakeDriver):
@@ -259,24 +197,6 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.assertTrue(observation.items)
         self.assertTrue(all(item.value == 'not_authorized' for item in observation.items))
 
-    def test_authorized_task_uses_fake_executor_driver_and_frames(self):
-        task, emit = load_task()
-        driver = FakeDriver()
-        task.executor = FakeExecutor(driver)
-        configure_estate_only(task)
-        with patch('src.daily_flow.modules.estate.EstateRun', FakeEstateRun), \
-                patch('src.daily_flow.modules.estate._read_estate',
-                      return_value=(View(HOME), income_boxes(), [])):
-            task.run()
-        self.assertEqual(driver.sent, [INCOME])
-        self.assertEqual(driver.confirmations, [INCOME])
-        self.assertIs(FakeEstateRun.last_income_status_only, True)
-        observation = emit.call_args.args[1]
-        self.assertEqual(len(observation.items), 1)
-        self.assertEqual(observation.items[0].name, '城市地产')
-        self.assertEqual(observation.items[0].value, 'completed')
-        self.assertGreaterEqual(task.executor.next_frame.call_count, 3)
-
     def test_open_menu_start_enters_city_without_esc(self):
         task, emit = load_task()
         window = FakeLiveWindow()
@@ -309,8 +229,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         driver = FakeDriver()
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
-        with patch('src.daily_flow.modules.estate.EstateRun', FakeEstateRun), \
-                patch('src.daily_flow.modules.estate._read_estate',
+        with patch('src.daily_flow.modules.estate._read_estate',
                       return_value=(View(CITY), income_boxes(), [])):
             task.run()
         self.assertEqual(driver.sent, [])
@@ -366,7 +285,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
 
     def test_real_estate_run_through_shared_runner(self):
         driver = FakeDriver()
-        flow = EstateRun(monotonic(), stop_uncertain=False)
+        flow = EstateRun()
         cycle, _ = shared_cycle(standard_views(), flow, driver,
                                 allowed_actions=ESTATE_ALLOWED_ACTIONS)
         self.assertTrue(cycle.home)
@@ -376,27 +295,15 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
         self.assertEqual(driver.confirmations, [INCOME])
 
-    def test_original_and_shared_runner_equivalence(self):
-        legacy_driver, shared_driver = FakeDriver(), FakeDriver()
-        legacy = legacy_cycle(standard_views(), EstateRun(monotonic()), legacy_driver)
-        shared, _ = shared_cycle(standard_views(), EstateRun(monotonic()), shared_driver)
-        self.assertEqual(legacy, (shared.report, shared.home, shared.pending,
-                                  shared_driver.sent, shared_driver.confirmations))
-
-    def test_live_shared_cycle_equivalence(self):
-        legacy_window = FakeLiveWindow()
-        legacy_driver = WindowDriver(legacy_window)
-        legacy = legacy_cycle(legacy_window.next_image,
-                              EstateRun(monotonic(), stop_uncertain=True), legacy_driver, live=True)
-        shared_window = FakeLiveWindow()
-        shared_driver = WindowDriver(shared_window)
-        shared, _ = shared_cycle(shared_window.next_image,
-                                 EstateRun(monotonic(), stop_uncertain=True), shared_driver,
-                                 live=True, allowed_actions=ESTATE_ALLOWED_ACTIONS)
-        self.assertEqual(legacy, (shared.report, shared.home, shared.pending,
-                                  shared_driver.sent, shared_driver.confirmations))
-        self.assertEqual(shared_driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
-        self.assertEqual(shared_driver.confirmations, [INCOME])
+    def test_delayed_receipts_do_not_repeat_claims(self):
+        views = standard_views()
+        bonus = replace(views[6], milestone_ready=True, milestone=(5, 0), balance=(85, 40))
+        sequence = views[:6] + [bonus] * 4 + [views[6]] * 4 + views[8:]
+        driver = FakeDriver()
+        cycle, _ = shared_cycle(sequence, EstateRun(), driver)
+        self.assertTrue(cycle.home, cycle.error)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', BONUS, INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.confirmations, [BONUS, INCOME])
 
     def test_unverified_action_blocked(self):
         milestone = View('城市地产', (0, 0), (1, 0), (90, 40), False, 100,
@@ -405,7 +312,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
                     milestone, milestone, View(CITY), View(CITY), View(MENU), View(MENU),
                     View(HOME), View(HOME)]
         driver = FakeDriver()
-        cycle, _ = shared_cycle(sequence, EstateRun(monotonic()), driver,
+        cycle, _ = shared_cycle(sequence, EstateRun(), driver,
                                 allowed_actions=ESTATE_ALLOWED_ACTIONS)
         self.assertNotIn(BONUS, driver.sent)
         self.assertEqual(cycle.locked_actions, (BONUS,))
@@ -420,7 +327,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
                     start, start, paid, paid, View(CITY), View(CITY), View(MENU), View(MENU),
                     View(HOME), View(HOME)]
         driver = FakeDriver()
-        cycle, _ = shared_cycle(sequence, EstateRun(monotonic()), driver,
+        cycle, _ = shared_cycle(sequence, EstateRun(), driver,
                                 allowed_actions=ESTATE_ALLOWED_ACTIONS)
         self.assertTrue(cycle.incomplete_evidence)
         self.assertTrue(cycle.home)
@@ -430,7 +337,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
     def test_fresh_page_changed_before_esc(self):
         driver = FakeDriver()
         cycle, _ = shared_cycle([View(HOME), View(HOME), View(MENU)],
-                                EstateRun(monotonic()), driver, live=True)
+                                EstateRun(), driver, live=True)
         self.assertEqual(driver.sent, [])
         self.assertIn('返回前页面变化', cycle.error)
 
