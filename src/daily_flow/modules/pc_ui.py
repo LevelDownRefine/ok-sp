@@ -77,22 +77,13 @@ def _calendar(frame, hit, opening):
     return tuple(states), tuple(targets)
 
 
-def home_markers(frame, features):
-    """返回同帧确认主界面的按键标志，证据不足时返回空串。"""
-    def hit(name, x, y, r, b, threshold):
-        spec = Feature('sp_auto_' + name, (x/1920, y/1080, r/1920, b/1080))
-        return unique_hit(frame, features, spec, threshold)
-
-    h = hit('hud_h', 310, 25, 365, 88, threshold=.80)
-    # 收起和展开都保留右下角 Tab。Tab 被遮挡时仍可用左侧任务图标。
-    tab = hit('hud_tab', 1780, 1008, 1895, 1069, threshold=.80)
-    j = not tab and hit('hud_j', 38, 134, 108, 220, threshold=.81)
-    # Alt 和 Tab 仅作视觉标记，两种主界面共用 Esc 导航。
-    esc = hit('hud_esc', 1780, 77, 1895, 135, threshold=.81)
-    alt = not esc and hit('hud_alt', 1780, 77, 1895, 135, threshold=.81)
-    if h and (tab or j) and (esc or alt):
-        return f'H,{"Alt" if alt else "Esc"},{"Tab" if tab else "J"}'
-    return ''
+def _estate_home(frame, task, features):
+    # 和地产使用同一帧的左右两侧按键提示，不从上一个模块继承页面状态。
+    from src.estate import HOME as ESTATE_HOME
+    from src.estate_reader import inspect
+    view, _, _ = inspect(frame, features, lambda image: task.ocr(
+        frame=image, threshold=.75, log=False, screenshot=False), hud_only=True)
+    return view.page == ESTATE_HOME
 
 
 def read_pc(frame, task, features, mode):
@@ -111,7 +102,14 @@ def read_pc(frame, task, features, mode):
 
     menu = hit('menu_anchor', 250, 255, 475, 355, threshold=.84)
     label = hit('menu_label', 490, 568, 632, 644, threshold=.82)
-    home = home_markers(frame, features)
+    h = hit('hud_h', 310, 25, 365, 88, threshold=.80)
+    # 收起和展开都保留右下角 Tab。Tab 被遮挡时仍可用左侧任务图标。
+    tab = hit('hud_tab', 1780, 1008, 1895, 1069, threshold=.80)
+    j = not tab and hit('hud_j', 38, 134, 108, 220, threshold=.81)
+    # Alt 和 Tab 仅作视觉标记，两种主界面共用 Esc 导航。
+    esc = hit('hud_esc', 1780, 77, 1895, 135, threshold=.81)
+    alt = not esc and hit('hud_alt', 1780, 77, 1895, 135, threshold=.81)
+    home = h and (tab or j) and (esc or alt)
     if menu or label:
         if home or not (menu and label):
             return Snapshot()
@@ -131,7 +129,7 @@ def read_pc(frame, task, features, mode):
         if events or mail or footer or roam or training or pass_header:
             return Snapshot()
         if task is not None:
-            task.info_set('主界面复核', f'模板 {home}')
+            task.info_set('主界面复核', f'模板 H,{"Alt" if alt else "Esc"},{"Tab" if tab else "J"}')
         return page(HOME)
     if pass_header:
         return detective.read_pass(frame, task, hit)
@@ -189,4 +187,12 @@ def read_pc(frame, task, features, mode):
             return Snapshot()
         from src.daily_flow.modules.roam import read_roam
         return read_roam(frame, task, hit)
+    if mode == 'mail' and not (h or tab or j or esc or alt):
+        return Snapshot()
+    if task is not None:
+        confirmed = _estate_home(frame, task, features)
+        matched = [name for name, pos in (('H', h), ('Tab', tab), ('J', j), ('Esc', esc), ('Alt', alt)) if pos]
+        task.info_set('主界面复核', f'模板 {",".join(matched) or "无"} · 地产识别 {"通过" if confirmed else "未通过"}')
+        if confirmed:
+            return page(HOME)
     return Snapshot()
