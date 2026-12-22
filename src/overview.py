@@ -165,6 +165,7 @@ class PendingRecordsDialog(QDialog):
         self.journal = journal
         self.lease_manager = lease_manager
         self.records = []
+        self.read_error = ''
         self.confirm_box = None
         self.setWindowTitle('待核验记录')
         self.resize(640, 420)
@@ -200,32 +201,41 @@ class PendingRecordsDialog(QDialog):
         self.refresh()
 
     def refresh(self):
-        # 读取失败时不显示任何可归档项，也不说成「没有记录」。
-        self.records, error = _status(self.journal)
-        if error:
-            self.status.setText(error)
+        """重读记录。按文件名保留原来选中的那一笔；它已不在（例如刚归档）或首次打开时不选任何一笔，
+        不自动落到下一笔上（PR #153 复核）。读取失败时不显示任何可归档项，也不说成「没有记录」。"""
+        previous = self.selected()
+        self.records, self.read_error = _status(self.journal)
+        if self.read_error:
+            self.status.setText(self.read_error)
         elif self.status.text().startswith('无法读取待核验记录'):
             self.status.clear()  # 恢复读取后去掉旧的读取错误
-        self.list.clear()
-        for record in self.records:
-            self.list.addItem(QListWidgetItem(f'{record.title} · {record.status}'))
-        if self.records:
-            self.list.setCurrentRow(0)
-        else:
-            self.detail.setText(error or '当前没有待核验记录。')
-        self.show_detail(self.list.currentRow())
+        self.list.blockSignals(True)
+        try:
+            self.list.clear()
+            for record in self.records:
+                self.list.addItem(QListWidgetItem(f'{record.title} · {record.status}'))
+            rows = [row for row, record in enumerate(self.records)
+                    if previous is not None and record.file_name == previous.file_name]
+            self.list.setCurrentRow(rows[0] if rows else -1)
+        finally:
+            self.list.blockSignals(False)
+        self.show_detail()
 
     def clear_selection(self):
         self.list.setCurrentRow(-1)
-        self.archive_button.setEnabled(False)
-        if self.records:
-            self.detail.setText('请在上面选择一笔记录查看详情。先在游戏内核对，再决定是否归档。')
+        self.show_detail()
 
     def select_record(self, file_name) -> bool:
+        """选中该文件名的记录。已不在时不选任何一笔，并说明所指的记录已不在。"""
         for row, record in enumerate(self.records):
             if record.file_name == file_name:
                 self.list.setCurrentRow(row)
+                self.show_detail()
                 return True
+        self.clear_selection()
+        if not self.read_error:
+            self.detail.setText(f'要查看的记录 {file_name} 已不在列表中（可能已核验或归档）。'
+                                '其余记录见上面的列表，请在游戏内核对后再选择处理。')
         return False
 
     def selected(self):
@@ -235,7 +245,9 @@ class PendingRecordsDialog(QDialog):
     def show_detail(self, _row=None):
         record = self.selected()
         self.archive_button.setEnabled(record is not None and record.archivable)
-        if record is None:
+        if record is None:  # 详情只写选中的那一笔；没选中时不留别的记录的详情
+            self.detail.setText(self.read_error or ('请在上面选择一笔记录查看详情。先在游戏内核对，再决定是否归档。'
+                                                    if self.records else '当前没有待核验记录。'))
             return
         lines = [record_summary(record), '状态：' + record.status, '影响：' + record.scope,
                  '核对方法：' + record.check_hint()]
@@ -311,8 +323,10 @@ class BlockedPrompt(QDialog):
         records, error = _status(journal)
         found = classify_block(message)
         related = blocking_records(message, records)
-        # 只有报错写明了记录文件、且那一笔还在，才把它当作原因并允许归档；否则只给「查看全部记录」。
-        self.target = related[0] if related and not error else None
+        # 只有报错写明了记录文件、那一笔还在且读得出，才把它当作原因并允许归档；否则只给「查看全部记录」。
+        # 读不出的那一笔（占用、没有权限）当作认不出，和能读但格式不对的记录区分开（PR #153 复核）。
+        unreadable = related[0] if related and related[0].unreadable else None
+        self.target = related[0] if related and not error and unreadable is None else None
         self.records_count = len(records)
         self.read_error = error
         layout = QVBoxLayout(self)
@@ -324,6 +338,9 @@ class BlockedPrompt(QDialog):
                       '再到「待核验记录」中处理；核对前不要归档。')
         elif self.target is not None:
             reason = head + '原因：' + self.target.short_reason
+        elif unreadable is not None:
+            reason = (head + f'报错所指的记录 {unreadable.file_name} 无法读取（可能被其他程序或杀毒软件占用，或没有读取权限）。'
+                      '请检查 configs 目录和该文件的读取权限，处理后查看全部记录并刷新。记录保持原样，保护仍有效。')
         elif found.file_name:
             reason = (head + f'报错所指的记录 {found.file_name} 没有找到（可能已核验或归档）。'
                       '保护以记录文件为准，请查看全部记录。')

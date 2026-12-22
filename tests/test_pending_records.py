@@ -1518,6 +1518,7 @@ def press(key):
 
 first, view = result_dialog()
 manager = view.open_pending_manager(journal, leases)
+manager.list.setCurrentRow(0)  # 打开时不预选（PR #153），由玩家选中
 # 确认框打开期间：结果弹窗被关闭并被下一条结果替换，然后按 Esc。
 QTimer.singleShot(100, first.close)
 QTimer.singleShot(150, lambda: log.update(second=result_dialog()))
@@ -1600,6 +1601,9 @@ class PendingRecordsOffscreenTests(Fixture):
                 button.click()
                 from src import overview
                 self.assertEqual(overview._manager.list.count(), 1)
+                self.assertIsNone(overview._manager.selected())  # 打开时不预选（PR #153）
+                self.assertFalse(overview._manager.archive_button.isEnabled())
+                overview._manager.list.setCurrentRow(0)
                 self.assertTrue(overview._manager.archive_button.isEnabled())
                 overview._manager.close()
 
@@ -1867,6 +1871,7 @@ class PendingRecordsOffscreenTests(Fixture):
             view.show_observation(done.finish('completed').to_observation())
             self.assertIn(PENDING_ENTRY, view.toPlainText())
             dialog = self.dialog()
+            dialog.list.setCurrentRow(0)
             self.assertIn('无法列出配置目录', dialog.detail.text())
             self.assertFalse(dialog.archive_button.isEnabled())
         self.assertIsNone(watch.check())  # 恢复权限后没有记录，不再提示
@@ -2408,6 +2413,115 @@ class RecoveryOffscreenTests(Fixture):
         self.assertIsNot(latest, prompt)
         self.assertEqual(latest.target.kind, VINE_SHOP)  # 确认结束后补上最新的一条
         self.assertTrue((self.dir / 'daily-pending-coffee.json').exists())
+
+    # ---- PR #153 复核：过期或读不出的目标不能落到别的记录上 ----
+    def assert_detail_matches_selection(self, manager):
+        from src.daily_flow.report import record_summary
+        record = manager.selected()
+        if record is None:
+            self.assertFalse(manager.archive_button.isEnabled())
+            self.assertNotIn('待核文件=', manager.detail.text())  # 不显示别的记录的详情
+        else:
+            self.assertIn(record_summary(record), manager.detail.text())
+            self.assertEqual(manager.archive_button.isEnabled(), record.archivable)
+
+    def test_link_to_record_that_is_gone_selects_nothing_in_both_opening_paths(self):
+        self.write_scoped()
+        overview = self.overview()
+        coffee = next(r for r in list_pending_records(self.journal) if r.kind == COFFEE)
+        archive_pending_record(coffee, confirmed=True, journal=self.journal, lease_manager=self.leases)
+        for opened_before in (False, True):
+            with self.subTest(opened_before=opened_before):
+                if opened_before:
+                    first = overview.open_pending_manager(self.journal, self.leases, 'daily-pending.json')
+                    self.assertEqual(first.selected().kind, DAILY)
+                manager = overview.open_pending_manager(self.journal, self.leases, 'daily-pending-coffee.json')
+                self.assertIsNone(manager.selected())
+                self.assertFalse(manager.archive_button.isEnabled())
+                self.assertIn('daily-pending-coffee.json', manager.detail.text())
+                self.assertIn('可能已核验或归档', manager.detail.text())
+                self.assert_detail_matches_selection(manager)
+                manager.close()
+                self.app.processEvents()
+
+    def test_prompt_whose_record_was_archived_meanwhile_selects_nothing(self):
+        self.write_scoped()
+        prompt = self.prompt(self.message(self.journal.coffee_reward()))
+        coffee = next(r for r in list_pending_records(self.journal) if r.kind == COFFEE)
+        archive_pending_record(coffee, confirmed=True, journal=self.journal, lease_manager=self.leases)
+        before = self.tree()
+        self.buttons(prompt)['查看详情'].click()
+        manager = self.overview()._manager
+        self.assertIsNone(manager.selected())
+        self.assertIn('可能已核验或归档', manager.detail.text())
+        seen = self.answer_next_box(__import__('PySide6.QtWidgets', fromlist=['QMessageBox']).QMessageBox.StandardButton.Yes)
+        self.buttons(prompt)['我已核对，归档此笔'].click()
+        self.settle()
+        self.assertFalse(seen.get('box'))  # 不对别的记录弹确认
+        self.assertEqual(self.tree(), before)
+
+    def unreadable(self, name):
+        real_open = Path.open
+
+        def guarded(path, *args, **kwargs):
+            if Path(path).name == name:
+                raise PermissionError('denied')
+            return real_open(path, *args, **kwargs)
+        return patch.object(Path, 'open', guarded)
+
+    def test_named_record_that_cannot_be_read_is_not_offered_as_target(self):
+        self.write_scoped()
+        before = self.tree()
+        message = self.message(self.journal.coffee_reward())
+        with self.unreadable('daily-pending-coffee.json'):
+            prompt = self.prompt(message)
+            text = self.prompt_text(prompt)
+            self.assertIn('无法读取', text)
+            self.assertIn('权限', text)
+            self.assertIsNone(prompt.target)
+            self.assertEqual(set(self.buttons(prompt)), {'查看全部记录', '取消'})
+            self.buttons(prompt)['查看全部记录'].click()
+            manager = self.overview()._manager
+            self.assertIsNone(manager.selected())
+            self.assertFalse(manager.archive_button.isEnabled())
+        self.assertEqual(self.tree(), before)
+        # 能读但格式不对的记录仍按报错所指那一笔显示，只是不能归档。
+        self.write('daily-pending-coffee.json', b'{broken')
+        prompt = self.prompt(message)
+        self.assertEqual(prompt.target.kind, COFFEE)
+        self.assertFalse(self.buttons(prompt)['我已核对，归档此笔'].isEnabled())
+        self.assertIn('查看详情', self.buttons(prompt))
+
+    def test_manager_keeps_selection_by_name_and_never_preselects(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.write('daily-pending-coffee.json', coffee_record())
+        self.write('daily-pending-vine-shop.json', vine_record())
+        dialog = self.dialog()
+        self.assertIsNone(dialog.selected())  # 首次打开不预选
+        self.assert_detail_matches_selection(dialog)
+        dialog.select_record('daily-pending-vine-shop.json')
+        self.write('daily-pending.json', daily_record())  # 新记录排在前面
+        dialog.refresh()
+        self.assertEqual(dialog.selected().kind, VINE_SHOP)  # 按文件名保留原选择
+        self.assert_detail_matches_selection(dialog)
+        lease = self.leases.acquire()
+        try:
+            seen = self.answer_next_box(QMessageBox.StandardButton.Yes)
+            dialog.archive_button.click()
+        finally:
+            lease.release()
+        self.assertTrue(seen.get('box'))
+        self.assertEqual(dialog.selected().kind, VINE_SHOP)  # 被拒绝时仍是这一笔
+        self.assert_detail_matches_selection(dialog)
+        self.settle()
+        seen = self.answer_next_box(QMessageBox.StandardButton.Yes)
+        dialog.archive_button.click()
+        self.assertTrue(seen.get('box'))
+        self.assertFalse((self.dir / 'daily-pending-vine-shop.json').exists())
+        self.assertIsNone(dialog.selected())  # 归档后不自动选中下一笔
+        self.assertFalse(dialog.archive_button.isEnabled())
+        self.assert_detail_matches_selection(dialog)
+        self.assertEqual(dialog.list.count(), 2)
 
     def test_refused_archive_keeps_prompt_and_record_while_task_runs(self):
         from PySide6.QtWidgets import QMessageBox

@@ -286,6 +286,7 @@ class ActionJournal:
 
 ARCHIVE_DIR_NAME = 'pending-archive'
 _MAX_RECORD_BYTES = 64 * 1024
+_UNREADABLE_STATUS = '记录无法读取'
 _KIND_TEXT = {
     DAILY: ('日常操作记录', '阻止一键日常、自动地产、历练和活动等所有新的自动输入。'),
     COFFEE: ('咖啡工坊 20 行程领奖记录', '只锁定咖啡工坊新的付费领奖；免费刷关和其他任务不受影响。'),
@@ -357,6 +358,11 @@ class PendingRecord:
         return _check_text(self.kind, self.operation) + '能确认结果后再归档；不能确认时保留记录。'
 
     @property
+    def unreadable(self) -> bool:
+        """文件在但读不出（被占用或没有权限）。与能读出但格式不对的记录不同。"""
+        return self.digest is None and self.status == _UNREADABLE_STATUS
+
+    @property
     def short_reason(self) -> str:
         """受阻提示的一行原因：记录类型、操作和时间。只用解析校验过的字段（#143）。"""
         when = self.created_at.replace('T', ' ')[:16] if self.created_at else '时间不明'
@@ -386,7 +392,7 @@ def _snapshot_with_data(kind: str, path: Path) -> tuple[PendingRecord | None, by
     except FileNotFoundError:
         return None, None
     except OSError:
-        return PendingRecord(kind, path.name, None, '', '', '记录无法读取', False,
+        return PendingRecord(kind, path.name, None, '', '', _UNREADABLE_STATUS, False,
                              '记录无法读取（可能被占用或没有权限），不能核对，保留原记录。'), None
     if len(data) > _MAX_RECORD_BYTES:
         return PendingRecord(kind, path.name, None, '', '', '记录格式异常', False,
