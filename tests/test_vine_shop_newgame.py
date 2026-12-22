@@ -161,8 +161,10 @@ class Game:
         else:
             self.advance()
 
-    def ocr(self, frame=None, **kwargs):
-        return [NS(name='重新挑战')] if frame.shape[0] == 68 else []
+    def ocr(self, frame, x=0, y=0, to_x=1, to_y=1, **kwargs):
+        h, w = frame.shape[:2]
+        size = round((to_x-x)*w), round((to_y-y)*h)
+        return [NS(name='重新挑战')] if size == (220, 68) else []
 
     def text(self, frame, task, box):
         scene = self.frames[id(frame)][1]
