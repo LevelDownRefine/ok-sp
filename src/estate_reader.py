@@ -6,12 +6,12 @@ import cv2
 from ok import Box
 from ok.feature.FeatureSet import TemplateFormatError
 
+from src.daily_flow.modules.pc_ui import home_markers
 from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY
 from src.estate_run import BONUS, INCOME, REJECT, TITLE_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, RATE, FRAME
 
 # 内置图标的搜索区按客户区宽高归一化，顺序为左、上、右、下。
 ICONS = {
-    'sp_auto_hud_h': ('estate_hud', '主界面 H', (0.1614, 0.0231, 0.1902, 0.0815)),
     'sp_auto_estate_menu': ('estate_menu', '城中动向图标', (0.1354, 0.4490, 0.2839, 0.6139)),
     'sp_auto_estate_city_entry': ('estate_city', '地产入口插画', (0.1838, 0.4722, 0.3652, 0.6167)),
     'sp_auto_estate_title': ('sp_estate', '城市地产页标', (0.0052, 0.0138, 0.0678, 0.1019)),
@@ -60,7 +60,7 @@ def numbers(words, left, top, right, bottom):
                    and re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,9}', b.name)])
 
 
-def inspect(frame, features, read, recognize=None, *, hud_only=False):
+def inspect(frame, features, read, recognize=None):
     image = client(frame)
     boxes, logs = [], []
     icons = {}
@@ -69,17 +69,23 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         return View(), boxes, ['请使用完整的 16:9 客户区。', REJECT + FRAME]
     try:
         if features and features.check_size(image):
+            home = home_markers(image, features)
+            if home:
+                icons['estate_hud'] = home
+                logs.append('模板命中 · 主界面 ' + home)
             for key, (evidence, label, (x, y, r, b)) in ICONS.items():
-                if hud_only and evidence != 'estate_hud':
-                    continue
                 if not features.feature_exists(key):
                     continue
                 matches = features.find_feature(
                     image, key, threshold=.92, x=x, y=y, to_x=r, to_y=b,
                     limit=2)
-                if matches and len(matches) == 1:
-                    icons[evidence] = matches[0]
-                    logs.append('模板命中 · ' + label)
+                if not matches:
+                    continue
+                if len(matches) > 1:
+                    reason = CONFLICT if evidence in ('sp_income_ready', 'cooldown') else MARKER
+                    return View(), [], [*logs, '模板重复 · ' + label, REJECT + reason]
+                icons[evidence] = matches[0]
+                logs.append('模板命中 · ' + label)
     except (TemplateFormatError, OSError, ValueError, cv2.error):
         icons.clear()
         logs = ['模板无效，停止页面识别。']
@@ -102,8 +108,6 @@ def inspect(frame, features, read, recognize=None, *, hud_only=False):
         return View()
 
     def result():
-        if hud_only:
-            return View(HOME) if 'estate_hud' in hits else View()
         h, w = image.shape[:2]
         pages = hits & {'sp_estate', 'estate_city', 'estate_menu', 'estate_hud'}
         if len(pages) > 1:

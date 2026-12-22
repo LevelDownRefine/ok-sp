@@ -45,7 +45,7 @@ class PcCycleTests(unittest.TestCase):
             return (1, 1) if spec.name.removeprefix('sp_auto_') in hits else None
 
         module = 'src.daily_flow.modules.pc_ui'
-        with patch(module+'.unique_hit', find), patch(module+'._estate_home') as confirm:
+        with patch(module+'.unique_hit', find):
             for third in ('hud_tab', 'hud_j'):
                 for icon in ('hud_alt', 'hud_esc'):
                     hits.update((third, icon))
@@ -55,15 +55,9 @@ class PcCycleTests(unittest.TestCase):
                         self.assertEqual(read_pc(frame, self.task, None, mode), Snapshot())
                         hits.remove(blocker)
                     hits.difference_update((third, icon))
-            confirm.assert_not_called()
-            hits.add('hud_alt')
-            confirm.return_value = True
-            self.assertEqual(read_pc(frame, self.task, None, 'mail'), self.home)
-            confirm.assert_called_once_with(frame, self.task, None)
-            confirm.return_value = False
             self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot())
-            confirm.reset_mock()
-            confirm.return_value = True
+            hits.add('hud_alt')
+            self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot())
             for blocker in ('obtained', 'close_text', 'menu_anchor', 'menu_label', 'events_anchor'):
                 hits.add(blocker)
                 self.assertEqual(read_pc(frame, self.task, None, 'signin'), Snapshot())
@@ -72,7 +66,6 @@ class PcCycleTests(unittest.TestCase):
                 hits.clear()
                 hits.update(remaining)
                 self.assertEqual(read_pc(frame, self.task, None, 'mail'), Snapshot())
-            confirm.assert_not_called()
 
     def run_screens(self, module, *screens):
         state = iter(screens)

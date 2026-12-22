@@ -1265,10 +1265,11 @@ class InspectRejectionTests(unittest.TestCase):
                                     height=h * zoom, confidence=.99) for t, ax, ay, w, h in found]
         return read
 
-    def check(self, hits, *, image=None, timer=(), rates=True):
-        icons = {'sp_auto_hud_h' if name == 'hud' else 'sp_auto_estate_' + name for name in hits}
+    def check(self, hits, *, image=None, timer=(), rates=True, duplicate=None):
+        icons = {'sp_auto_estate_' + name for name in hits}
         def match(_image, key, **kwargs):
-            return [self.Box(38, 438, 27, 27) if key.endswith('_reward') else self.Box(277, 103, 35, 23)]
+            icon = self.Box(38, 438, 27, 27) if key.endswith('_reward') else self.Box(277, 103, 35, 23)
+            return [icon, icon.copy(x_offset=1)] if key == 'sp_auto_estate_' + str(duplicate) else [icon]
 
         features = SimpleNamespace(check_size=lambda _: True, feature_exists=icons.__contains__,
                                    find_feature=match)
@@ -1292,12 +1293,11 @@ class InspectRejectionTests(unittest.TestCase):
     def test_navigation_icons_skip_ocr_and_keep_click_targets(self):
         from src.estate_run import button
         for page, keys, action, point in (
-            (HOME, ('hud',), None, None),
             (MENU, ('menu',), CITY, (344, 574)),
             (CITY, ('city_entry',), '地产', (500, 588)),
         ):
             with self.subTest(page=page):
-                hits = {'sp_auto_hud_h'} if page == HOME else {'sp_auto_estate_' + key for key in keys}
+                hits = {'sp_auto_estate_' + key for key in keys}
                 icon = self.Box(314, 545, 61, 59) if page == MENU else self.Box(462, 511, 77, 54)
                 features = SimpleNamespace(
                     check_size=lambda _: True, feature_exists=hits.__contains__,
@@ -1309,10 +1309,14 @@ class InspectRejectionTests(unittest.TestCase):
 
     def test_missing_templates_never_fall_back_to_ocr(self):
         for features in (None, SimpleNamespace(check_size=lambda _: False)):
-            for hud_only in (False, True):
-                view, boxes, _ = self.inspect(self.image(), features,
-                                              lambda _: self.fail('不应回退 OCR'), hud_only=hud_only)
-                self.assertEqual((view, boxes), (UNKNOWN_VIEW, []))
+            view, boxes, _ = self.inspect(self.image(), features, lambda _: self.fail('不应回退 OCR'))
+            self.assertEqual((view, boxes), (UNKNOWN_VIEW, []))
+
+    def test_estate_uses_pc_home_markers(self):
+        from unittest.mock import patch
+        with patch('src.estate_reader.home_markers', return_value='H,Esc,Tab'):
+            self.assertEqual(self.check(set())[0].page, HOME)
+            self.assertEqual(self.check({'menu'})[1], MARKER)
 
     def test_ready_and_cooldown_pages(self):
         from src.estate_run import BONUS, button
@@ -1335,12 +1339,21 @@ class InspectRejectionTests(unittest.TestCase):
         self.assertEqual(estate_run.button(INCOME, boxes), (372, 114))
         self.assertIsNone(estate_run.button(estate_run.BONUS, boxes))
 
+    def test_duplicate_matches_cannot_hide_conflicting_evidence(self):
+        for hits, duplicate, expected in (
+            (self.BASE | {'ready', 'cooldown'}, 'cooldown', CONFLICT),
+            ({'menu', 'city_entry'}, 'menu', MARKER),
+        ):
+            with self.subTest(duplicate=duplicate):
+                view, reason, boxes = self.check(hits, duplicate=duplicate)
+                self.assertEqual((view, reason, boxes), (UNKNOWN_VIEW, expected, []))
+
     def test_each_rejection_category(self):
         ready = self.BASE | {'ready'}
         cool = self.BASE | {'cooldown'}
         cases = [
             (set(), TITLE, {}),
-            ({'city_entry', 'menu'}, MARKER, {}), (ready | {'hud'}, MARKER, {}),
+            ({'city_entry', 'menu'}, MARKER, {}), (ready | {'menu'}, MARKER, {}),
             (ready, DIM, {'image': self.image(dark=True)}),
             (ready, DIM, {'image': self.image(flying=True)}),
             (self.BASE, INCOME_STATE, {}), (cool, INCOME_STATE, {}),
