@@ -485,9 +485,6 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     waiting_animation = True
                 task.sleep(.20)
                 continue
-            if context == '当前选牌' and fresh_hand and now-changed > VINE_WAIT_SECONDS:
-                # 确认后手牌页与未知帧交替时 last_seen 不断刷新：确认到首次点击另按确认时刻封顶。
-                return '当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止'
             if context == '当前选牌' and not waiting_animation and now-changed >= .45:
                 # 上一手回执已消费：这里只是当前选牌画面暂缺，按普通重识别和未知画面上限处理。
                 # 点选后 .45 秒内是正常抬牌动画，不记。
@@ -619,6 +616,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             task.sleep(.08)
             continue
         if mode == 'vine' and page == 'hand' and fresh_hand and now-changed > VINE_WAIT_SECONDS:
+            # 确认后手牌页与未知帧交替时 last_seen 不断刷新、previous 不断清空：确认到首次点击按确认时刻封顶。
+            # 一直未知的画面已由 last_seen 的 18 秒上限处理。
             return '当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止'
         if waiting_animation:
             task.info_set('牌局状态', '牌局画面已恢复，继续核对操作')

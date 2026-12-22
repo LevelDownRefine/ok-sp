@@ -496,6 +496,17 @@ class ReviewFollowUpTests(unittest.TestCase):
         self.assertEqual(len(t.inputs), 4)
         self.assertFalse(any('当前选牌画面未确认' in x for x in t.statuses()))
 
+    def test_cancelling_a_foreign_card_then_own_selection_submits_once(self):
+        # 确认后出现一张不需要的抬起牌：本程序先取消它，再点选所需三张，提交一次。取消不算本程序抬牌。
+        def fault(t):
+            if t.deals == 1 and t.hand_frame == 2:
+                t.raised = (5,)
+        t = Table([H0, H1], {H0: DISCARD3, H1: DISCARD3}, fault=fault, max_inputs=9)
+        result = t.run()
+        self.assertIn('确认提示', result)
+        self.assertEqual(t.inputs[4:], [('activity_hand', (card_center_x(8, 5), 780)),
+                                        select(0), select(1), select(2), DISCARD_KEY])
+
     def test_user_raised_cards_are_never_submitted_after_cancel_click(self):
         # 确认后用户抬起所需三张外加一张：本程序最多取消多余那张，但所需三张不是本程序所选，不提交。
         def fault(t):
