@@ -59,8 +59,8 @@ class Loop:
         if len(self.inputs) > 1:
             return DONE
         view = self.views(self.elapsed())
-        if view.get('page') == 'hand':
-            # 与真实 Player 相同：提交后能给出手牌页，说明本手回执已确认（#146），每手只计一次。
+        if view.get('page') == 'hand' and view.get('plays') == PLAY['plays'] - 1:
+            # 与真实 Player 相同：提交后出牌次数减一的手牌页才说明本手回执已确认（#146），每手只计一次。
             self.player.receipts = 1
         return view
 
