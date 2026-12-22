@@ -417,10 +417,102 @@ class OuterContractTests(unittest.TestCase):
         self.assertIn('已重新识别', result)
 
 
+class ReviewFollowUpTests(unittest.TestCase):
+    """独立审查（317b18f）后的回归：回执消费后仍记住已确认的次数，确认到首次点选有界，重识别各手独立。"""
+
+    def counter_back(self, when):
+        """第二手确认后按 when(t) 把弃牌数字读回 4（与提交前相同）。"""
+        def fault(t):
+            if t.deals == 1 and t.hand_frame is not None and when(t):
+                s = t.hand_scene()
+                s.marks.pop('d3', None)
+                s.marks['d4'] = .9
+                return s
+        t = Table([H0, H1, H2], {H0: DISCARD3, H1: DISCARD3, H2: DISCARD3}, fault=fault, timeout=300)
+        return t, t.run()
+
+    def test_counter_reading_back_after_confirm_never_resubmits(self):
+        # 主线 18 秒停；317b18f 消费回执后忘了次数，按 4 次重新决策并再弃一次。
+        t, result = self.counter_back(lambda t: t.hand_frame >= 3)
+        self.assertEqual(t.submits(), [DISCARD_KEY])
+        self.assertEqual(t.inputs, [select(0), select(1), select(2), DISCARD_KEY])
+        self.assertIn('剩余次数与已确认新手牌不一致', result)
+        self.assertLess(t.clock.now - t.dealt_at, VINE_WAIT_SECONDS + 1.5)
+
+    def test_counter_reading_back_after_own_selections_never_resubmits(self):
+        # 已点选三张后数字才读回 4：期望次数保持到下一次提交，不只保护首次点选。
+        t, result = self.counter_back(lambda t: len(t.inputs) >= 7)
+        self.assertEqual(t.submits(), [DISCARD_KEY])
+        self.assertEqual(t.inputs[:7], [select(0), select(1), select(2), DISCARD_KEY,
+                                        select(0), select(1), select(2)])
+        self.assertIn('停止', result)
+
+    def test_alternating_hand_and_unknown_after_confirm_is_bounded(self):
+        # 确认后手牌页与未知帧交替，永远凑不齐两张相同签名：自确认起 18 秒按当前选牌失败停止，不拖到总超时。
+        def fault(t):
+            if t.deals == 1 and t.hand_frame is not None and t.hand_frame >= 3 and t.hand_frame % 2:
+                return Scene()
+        t = Table([H0, H1], {H0: DISCARD3, H1: DISCARD3}, fault=fault, timeout=300)
+        try:
+            result = t.run()
+        except RuntimeError as error:     # 317b18f 拖到任务总超时
+            result = str(error)
+        self.assertEqual(t.submits(), [DISCARD_KEY])
+        self.assertIn('当前选牌失败', result)
+        self.assertLess(t.clock.now - t.dealt_at, VINE_WAIT_SECONDS + 1.5)
+
+    def test_new_hand_gets_its_own_reread_budget(self):
+        # 重识别上限 1：等待上一手时已用掉 1 次；新手牌确认后按钮数字短暂不清，新手牌仍有自己的 1 次。
+        state = {}
+
+        def fault(t):
+            if t.deals != 1 or t.hand_frame is None:
+                return
+            s = t.hand_scene()
+            s.marks.pop('d3')
+            if not any(x.startswith('1/1') for x in t.statuses()):
+                return s
+            if any(x.startswith('新手牌已确认') for x in t.statuses()):
+                state.setdefault('at', t.clock.now)
+                if t.clock.now - state['at'] < .3:
+                    return s
+        t = Table([H0, H1], {H0: DISCARD3, H1: DISCARD3}, fault=fault, deal_after=17.5, max_inputs=5)
+        t.task.vine_retry = {'红藤重新识别次数': 1}
+        result = t.run()
+        self.assertIn('确认提示', result)
+        self.assertEqual(t.inputs[-1], select(0))
+        self.assertEqual(t.submits(), [DISCARD_KEY])
+
+    def test_ordinary_card_lift_frames_add_no_selection_log(self):
+        # 点选后的抬牌动画帧（未知一帧）属于正常选牌，不记「当前选牌画面未确认」。
+        seen = {'n': 0}
+
+        def fault(t):
+            if len(t.inputs) != seen['n']:
+                seen['n'] = len(t.inputs)
+                return Scene()
+        t = Table([H0, H1], {H0: DISCARD3, H1: DISCARD3}, fault=fault, max_inputs=4)
+        t.run()
+        self.assertEqual(len(t.inputs), 4)
+        self.assertFalse(any('当前选牌画面未确认' in x for x in t.statuses()))
+
+    def test_user_raised_cards_are_never_submitted_after_cancel_click(self):
+        # 确认后用户抬起所需三张外加一张：本程序最多取消多余那张，但所需三张不是本程序所选，不提交。
+        def fault(t):
+            if t.deals == 1 and t.hand_frame == 2:
+                t.raised = (0, 1, 2, 5)
+        t = Table([H0, H1], {H0: DISCARD3, H1: DISCARD3}, fault=fault)
+        result = t.run()
+        self.assertEqual(t.submits(), [DISCARD_KEY])
+        self.assertIn('停止', result)
+        self.assertTrue(set(t.inputs[4:]) <= {('activity_hand', (card_center_x(8, 5), 780))})
+
+
 class ReceiptLogTests(unittest.TestCase):
     def test_logs_distinguish_previous_hand_new_hand_selection_and_new_round(self):
         def fault(t):
-            if t.deals == 1 and t.hand_frame == 3:
+            # 确认后约 .8 秒收起（超过点选后 .45 秒的抬牌宽限）才记当前选牌。
+            if t.deals == 1 and t.hand_frame in (3, 4, 5, 6):
                 return Scene()
         t = Table([H0, H1, H2], {H0: PLAY1, H1: PLAY1, H2: PLAY1}, gain=3500, fault=fault)
         t.run()

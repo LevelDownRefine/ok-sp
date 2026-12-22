@@ -180,8 +180,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
     pending_hand = None
     # 提交时 Player.receipts 的值。Player 确认本手回执后该值增加，外层只在此时消费一次（#146）。
     receipt_base = 0
-    # 新手牌已确认、本程序尚未点选任何牌：不接受未经本程序选牌就出现的出牌或弃牌按钮。
+    # 新手牌已确认、本程序在这手牌上尚未发出任何点击。确认到首次点击按当前选牌计时（自确认起 18 秒）。
     fresh_hand = False
+    # 已确认新手牌的 (出牌, 弃牌) 剩余次数。保留到下一次提交或离开牌桌的点击；期间读到不同次数不点击。
+    hand_counts = None
+    # 确认新手牌后由本程序抬起的牌位。提交时抬起的牌须与之完全一致：用户或残留抬起的牌即使正是所需的牌，
+    # 本程序只「取消」多余的那张也不能让它们变成本程序所选。None 表示这手牌不按此核对（如新回合首手）。
+    own_raised = None
     redeal_phase = redeal_since = redeal_candidate = None
     redeal_reviews = 0
     vine_extended = redeal_evidence = False
@@ -480,8 +485,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     waiting_animation = True
                 task.sleep(.20)
                 continue
-            if context == '当前选牌' and not waiting_animation:
+            if context == '当前选牌' and fresh_hand and now-changed > VINE_WAIT_SECONDS:
+                # 确认后手牌页与未知帧交替时 last_seen 不断刷新：确认到首次点击另按确认时刻封顶。
+                return '当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止'
+            if context == '当前选牌' and not waiting_animation and now-changed >= .45:
                 # 上一手回执已消费：这里只是当前选牌画面暂缺，按普通重识别和未知画面上限处理。
+                # 点选后 .45 秒内是正常抬牌动画，不记。
                 task.info_set('牌局状态', '当前选牌画面未确认' + ('（新手牌已确认）' if fresh_hand else '')
                               + '，期间不点击')
                 waiting_animation = True
@@ -582,19 +591,35 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
             vine_extended = redeal_evidence = False
             vine_stage = None
             fresh_hand = True
+            hand_counts = (state.get('plays'), state.get('discards'))
+            own_raised = set()
+            # 新手牌有自己的重新识别次数；每次提交只消费一次回执，不会无限续期。
+            rereads = read_pass = 0
             changed = now
             task.info_set('牌局状态', f"新手牌已确认（{'出牌' if counter == 'plays' else '弃牌'}回执），恢复正常决策")
             waiting_animation = False
-        if mode == 'vine' and page == 'hand' and fresh_hand and point is not None and point[1] == 692:
-            # 新手牌确认后本程序尚未点选任何牌，却出现可提交的抬起牌（用户接管或旧选牌残留）：不提交。
+        hold = None
+        if mode == 'vine' and page == 'hand' and hand_counts is not None:
+            seen_counts = (state.get('plays'), state.get('discards'))
+            if seen_counts != hand_counts:
+                # 次数读回提交前的值或其他不同读数：不能据此重新决策和再次提交。
+                hold = ('剩余次数与已确认新手牌不一致'
+                        f'（出牌 {seen_counts[0]}、弃牌 {seen_counts[1]}，确认时 {hand_counts[0]}、{hand_counts[1]}）')
+        if (hold is None and mode == 'vine' and page == 'hand' and own_raised is not None
+                and point is not None and point[1] == 692 and set(state.get('selected', ())) != own_raised):
+            # 可提交的抬起牌不是本程序在这手牌上抬起的（用户接管或旧选牌残留）：不提交。
+            hold = '新手牌已确认，但抬起的牌不是本程序所选'
+        if hold:
             previous = None
             if now-changed > VINE_WAIT_SECONDS:
-                return '新手牌已确认，但抬起的牌不是本程序所选，未出牌或弃牌，停止操作'
+                return f'{hold}，未点击，停止操作'
             if not waiting_animation:
-                task.info_set('牌局状态', '新手牌已确认，抬起的牌不是本程序所选，期间不点击')
+                task.info_set('牌局状态', f'{hold}，期间不点击')
                 waiting_animation = True
             task.sleep(.08)
             continue
+        if mode == 'vine' and page == 'hand' and fresh_hand and now-changed > VINE_WAIT_SECONDS:
+            return '当前选牌失败：新手牌已确认 18 秒仍未稳定到可点选，已停止'
         if waiting_animation:
             task.info_set('牌局状态', '牌局画面已恢复，继续核对操作')
             waiting_animation = False
@@ -899,6 +924,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     task.vine_paid_receipt = False
                     task.info_set('通关进度', '已点击下一关的「开始竞秘」')
                 fresh_hand = False
+                if page != 'hand' or point[1] == 692:
+                    # 提交后由 pending_hand 保护；离开牌桌（回合、商店、结算）后次数可合法变化。
+                    hand_counts = own_raised = None
+                elif own_raised is not None:
+                    from src.daily_flow.modules.vine_recog import card_center_x
+                    slot = next((i for i in range(len(state.get('cards', ())))
+                                 if card_center_x(len(state['cards']), i) == point[0]), None)
+                    if point[1] == 780:
+                        own_raised.discard(slot)
+                    else:
+                        own_raised.add(slot)
                 if page == 'hand' and point[1] == 692:
                     counter = 'plays' if state['action'] == 'play' else 'discards'
                     pending_hand = (counter, state[counter])
