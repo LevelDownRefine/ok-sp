@@ -556,12 +556,22 @@ class ArchiveInterfaceTests(NewGameCase):
                 self.assertEqual(game.sales, [])
 
     def test_putting_back_never_overwrites_a_newer_record(self):
-        self.leave_record()
-        shop, newer = self.journal.vine_shop(), b'{"newer": 1}'
-        with self.swap_during_archive(race=newer):
-            self.assertFalse(shop.archive_vine_shop_after_new_game(shop.vine_shop_record_id()))
-        self.assertEqual(self.path.read_bytes(), newer)
-        self.assertEqual(self.archived(), [self.OTHER])
+        newer = b'{"newer": 1}'
+
+        def linked(*args):
+            with open(self.path, 'wb') as handle:
+                handle.write(newer)
+            raise OSError('不支持硬链接')
+        for early in (False, True):         # 更新的记录在写回前一刻出现，或在尝试硬链接时就已出现
+            with self.subTest(early=early):
+                self.path.unlink(missing_ok=True)
+                self.leave_record()
+                shop = self.journal.vine_shop()
+                with self.swap_during_archive(race=None if early else newer):
+                    with patch('os.link', side_effect=linked if early else OSError('不支持硬链接')):
+                        self.assertFalse(shop.archive_vine_shop_after_new_game(shop.vine_shop_record_id()))
+                self.assertEqual(self.path.read_bytes(), newer)
+                self.assertIn(self.OTHER, self.archived())
 
     def test_record_that_cannot_be_recreated_still_blocks_this_game(self):
         self.leave_record()
