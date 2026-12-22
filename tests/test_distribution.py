@@ -16,17 +16,30 @@ class DistributionTests(TestCase):
     def test_fresh_start_registers_all_tasks_even_if_templates_are_missing(self):
         from main import register_tasks
         activities = ['CoffeeTask', 'VineTask']
-        for flags, names in [
-                ({}, ['DailyUnifiedTask', 'GameEstateTask', *activities, 'CombatTask', 'TrainingTask', 'HotelTask']),
-                ({'activities':True}, activities), ({'combat':True}, ['CombatTask'])]:
+        manual = ['DailyUnifiedTask', 'CombatTask', 'TrainingTask', *activities, 'HotelTask']
+        for flags, names in [({}, manual), ({'activities':True}, activities), ({'combat':True}, ['CombatTask'])]:
             config = build_config('test.exe')
             with patch.object(Path, 'glob', return_value=iter(())):
                 register_tasks(config, **flags)
             self.assertEqual([name for _, name in config['onetime_tasks']], names)
+            self.assertNotIn('GameEstateTask', str(config['onetime_tasks']))
+            self.assertNotIn('RidingTask', str(config['onetime_tasks']))
         tools = build_config('test.exe', diagnostics=True)
         expected = list(tools['onetime_tasks'])
-        register_tasks(tools)
-        self.assertEqual(tools['onetime_tasks'], expected)
+        for flags in ({}, {'activities': True}, {'combat': True}):
+            register_tasks(tools, **flags)
+            self.assertEqual(tools['onetime_tasks'], expected)
+        # 重复注册不会追加重复项。
+        config = build_config('test.exe')
+        register_tasks(config)
+        register_tasks(config)
+        self.assertEqual([name for _, name in config['onetime_tasks']], manual)
+
+    def test_task_names_on_the_page(self):
+        import src.config
+        MANUAL_TASKS = getattr(src.config, 'MANUAL_TASKS', ())
+        self.assertEqual(len(MANUAL_TASKS), 6)
+        self.assertEqual(len(set(MANUAL_TASKS)), 6)
 
     def test_retired_riding_shortcuts_do_not_start_other_tasks(self):
         from main import resolve_task_args
@@ -36,17 +49,53 @@ class DistributionTests(TestCase):
             with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, '骑术任务已移除'):
                 resolve_task_args(['main.py', *args], **flags)
 
+    def test_retired_estate_entry_does_not_start_other_tasks(self):
+        from main import resolve_task_args
+        for args in (['-t', '2'], ['--task=02'], ['-t2'], ['-t', 'GameEstateTask'], ['-t', '自动地产收益领取'],
+                     ['-t', 'src.tasks.AutoEstateTask.GameEstateTask'], ['--task', 'AutoEstateTask'],
+                     ['-t', '自动地产收益领取（独立窗口）']):
+            with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, '独立地产入口已移除'):
+                resolve_task_args(['main.py', *args])
+        for flags in ({'combat': True}, {'activities': True}):  # 这两种模式的 2 号仍是原任务
+            argv = ['main.py', '-t', '2']
+            self.assertTrue(resolve_task_args(argv, **flags))
+            self.assertEqual(argv, ['main.py', '-t', '2'])
+
     def test_legacy_task_numbers_keep_their_meaning(self):
         from main import resolve_task_args
-        for n, task in [(6, 'CombatTask'), (7, 'TrainingTask'), (8, 'HotelTask')]:
+        # v0.0.33 的默认列表：1 一键日常、2 地产、3 咖啡、4 红藤、5 骑术、6 战斗、7 历练、8 旅馆。
+        for n, task in [(3, 'CoffeeTask'), (4, 'VineTask'), (6, 'CombatTask'), (7, 'TrainingTask'), (8, 'HotelTask')]:
             argv = ['main.py', '--child-session', '--task=' + str(n), '-e']
             self.assertTrue(resolve_task_args(argv))
             self.assertEqual(argv, ['main.py', '--child-session', '-e', '--task', task])
+        for old, task in (('自动战斗（单场测试）', 'CombatTask'), ('自动历练（最高已解锁）', 'TrainingTask')):
+            argv = ['main.py', '-t', old]
+            self.assertTrue(resolve_task_args(argv))
+            self.assertEqual(argv, ['main.py', '--task', task])
+        for value in ('希尔伯特旅馆（实验）', 'HotelTask', 'src.tasks.TrainingTask.TrainingTask', '自动战斗', '9'):
+            argv = ['main.py', '-t', value]
+            self.assertTrue(resolve_task_args(argv))
+            self.assertEqual(argv, ['main.py', '-t', value])
         for flags in ({}, {'combat': True}, {'activities': True}):
             argv = ['main.py', '-t', '1']
             self.assertTrue(resolve_task_args(argv, **flags))
             self.assertEqual(argv, ['main.py', '-t', '1'])
             self.assertFalse(resolve_task_args(['main.py'], **flags))
+        for n in (1, 2):  # --activities 的编号不变
+            argv = ['main.py', '-t', str(n)]
+            self.assertTrue(resolve_task_args(argv, activities=True))
+            self.assertEqual(argv, ['main.py', '-t', str(n)])
+
+    def test_legacy_names_resolve_to_one_registered_task(self):
+        # 用 OK 自己的匹配规则核对：旧编号和旧名换成的类名在新列表中唯一命中原任务。
+        import main
+        import src.config
+        LEGACY_NAMES, LEGACY_NUMBERS = getattr(main, 'LEGACY_NAMES', {}), getattr(main, 'LEGACY_NUMBERS', {})
+        self.assertTrue(LEGACY_NAMES and LEGACY_NUMBERS)
+        MANUAL_TASKS = getattr(src.config, 'MANUAL_TASKS', ())
+        classes = [name for _, name in MANUAL_TASKS]
+        for name in (*LEGACY_NUMBERS.values(), *LEGACY_NAMES.values()):
+            self.assertEqual(classes.count(name), 1)
 
     def test_approved_templates_present(self):
         folder = ROOT/'assets/templates'
