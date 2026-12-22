@@ -436,7 +436,9 @@ class LateConfirmationTests(unittest.TestCase):
         self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
         self.assertLess(served[-1], 20)
 
-    def test_click_guard_rechecks_deadline_after_pointer_move(self):
+    def test_click_after_confirmation_inside_deadline_is_not_judged_by_old_deadline(self):
+        # #146：新手牌已在 20 秒期限内由两张新帧确认，回执即被消费；之后指针移动越过 20 秒，
+        # 选牌仍经发送前新帧复核，不再按上一手的期限停止。期限内未确认的情况见上面两项。
         def after(t):
             return Scene(H1, (), dict(AFTER, d3=.9)) if t >= 19.0 else (Scene() if t < 17.7 else Scene(H2, (), dict(AFTER, d3=.9)))
         h = Harness(self, after)
@@ -445,9 +447,13 @@ class LateConfirmationTests(unittest.TestCase):
             if h.submitted_at is not None and h.clock.now - h.submitted_at < 20.05:
                 h.clock.now = h.submitted_at + 20.05
         h.before_click = lambda h: h.submitted_at is not None and slow(h)
-        with self.assertRaisesRegex(RuntimeError, '超过提交后 20 秒'):
-            h.run()
-        self.assertEqual(h.inputs, [DISCARD_CLICK])
+        try:
+            result = h.run()
+        except RuntimeError as error:
+            result = str(error)
+        self.assertIn('确认提示', result)
+        self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
+        self.assertTrue(any(s.startswith('新手牌已确认') for s in h.statuses()))
 
     def test_generic_reread_cannot_accept_a_late_frame(self):
         # 数字持续读不出，从原等待落入通用重读；重读中首次读全，下一次截图 20.2 秒才返回。
