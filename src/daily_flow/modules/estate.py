@@ -116,7 +116,7 @@ class EstateModule:
         resume, self._resume = getattr(self, '_resume', None), None
         if resume is not None and not (resume.lease is lease and resume.gateway is gateway):
             resume = None
-        flow = EstateRun(allow_accrual=True, income_status_only=True)
+        flow = EstateRun()
         driver = None
         errors = estate_error_types()
         try:

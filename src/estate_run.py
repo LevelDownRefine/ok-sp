@@ -1,7 +1,7 @@
-"""地产点击范围、到账核验和单轮报告。"""
+"""地产点击范围、领取确认和单轮报告。"""
 from dataclasses import dataclass, field
 
-from src.estate import CITY, ESTATE, HOME, MENU, View, clock, delta, pair
+from src.estate import CITY, ESTATE, HOME, MENU, View
 
 ESC = 'Esc'
 BONUS = '可获得奖励'
@@ -18,36 +18,12 @@ REASONS = (TITLE_MISSING, ENTRY_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, MI
 PAGE_CONFIRMED = frozenset({INCOME_STATE, MILESTONE, PLAN, RATE})
 # 已确认地产页、读数不全时的占位。inspect 的地产读数总带可领取或冷却，不会等于它。
 PARTIAL = View(ESTATE)
-PARTIAL_FRAMES, PARTIAL_SECONDS = 6, 4.0  # 已到地产但读数不全时的只读复核上限
-ENTRY_SECONDS, ENTRY_TOTAL = 10, 25
-# 互斥标志连续两帧以上（稳定冲突）时不追加复核：到 10 秒即停止输入。单帧过渡不算。
-STOP_REASONS = frozenset({MARKER, CONFLICT})
 NEXT_PAGE = {ESTATE: CITY, CITY: MENU, MENU: HOME}
 TAKEOVER = '接手提示：请手动关闭弹窗或等待加载结束，返回主界面后再运行。'
 
 # 只接受指定区域内唯一的模板按钮。坐标来自归一化的客户区。
 TARGETS = {CITY: (318, 552, 507, 623), '地产': (414, 556, 631, 619),
            BONUS: (82, 351, 163, 459), INCOME: (317, 96, 428, 129)}
-
-
-def _accrual_ok(extra, rates, elapsed: float) -> bool:
-    """核对点击至首次清零冷却之间，按每分钟速率与实际耗时可解释的自然新增量。"""
-    if elapsed < 0 or elapsed > 10 + 1e-9 or not any(d > 0 for d in extra):
-        return False
-    fractional = 0
-    for inc, rate in zip(extra, rates):
-        if inc < 0:
-            return False
-        if rate <= 0:
-            if inc != 0:
-                return False
-            continue
-        whole = int((rate * elapsed + 1e-9) // 60)
-        if inc > whole + 1:
-            return False
-        if inc > whole:
-            fractional += 1
-    return fractional <= 1
 
 
 def button(action, boxes):
@@ -63,40 +39,9 @@ def rejection(logs):
     return found[-1] if found and found[-1] in REASONS else None
 
 
-def receipt(action, before, after, previous, elapsed, *, status_only=False, allow_accrual=False):
-    """只核验已发出的领取。返回说明表示成功，证据不足时继续读帧。"""
-    if after.page != ESTATE or after.stage != before.stage:
-        return
-    change = delta(before, after)
-    if action == BONUS:
-        if (after.milestone_ready is False and after.milestone != before.milestone
-                and after.amount == before.amount and after.rate == before.rate
-                and change == before.milestone):
-            return '里程碑已核验，余额增加 ' + pair(before.milestone)
-        return
-    if after.amount != (0, 0) or after.available or not after.cooldown:
-        return
-    cd = clock(after.cooldown)
-    if status_only:
-        return f'普通收益已清零并进入冷却 {cd}；未逐笔核对金额。'
-    if before.rate != after.rate or None in change:
-        return
-    if change == before.amount:
-        return f'普通收益 {pair(before.amount)} 清零，余额增量与收益一致，进入冷却 {cd}'
-    extra = tuple(d-a for d, a in zip(change, before.amount))
-    if (allow_accrual and after.milestone == before.milestone
-            and after.milestone_ready == before.milestone_ready
-            and previous.cooldown and after.cooldown < previous.cooldown
-            and _accrual_ok(extra, before.rate, elapsed)):
-        detail = '一栏多 1' if sum(extra) == 1 else f'结算前新增 {pair(extra)}'
-        return f'普通收益已清零，预览 {pair(before.amount)}，余额增量 {pair(change)}，{detail}，冷却递减至 {cd}。'
-
-
 @dataclass
 class EstateRun:
-    """本轮的核验选项与报告，不保存导航步骤。"""
-    allow_accrual: bool = False
-    income_status_only: bool = False
+    """本轮的领取结果与报告，不保存导航步骤。"""
     home: bool = False
     return_only: bool = False
     incomplete_evidence: bool = False
