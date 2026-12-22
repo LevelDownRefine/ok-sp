@@ -2,7 +2,6 @@
 import os
 import re
 
-from src.vision import private_screenshot
 
 VERSION = 'v0.0.33'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
@@ -76,7 +75,6 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
         'mcp': {'enabled': False},
         'config_folder': 'configs',
         'screenshots_folder': 'screenshots',
-        'screenshot_processor': private_screenshot,
         'blur_area': blur_area,  # 设置 → 基础选项 → 启用模糊（防 OLED 烧屏）
         'windows': windows,
         'my_app': ['src.preview', 'Preview'],

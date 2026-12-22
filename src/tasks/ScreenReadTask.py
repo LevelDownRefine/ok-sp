@@ -1,6 +1,6 @@
 from ok import BaseTask, og
 from ok.ui.qt.kit import icon
-from src.vision import private_screenshot, recognized_text
+from src.vision import recognized_text
 
 
 class ScreenReadTask(BaseTask):
@@ -22,7 +22,7 @@ class ScreenReadTask(BaseTask):
             self.log_error('没有收到画面，请检查绑定、窗口状态和截图方式。')
             return
         threshold = self.config['最低置信度（%）'] / 100
-        texts = recognized_text(self.ocr(frame=private_screenshot(frame), threshold=threshold,
+        texts = recognized_text(self.ocr(frame=frame, threshold=threshold,
                                          log=False, screenshot=False))
         self.info_set('识别文字块数', len(texts))
         # 原生 info_set 会写入日志，正文只交给预览窗口。
