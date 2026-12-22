@@ -2,12 +2,11 @@
 import re
 from unicodedata import normalize
 
-from src.daily_flow.ocr import read_region_boxes, read_region_words as _read
+from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.modules import hotel_difficulty as difficulty
 
 HOTEL = '希尔伯特旅馆'
 LAYER = '辉煌岁月层级'
-SCROLL_AREA = (74, 138, 306, 978)
 EVENT_TITLE = (103,43,241,91)
 
 
@@ -63,7 +62,8 @@ def _registration(frame, task):
 
 
 def _hotel_in_list(frame, task):
-    boxes = read_region_boxes(frame, task, *SCROLL_AREA, threshold=.80)
+    boxes = task.ocr(frame=frame[:, :, :3], x=74/1920, y=138/1080,
+                     to_x=306/1920, to_y=978/1080, threshold=.80)
     names = set()
     found = []
     for word in boxes or ():

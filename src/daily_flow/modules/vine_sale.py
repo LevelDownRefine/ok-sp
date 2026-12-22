@@ -4,7 +4,7 @@ from difflib import SequenceMatcher
 import re
 
 from src.daily_flow.contracts import ActionPlan
-from src.daily_flow.ocr import read_region_boxes, read_region_words as _read
+from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.vine_engine import market
 from src.daily_flow.modules.vine_shop_goods import stock
 
@@ -39,7 +39,8 @@ def read_sale(frame, task, row, card, held, expected):
     if getattr(frame,'shape',())[:2] != (1080,1920):
         return None
     top = row-27
-    boxes = read_region_boxes(frame, task, 482, top, 545, row+27, threshold=.86)
+    boxes = task.ocr(frame=frame[:, :, :3], x=482/1920, y=top/1080,
+                     to_x=545/1920, to_y=(row+27)/1080, threshold=.86)
     if len(boxes or ()) != 1 or boxes[0].name.strip() not in ('出售','卖出'):
         return None
     box = boxes[0]
@@ -89,7 +90,8 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
             return None
         if not any(offer.matches(a) for a in all_offers(frame,task,hit,include_full=True)):
             return None
-        boxes = read_region_boxes(frame, task, 246, 204, 405, 260, threshold=.86)
+        boxes = task.ocr(frame=frame[:, :, :3], x=246/1920, y=204/1080,
+                         to_x=405/1920, to_y=260/1080, threshold=.86)
         out = [b.center()[1]+48 for b in boxes or () if '知情者' in b.name]
         return out[0]+index*(63 if capacity<=5 else 55) if len(out)==1 and 245<=out[0]<=310 else None
     if not enabled():

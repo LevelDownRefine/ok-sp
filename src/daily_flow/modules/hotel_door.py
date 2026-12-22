@@ -4,7 +4,7 @@ from math import isfinite
 from time import monotonic
 from unicodedata import normalize
 
-from src.daily_flow.ocr import read_region_boxes, read_region_words as _read
+from src.daily_flow.ocr import read_region_words as _read
 
 TURN_CENTER_PX = 36
 _HARD = re.compile(r'辉煌岁月层级难度(III|II|IV|V)(?![IV])')
@@ -347,7 +347,8 @@ def left_curtain(frame):
 
 
 def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None):
-    boxes = read_region_boxes(frame, task, left, top, right, 230 if near else 500, threshold=.80)
+    boxes = task.ocr(frame=frame[:, :, :3], x=left/1920, y=top/1080,
+                     to_x=right/1920, to_y=(230 if near else 500)/1080, threshold=.80)
     for word in boxes or ():
         name = getattr(word, 'name', None)
         if not isinstance(name, str):

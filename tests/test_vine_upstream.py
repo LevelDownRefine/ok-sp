@@ -115,8 +115,6 @@ class UpstreamVineTest(unittest.TestCase):
         cards=[{'name':str(i),'description':'所有出牌在满足条件时增加可信度'} for i in range(5)]
         pos=SimpleNamespace(center=lambda: (320,229),name='知情者5/5')
         class Frame(str):
-            shape = (1080, 1920, 3)
-
             def __getitem__(self, item):
                 return self if isinstance(item,tuple) else super().__getitem__(item)
         def simulate(enabled, popup=True, receipt=True):

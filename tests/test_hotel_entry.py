@@ -114,7 +114,10 @@ class HotelEntryTests(unittest.TestCase):
 
     def test_activity_list_uses_ocr_position_and_only_scrolls_observed_upper_list(self):
         self.words[(103,43,241,91)] = '城中大事'
-        def read(frame, *, x, y, to_x, to_y, **kwargs):
+        self.frame = np.zeros((1080, 1920, 4), np.uint8)
+
+        def read(frame, *, x, y, to_x, to_y, threshold):
+            self.assertEqual(threshold, .80)
             self.assertEqual(frame.shape, (1080, 1920, 3))
             self.assertEqual((x, y, to_x, to_y), (74/1920, 138/1080, 306/1920, 978/1080))
             return labels

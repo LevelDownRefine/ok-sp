@@ -3,7 +3,6 @@
 只前往设置中选定的奖励赛道（默认白日大道教堂北区）。传送前核对右侧详情的
 赛道名和地区，其他赛道或缺少该赛道的授权模板时不输入。
 """
-from src.daily_flow.ocr import read_region_boxes
 from src.daily_flow.modules import riding_tracks
 from src.daily_flow.modules.riding import _menu
 from src.daily_flow.modules.riding_tracks import EVIDENCE, LOCK_BOX, NAV_DISTRICT_BOX, REWARD
@@ -56,7 +55,8 @@ def _near(frame, task, hit, track):
     # 接近时字号连续变化，复核两行完整文字，不根据已走时长推测距离。
     if not callable(getattr(task, 'ocr', None)):
         return False
-    seen = read_region_boxes(frame, task, 486, 110, 958, 330, threshold=.90)
+    seen = task.ocr(frame=frame[:, :, :3], x=486/1920, y=110/1080,
+                    to_x=958/1920, to_y=330/1080, threshold=.90)
     return [''.join(word.name.split()) for word in seen] == [track.title, '皇家骑术竞技赛']
 
 
