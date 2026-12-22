@@ -96,14 +96,27 @@ class UpstreamVineTest(unittest.TestCase):
             task.config[vine.PAID_ADVANCE_OPTION]=False
             self.assertEqual(vine._result(None,task,lambda *a,**k:None)['page'],'result')
 
+    def test_sale_retains_odd_crop_rounding(self):
+        import numpy as np
+        from src.daily_flow.modules import vine_sale as sale
+
+        box = SimpleNamespace(name='出售', y=266, height=27, center=lambda: (511, 280))
+        task = SimpleNamespace(ocr=lambda **kw: [box])
+        card = dict(name='卡片', description='所有出牌在满足条件时增加可信度')
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        with patch.object(sale, '_read', side_effect=[('卡片',), (card['description'],), ('+3',)]):
+            self.assertEqual(sale.read_sale(frame, task, 280, card, [card], 3), sale.Sale((511, 279), 3))
+
     def test_sell_requires_option_confirmed_identity_and_two_receipts(self):
         from src.daily_flow.modules import vine_sale as s
         from unittest.mock import Mock
         offer=Offer('默契之冠',(0,0),25,(0,0),(894,475),price=5,category='white',
                     name='默契之冠',owned=5,description='补足同类牌型可信度',capacity=5)
         cards=[{'name':str(i),'description':'所有出牌在满足条件时增加可信度'} for i in range(5)]
-        pos=SimpleNamespace(y=19,height=12,name='知情者5/5')
+        pos=SimpleNamespace(center=lambda: (320,229),name='知情者5/5')
         class Frame(str):
+            shape = (1080, 1920, 3)
+
             def __getitem__(self, item):
                 return self if isinstance(item,tuple) else super().__getitem__(item)
         def simulate(enabled, popup=True, receipt=True):

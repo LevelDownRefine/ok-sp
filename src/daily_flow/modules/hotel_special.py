@@ -1,5 +1,5 @@
 """旅馆特殊页与免费纪念品选择，识别补给商店和退房出口，不购买或领取奖励。"""
-from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.ocr import read_region_boxes, read_region_words as _read
 
 MODAL_TITLE = (466, 262, 626, 326)
 BATTLE_TITLE = (815, 207, 1104, 279)
@@ -49,7 +49,7 @@ def hotel_shop_identity(frame, task):
     """从商店内启动时，通用商店标题和购买按钮不足以确认旅馆。"""
     if ''.join(_read(frame, task, *ROOM_TITLE)) == '补给商店':
         return True
-    words = task.ocr(frame=frame[20:940, 40:1880, :3], threshold=.8, log=False, screenshot=False)
+    words = read_region_boxes(frame, task, 40, 20, 1880, 940, threshold=.8)
     labels = {str(getattr(word, 'name', '')).strip() for word in words or ()}
     return ('入住招待券' in labels or '希尔伯特旅馆' in labels
             or len(labels & {'催化剂', '礼宾卡', '纪念品'}) >= 2)

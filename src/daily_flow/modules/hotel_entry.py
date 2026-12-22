@@ -2,7 +2,7 @@
 import re
 from unicodedata import normalize
 
-from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.ocr import read_region_boxes, read_region_words as _read
 from src.daily_flow.modules import hotel_difficulty as difficulty
 
 HOTEL = '希尔伯特旅馆'
@@ -63,8 +63,7 @@ def _registration(frame, task):
 
 
 def _hotel_in_list(frame, task):
-    l,t,r,b = SCROLL_AREA
-    boxes = task.ocr(frame=frame[t:b,l:r,:3], threshold=.80, log=False, screenshot=False)
+    boxes = read_region_boxes(frame, task, *SCROLL_AREA, threshold=.80)
     names = set()
     found = []
     for word in boxes or ():
@@ -75,8 +74,7 @@ def _hotel_in_list(frame, task):
         names.add(name)
         if name == HOTEL:
             try:
-                x = round(l+word.x+word.width/2)
-                y = round(t+word.y+word.height/2)
+                x, y = word.center()
             except (AttributeError,TypeError):
                 continue
             if 90 <= x <= 285 and 160 <= y <= 960:
