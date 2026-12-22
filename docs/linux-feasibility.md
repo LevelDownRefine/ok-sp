@@ -57,6 +57,22 @@ python3.12 -m venv .venv-ok
 QT_QPA_PLATFORM=offscreen .venv-ok/bin/python -m unittest discover -s tests -v
 ```
 
+### 用 Docker 限内存运行
+
+`tools/linux_tests/run.sh` 把 A、B 两套环境装进一个镜像，在容器里并行跑测试：
+
+```bash
+tools/linux_tests/run.sh                                  # 两套环境跑全部测试
+tools/linux_tests/run.sh plain tests.test_vine_redeal     # 只跑一套环境的指定文件
+OKSP_TEST_MEMORY=6g OKSP_TEST_JOBS=2 tools/linux_tests/run.sh
+```
+
+- **内存**：容器总上限默认取 Docker 可用内存的一半，限在 4～12GB，不用 swap，可用 `OKSP_TEST_MEMORY` 指定。超限时只结束容器里的测试，不会拖垮 WSL 或整机。
+- **排队**：同一用户同时启动多次时，任何时候只有一个容器在跑。
+- **隔离**：不联网；仓库 `.git` 只读，只有当前目录树可写。可在任一 git worktree 内运行。
+- **镜像**：首次使用时联网构建，约 2GB；`requirements.txt` 或 Dockerfile 变化后自动重建。旧镜像可用 `docker images ok-sp-linux-tests` 查看后手动删除。
+- 每个测试文件用独立进程，跳过原因和支持范围与上面的虚拟环境相同，仍只算离线合成测试。
+
 | 环境 | 结果 |
 | --- | --- |
 | A 全量 `discover` | Ran 817，OK，skipped 69，失败 0，错误 0 |
