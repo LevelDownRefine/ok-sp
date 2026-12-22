@@ -1,0 +1,29 @@
+# 发布包校验
+
+正式版和本地便携测试包共用 `tools/verify_release.py` 的同一组检查。命令在仓库根目录运行，Windows 用 `py -3.12`，WSL/Linux 用 Python 3.11 及以上。除 CI 发布用法外均为只读，不删除、不改写任何文件，包括玩家配置。
+
+| 用途 | 命令 |
+| --- | --- |
+| 构建前检查源码 | `python tools/verify_release.py --preflight --version v0.0.34` |
+| 本地便携测试包（ZIP 或解压目录） | `python tools/verify_release.py --portable 包.zip --version v0.0.34-beta.1` |
+| 只读复核正式发布目录 | `python tools/verify_release.py --check-only pyappify_dist --version v0.0.34` |
+| CI 发布（会改动 pyappify_dist） | `python tools/verify_release.py pyappify_dist`，版本取 `GITHUB_REF_NAME` |
+
+- 返回码 0 为通过，1 为校验失败，2 为参数或环境错误（例如读不到 git 提交）。每项结果逐行列出，失败项写明文件和原因。设置了 `GITHUB_STEP_SUMMARY` 时会把摘要写入 Actions 页面。
+- `--version` 省略时取 `GITHUB_REF_NAME`，否则取源码 `VERSION`。发布通道默认取 `RELEASE_CHANNEL`，否则按版本号判断，可用 `--channel` 指定。
+- 包内 `working/` 与 `--source-ref`（默认 `HEAD`）对比，工作区未提交的改动不算源码。模板审核摘要随源码变化，核对已发布的旧版本时请在该标签的检出中运行，并传 `--source-ref v0.0.33` 这样的标签。
+- 非 Windows 环境无法读取启动器 EXE 的管理员清单，摘要会标「跳过」。正式发布在 Windows 运行，这一项必须通过。
+
+## 检查内容
+
+- **版本**：目标版本、打包源码 `VERSION`、界面显示版本、启动器 `app.json`、`pyappify-package.json`、更新索引、包名和安装包名必须一致。测试版不能进入稳定通道，正式包启动器不能默认跟随测试版更新，测试版不能生成安装包。
+- **素材**：通用模板按 `assets/templates.sha256` 的审核摘要逐个核对文件名、内容和自动更新清单，不看总数。旅馆角色图与发布提交逐张一致。
+- **受管文件清单**：`pyappify-package.json` 与包内文件一一对应，大小和摘要相符。清单不能接管 `app.json`、`update-settings.json`、`working/configs/` 等玩家数据，升级时保留用户设置。
+- **源码**：`working/` 与发布提交逐文件一致（允许 Windows 检出的 CRLF），旧文件、漏文件和改动都会失败。
+- **附件**：更新索引的文件名、大小和摘要与 ZIP 相符。正式版须有两个可区分的 PE 安装包和 `SHA256SUMS.txt`。本地便携测试包只核对包本身，允许上游生成的两个 `.cmd` 脚本。
+- **个人数据**：拒绝 `configs/`、`logs/`、`screenshots/`、`reports/`、待核验及归档记录、任务本地日志和素材、录像、凭据，以及审核清单以外的图片。
+- **运行要求**：正式包关闭 MCP，`pyappify.yml` 和启动器配置以管理员运行，原生启动器与受管副本一致。
+
+## 发布流程
+
+`release.yml` 先运行 `--preflight`，构建后运行 CI 发布用法，测试通过后再用 `--check-only` 复核，任一失败都不会执行发布步骤。新增通用图片需要同时更新 `IMAGES` 白名单或模板清单。
