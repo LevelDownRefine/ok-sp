@@ -294,6 +294,16 @@ class ReleaseCheckTests(TestCase):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.addCleanup(self._created_paths_are_windows_safe)
+
+    def _created_paths_are_windows_safe(self):
+        """测试也在 windows-2022 上跑：临时目录里建出的路径不能含 Windows 禁止的字符、保留名或符号链接。"""
+        import re
+        bad = [str(p.relative_to(self.root)) for p in self.root.rglob('*')
+               if re.search(r'[<>:"|?*\x00-\x1f\\]', p.name) or p.name[-1] in '. ' or p.is_symlink()
+               or re.fullmatch(r'(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?', p.name, re.I)]
+        self.assertEqual(bad, [])
+
 
     def fixture(self, name='dist', **options):
         return PackageFixture(self.root/name, **options)
@@ -375,11 +385,11 @@ class ReleaseCheckTests(TestCase):
         self.assertOnlyFails(report, '版本一致', '标为 v0.0.33-beta.3')
 
     def test_each_version_source_is_compared(self):
-        cases = [({'shown': "'v0.0.39'"}, '界面显示版本为 v0.0.39'),
-                 ({'source_version': 'v0.0.39'}, 'VERSION 为 v0.0.39')]
-        for options, fragment in cases:
+        cases = [('shown', {'shown': "'v0.0.39'"}, '界面显示版本为 v0.0.39'),
+                 ('source', {'source_version': 'v0.0.39'}, 'VERSION 为 v0.0.39')]
+        for name, options, fragment in cases:
             with self.subTest(options=options):
-                self.assertOnlyFails(self.release(self.fixture(str(options), **options)), '版本一致', fragment)
+                self.assertOnlyFails(self.release(self.fixture(name, **options)), '版本一致', fragment)
         for key in ('app_starting_version', 'update_target_version'):
             fix = self.fixture(key)
             fix.app[key] = 'v0.0.39'
