@@ -359,10 +359,9 @@ def _read_doors(frame, task, left, top, right, groups, *, near=False, seen=None)
         values = tuple(getattr(word, key, None) for key in ('x','y','width','height'))
         if any(not isinstance(value, (int,float)) or not isfinite(value) for value in values):
             continue
-        x, y, width, height = values
-        center = round(x+width/2)
-        label_y = round(y)
-        if not (20 <= width <= 130 and 10 <= height <= 75
+        center = word.center()[0]
+        label_y = word.y
+        if not (20 <= word.width <= 130 and 10 <= word.height <= 75
                 and max(MIN_LABEL_X,left+45) <= center <= min(1780, right-45) and (65 if near else 145) <= label_y <= 440):
             continue
         if near and label_y >= 170:

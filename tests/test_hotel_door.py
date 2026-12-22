@@ -8,6 +8,11 @@ import numpy as np
 from src.daily_flow.modules import hotel_door
 
 
+class DoorBox(SimpleNamespace):
+    def center(self):
+        return round(self.x+self.width/2), round(self.y+self.height/2)
+
+
 class RegionOCR(Mock):
     """用原有裁区样例模拟 OK 的整帧返回坐标，Mock 只记录裁区。"""
 
@@ -16,7 +21,7 @@ class RegionOCR(Mock):
         left, top = round(x*w), round(y*h)
         crop = frame[top:round(to_y*h), left:round(to_x*w)]
         words = super().__call__(frame=crop, **kw)
-        return [SimpleNamespace(**{**vars(word), 'x': word.x+left, 'y': word.y+top})
+        return [DoorBox(**{**vars(word), 'x': word.x+left, 'y': word.y+top})
                 for word in words]
 
 
