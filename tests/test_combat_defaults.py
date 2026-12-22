@@ -93,9 +93,15 @@ class DefaultDecisionTests(unittest.TestCase):
 @unittest.skipUnless(HAS_OK, '需要 NumPy 与 ok-script')
 class HotelDefaultsTests(unittest.TestCase):
     """旅馆实际执行链：只用 HotelTask 的默认设置，沿用旅馆专用闪避识别。"""
-    setUp = hotel_tests.HotelCombatTests.setUp
-    play = hotel_tests.HotelCombatTests.play
-    prepare_defense = hotel_tests.HotelCombatTests.prepare_defense
+    # 复用旅馆回归用例的替身；在方法里取，缺 NumPy 时模块仍可导入并跳过。
+    def setUp(self):
+        hotel_tests.HotelCombatTests.setUp(self)
+
+    def play(self, sequence):
+        return hotel_tests.HotelCombatTests.play(self, sequence)
+
+    def prepare_defense(self):
+        hotel_tests.HotelCombatTests.prepare_defense(self)
 
     def use_defaults(self):
         self.prepare_defense()

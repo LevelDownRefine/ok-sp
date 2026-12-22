@@ -253,6 +253,9 @@ class SavedConfigTests(unittest.TestCase):
         from ok.util.config import Config
         self.folder = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(Config, 'config_folder', self.folder))
+        # 旧版上限 1 场 30 精力。放在 setUp：缺 NumPy 时 tr 为 None，类定义阶段不能取其属性。
+        self.OLD_SINGLE = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,
+                           tr.RUNS: 1, tr.BUDGET: 180}
 
     def path(self, name):
         return Path(self.folder, f'{name}.json')
@@ -264,9 +267,6 @@ class SavedConfigTests(unittest.TestCase):
         task = make(name)
         task.load_config()
         return task
-
-    OLD_SINGLE = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,
-                  tr.RUNS: 1, tr.BUDGET: 180}  # 旧版上限 1 场 30 精力
 
     def daily_cap(self, config):
         plan = tr.estimate(dict(config, **{AUTO: True}), daily=True)
