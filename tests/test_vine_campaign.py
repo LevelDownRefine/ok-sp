@@ -118,7 +118,7 @@ class CampaignTests(unittest.TestCase):
         stage = dict(page='stage', label='开始竞秘', click=(1668,990))
         hand = dict(page='hand', cards=('aR','aB','kG','qR','tY','8Y','5G','3B'), hand_size=8)
         active = [True]
-        def archive():
+        def archive(expected=None):
             active[0] = False
             return True
         local = NS(has_pending=lambda:active[0],archive_vine_shop_after_new_game=Mock(side_effect=archive))
