@@ -1,8 +1,8 @@
+from contextlib import contextmanager
+
 import cv2
 import psutil
-import pywintypes
 from ok import BaseTask, og
-from ok.feature.FeatureSet import TemplateFormatError
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
@@ -28,43 +28,12 @@ class AutoEstateTask(BaseTask):
         self.description = '从主界面自动导航、领取、确认状态并返回。仅操作本次创建的测试窗口。'
 
     def run(self):
-        self._driver = None
-        self._gate = FrameGate()
-        self._notes = ['城市地产 · ' + self.scope]
-        try:
-            with acquire_window_lease() as self._lease:
-                journal = ActionJournal() if self.live else NoPendingJournal()
-                journal.assert_clear()
-                self._gateway = ActionGateway(self, journal)
-                self._driver = (self.executor.interaction.estate_input() if self.live
-                                else LocalInput(self.executor.method))
-                try:
-                    if self.live:
-                        self._show_window()
-                    self.collect_estate()
-                    self._notes.append('已返回主界面')
-                finally:
-                    monitors = self._driver.hwnd_window.visible_monitors
-                    if self._driver in monitors:
-                        monitors.remove(self._driver)
-        except (RuntimeError, OSError, psutil.Error, pywintypes.error, cv2.error, TemplateFormatError) as error:
-            self._notes.append(str(error))
-            if getattr(self._driver, 'pending', None):
-                self._notes.append('未核实提交结果，停止领取。')
-            self.log_info(str(error))
-        finally:
-            self._driver = self._gate = self._gateway = self._lease = None
-        result = '\n'.join(self._notes)
-        self.info_set('任务结果', result)
-        og.my_app.ready.emit(None, result)
-
-    def collect_estate(self):
-        """从大世界或已打开的主菜单开始，每次只发一个动作。"""
-        start = self.wait_page(HOME, MENU)
-        estate = self.enter_estate(start)
-        estate = self.collect_milestone(estate)
-        estate = self.collect_income(estate)
-        self.ensure_home(estate)
+        with self.estate_session():
+            start = self.wait_page(HOME, MENU)
+            estate = self.enter_estate(start)
+            estate = self.collect_milestone(estate)
+            estate = self.collect_income(estate)
+            self.ensure_home(estate)
 
     def enter_estate(self, view):
         if view.page == HOME:
@@ -188,6 +157,33 @@ class AutoEstateTask(BaseTask):
             elif dots < 6 and gold < .03:
                 bonus = False
         return View(ESTATE, available=ready is not None, milestone_ready=bonus), boxes
+
+    @contextmanager
+    def estate_session(self):
+        """在窗口锁内绑定本轮输入，退出时移除监听器，未确认的领取保留记录。"""
+        with acquire_window_lease() as lease:
+            journal = ActionJournal() if self.live else NoPendingJournal()
+            journal.assert_clear()
+            driver = self.executor.interaction.estate_input() if self.live else LocalInput(self.executor.method)
+            try:
+                self._driver, self._lease = driver, lease
+                self._gateway = ActionGateway(self, journal)
+                self._gate = FrameGate()
+                self._notes = ['城市地产 · ' + self.scope]
+                if self.live:
+                    self._show_window()
+                yield
+            finally:
+                monitors = driver.hwnd_window.visible_monitors
+                if driver in monitors:
+                    monitors.remove(driver)
+                self._driver = self._lease = self._gateway = self._gate = None
+                if getattr(driver, 'pending', None):
+                    self.info_set('任务结果', '未核实提交结果，停止领取。')
+
+        result = '\n'.join([*self._notes, '已返回主界面'])
+        self.info_set('任务结果', result)
+        og.my_app.ready.emit(None, result)
 
     def _show_window(self):
         driver = self._driver
