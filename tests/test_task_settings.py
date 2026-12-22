@@ -383,6 +383,7 @@ class OffscreenFormTests(unittest.TestCase):
                 before, values = path.read_bytes(), dict(task.config)
                 row.switch_button.setChecked(True)
                 opened = self.visible(form)
+                self.assertEqual(path.read_bytes(), before)  # 展开不写文件
                 for key in getattr(task, 'advanced_keys', ()):
                     self.assertIn(key, opened)
                 self.assertTrue(row.title_label.text().endswith('▾'))
