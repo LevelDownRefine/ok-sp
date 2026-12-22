@@ -276,6 +276,8 @@ class RepeatedHandTests(unittest.TestCase):
         # 每次提交恰好一次回执：4 次新手牌确认 + 回合胜利 1 次；最后一手无新手牌，不确认。
         self.assertTrue(t.ended)
         self.assertEqual(t.receipts, 5)
+        # 内层计数与策略回执一一对应：候选帧不计，同一手不重复计。
+        self.assertEqual(t.player.receipts, 5)
         statuses = '；'.join(t.statuses())
         self.assertEqual(statuses.count('新手牌已确认（'), 4)
         self.assertIn('新回合未就绪', statuses)
@@ -339,6 +341,8 @@ class NoDuplicateInputTests(unittest.TestCase):
         self.assertEqual(t.submits(), [DISCARD_KEY])
         self.assertIn('停止', result)
         self.assertEqual(t.receipts, 1)
+        # 期限自确认新手牌起算，不沿用上一手的提交时刻。
+        self.assertGreater(t.clock.now - t.dealt_at, VINE_WAIT_SECONDS - .5)
 
     def test_occlusion_during_selection_after_confirm_keeps_single_submit(self):
         from src.daily_flow.window_retry import WindowTemporarilyBlocked
@@ -373,6 +377,44 @@ class NoDuplicateInputTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '总超时'):
             t.run()
         self.assertEqual(t.submits(), [DISCARD_KEY])
+
+
+class OuterContractTests(unittest.TestCase):
+    def test_protection_held_until_inner_reports_this_hands_receipt(self):
+        # 故障注入：第二手的新手牌确认后 Player 不报告回执（receipts 不增加）。外层不得因
+        # 手牌页可读、次数已扣就放开保护，也不得拿第一手的回执顶替。
+        t = Table([H0, H1, H2], {H0: DISCARD3, H1: DISCARD3, H2: DISCARD3})
+        make = t.make_player
+
+        def player():
+            p = make()
+            confirm = p.confirm_hand
+
+            def silent(state):
+                before = p.receipts
+                confirm(state)
+                if t.deals >= 2:
+                    p.receipts = before
+            p.confirm_hand = silent
+            return p
+        t.make_player = player
+        result = t.run()
+        self.assertEqual(t.submits(), [DISCARD_KEY, DISCARD_KEY])
+        self.assertEqual(t.inputs[-1], DISCARD_KEY)
+        self.assertIn('停止', result)
+
+    def test_persistent_partial_selection_is_reported_as_current_selection_failure(self):
+        def fault(t):
+            if t.deals == 1 and t.hand_frame is not None and t.hand_frame >= 3:
+                s = t.hand_scene()
+                score = s.score
+                s.score = lambda key, box: .70 if key == 'r'+t.cards[0][0] and box[0]+33 == 546 else score(key, box)
+                return s
+        t = Table([H0, H1], {H0: DISCARD3, H1: DISCARD3}, fault=fault)
+        result = t.run()
+        self.assertEqual(t.submits(), [DISCARD_KEY])
+        self.assertIn('当前选牌失败', result)
+        self.assertIn('已重新识别', result)
 
 
 class ReceiptLogTests(unittest.TestCase):
