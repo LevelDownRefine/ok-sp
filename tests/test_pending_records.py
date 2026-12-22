@@ -1666,6 +1666,10 @@ class PendingRecordsOffscreenTests(Fixture):
             self.addCleanup(window.deleteLater)
             app = preview.Preview(None)
             app.on_show_main_window(window)
+            on_notification = getattr(app, '_on_notification', None)
+            if on_notification is not None:  # #143 起接入任务报错通知；测完断开，不影响其他用例
+                from ok.core.events import communicate
+                self.addCleanup(communicate.notification.disconnect, on_notification)
             self.assertIsInstance(app.pending_watch, preview.PendingWatch)
             app.show_result(None, '城市地产 · 游戏窗口 结果')
             self.assertFalse([b for b in app.dialog.findChildren(QPushButton)
@@ -1923,6 +1927,488 @@ class PendingRecordsOffscreenTests(Fixture):
         self.assertEqual(dialog.list.count(), 1)
         dialog.close()
         self.assertTrue((self.dir / 'daily-pending.json').exists())
+
+
+
+# ---- #143：受阻提示直达该笔记录、常驻入口、读取失败不显示为零笔 ----
+# 新接口按名字取：旧代码上缺接口时表现为断言失败，而不是导入错误。
+from src.daily_flow import journal as _journal_module
+
+
+def api(test, name, module=_journal_module):
+    value = getattr(module, name, None)
+    test.assertIsNotNone(value, f'缺少 {getattr(module, "__name__", type(module).__name__)}.{name}')
+    return value
+
+
+class BlockedRecordTests(Fixture):
+    def messages(self):
+        """各作用域 assert_clear 实际抛出的提示，以及它应当指向的记录文件。"""
+        out = {}
+        for kind, writer, scope in (
+                (DAILY, lambda: self.write('daily-pending.json', daily_record()), self.journal),
+                (COFFEE, lambda: self.write('daily-pending-coffee.json', coffee_record()), self.journal.coffee_reward()),
+                (VINE_SHOP, lambda: self.write('daily-pending-vine-shop.json', vine_record()), self.journal.vine_shop()),
+                (LEGACY_ESTATE, lambda: self.write('estate-pending.txt', '2026-12-18 08:30:00 可获得奖励'.encode('utf8')),
+                 self.journal)):
+            for file in list(self.dir.iterdir()):
+                file.unlink()
+            writer()
+            with self.assertRaises(PendingOperationError) as caught:
+                scope.assert_clear()
+            out[kind] = str(caught.exception)
+        for file in list(self.dir.iterdir()):
+            file.unlink()
+        return out
+
+    def test_every_block_message_is_recognised_and_unrelated_errors_are_not(self):
+        is_block = api(self, 'is_pending_block')
+        for kind, message in self.messages().items():
+            with self.subTest(kind):
+                self.assertTrue(is_block(message))
+        self.write('daily-pending.json', b'{broken')
+        with self.assertRaises(PendingOperationError) as caught:
+            self.journal.assert_clear()
+        self.assertTrue(is_block(str(caught.exception)))
+        self.assertTrue(is_block('待核验记录无法读取，保留原记录并停止输入。'))
+        for other in ('', None, '游戏窗口失去焦点，已停止', 'Stopped', '本次弹层关闭权限无效'):
+            self.assertFalse(is_block(other), other)
+
+    def test_block_points_to_exactly_the_record_that_blocked(self):
+        blocking = api(self, 'blocking_records')
+        messages = self.messages()
+        self.write_all()
+        records = list_pending_records(self.journal)
+        self.assertEqual(len(records), 4)
+        for kind, message in messages.items():
+            with self.subTest(kind):
+                self.assertEqual([r.kind for r in blocking(message, records)], [kind])
+
+    def test_blocker_and_unlistable_messages_point_to_the_protection_record(self):
+        from src.daily_flow.journal import _write_blocker
+        blocking = api(self, 'blocking_records')
+        self.write_all()
+        blocker = _write_blocker(self.journal, Path('x.released.json'), Path('x.result.json'))
+        message = self.journal.pending_message()
+        self.assertEqual([r.file_name for r in blocking(message, list_pending_records(self.journal))],
+                         [blocker.name])
+        blocker.unlink()
+        with patch('os.scandir', side_effect=PermissionError('denied')):
+            message = self.journal.pending_message()
+            records = list_pending_records(self.journal)
+        self.assertEqual([r.kind for r in blocking(message, records)], [BLOCKER])
+
+    def test_unknown_block_falls_back_to_globally_blocking_records_only(self):
+        blocking = api(self, 'blocking_records')
+        self.write_all()
+        records = list_pending_records(self.journal)
+        found = blocking('有待核验记录或已超时，不再等待', records)
+        self.assertEqual(sorted(r.kind for r in found), sorted([DAILY, LEGACY_ESTATE]))
+        # 只剩作用域记录时也要给出记录，不显示为零笔。
+        scoped = [r for r in records if r.kind in (COFFEE, VINE_SHOP)]
+        self.assertEqual(blocking('有待核验记录或已超时，不再等待', scoped), scoped)
+        self.assertEqual(blocking('有待核验记录', []), [])
+
+    def test_short_reason_names_task_action_time_without_private_text(self):
+        self.write_all()
+        for record in list_pending_records(self.journal):
+            with self.subTest(record.kind):
+                reason = api(self, 'short_reason', record)
+                text = reason if isinstance(reason, str) else reason()
+                self.assertIn(record.title, text)
+                self.assertIn(record.operation, text)
+                self.assertIn(record.created_at[:10], text)
+                for secret in (ACCOUNT, UID, '1766000000000000001', self.tmp.name, '发送异常'):
+                    self.assertNotIn(secret, text)
+                self.assertLessEqual(len(text), 80)
+
+    def test_status_reports_read_failure_instead_of_zero_records(self):
+        status = api(self, 'pending_status')
+        self.write_all()
+        records, error = status(self.journal)
+        self.assertEqual((len(records), error), (4, ''))
+        with patch.object(_journal_module, 'list_pending_records', side_effect=PermissionError('denied')):
+            records, error = status(self.journal)
+        self.assertEqual(records, [])
+        self.assertIn('PermissionError', error)
+        self.assertIn('权限', error)
+        self.assertIn('保护仍有效', error)
+        records, error = status(self.journal.coffee_reward())
+        self.assertEqual(records, [])
+        self.assertTrue(error)
+
+
+class ReceiptRuleTests(Fixture):
+    """只有同一笔的可靠回执才能核验；时间、重启、余额、清日志都不能解除（回归保护，main 上同样成立）。"""
+
+    def begin(self):
+        return self.journal.begin(ActionPlan('mail', 'mail-1', 'mail', 'mail_all', '邮件', mutating=True))
+
+    def test_time_restart_balance_or_cleared_logs_do_not_unlock(self):
+        token = self.begin()
+        old = time.time() - 30 * 86400
+        os.utime(self.dir / 'daily-pending.json', (old, old))
+        logs = Path(self.tmp.name) / 'logs'
+        logs.mkdir()
+        (logs / 'ok-script.log').write_text('log', encoding='utf8')
+        for file in logs.iterdir():
+            file.unlink()
+        logs.rmdir()
+        restarted = ActionJournal(self.dir / 'daily-pending.json', self.dir / 'estate-pending.txt')
+        self.assertTrue(restarted.has_pending())
+        with self.assertRaises(PendingOperationError):
+            restarted.confirm(token, evidence='')  # 只凭余额或时间、没有回执内容
+        with self.assertRaises(PendingOperationError):
+            restarted.confirm('mail:mail-1:1', evidence='同页读回')  # 别的那一笔的回执
+        self.assertTrue((self.dir / 'daily-pending.json').exists())
+        restarted.confirm(token, evidence='同一笔只读回执')
+        self.assertFalse(restarted.has_pending())
+
+    def test_scoped_records_block_only_their_scope(self):
+        self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
+                                                      mutating=True))
+        self.assertFalse(self.journal.has_pending())  # 免费刷关、其他任务继续
+        self.assertTrue(self.journal.coffee_reward().has_pending())
+        self.assertFalse(self.journal.vine_shop().has_pending())
+        (self.dir / 'daily-pending-coffee.json').unlink()
+        self.journal.vine_shop().begin(ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade', '线索',
+                                                  mutating=True))
+        self.assertFalse(self.journal.has_pending())  # 正常出牌不受影响
+        self.assertTrue(self.journal.vine_shop().has_pending())
+        self.assertFalse(self.journal.coffee_reward().has_pending())
+        self.write('estate-pending.txt', '2026-12-18 08:30:00 可获得奖励'.encode('utf8'))
+        for scope in (self.journal, self.journal.coffee_reward(), self.journal.vine_shop()):
+            self.assertTrue(scope.has_pending())  # 全局记录各作用域都保护
+
+
+@unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6（Windows 运行环境自带）')
+class RecoveryOffscreenTests(Fixture):
+    """#143 的界面。"""
+    setUpClass = classmethod(PendingRecordsOffscreenTests.setUpClass.__func__)
+    dialog = PendingRecordsOffscreenTests.dialog
+
+    def tearDown(self):
+        from shiboken6 import isValid
+        from PySide6.QtWidgets import QApplication, QDialog
+        overview = self.overview()
+        for name in ('_manager', '_prompt'):
+            widget = getattr(overview, name, None)
+            if widget is not None and isValid(widget):
+                widget.close()
+            if hasattr(overview, name):
+                setattr(overview, name, None)
+        for widget in QApplication.topLevelWidgets():
+            if isinstance(widget, QDialog) and widget.isVisible():
+                widget.close()
+        super().tearDown()
+
+    def write_scoped(self):
+        """日常、咖啡和红藤商店三笔，不含地产：地产记录会先于作用域记录阻止所有任务。"""
+        files = self.write_all()
+        (self.dir / 'estate-pending.txt').unlink()
+        files.pop('estate-pending.txt')
+        return files
+
+    def overview(self):
+        import importlib
+        return importlib.import_module('src.overview')
+
+    def message(self, scope):
+        with self.assertRaises(PendingOperationError) as caught:
+            scope.assert_clear()
+        return str(caught.exception)
+
+    def prompt(self, message):
+        show = api(self, 'show_blocked_prompt', self.overview())
+        prompt = show(message, self.journal, self.leases)
+        self.assertIsNotNone(prompt)
+        self.addCleanup(lambda: prompt.close() if __import__('shiboken6').isValid(prompt) else None)
+        return prompt
+
+    def prompt_text(self, prompt):
+        from PySide6.QtWidgets import QLabel
+        return '\n'.join(label.text() for label in prompt.findChildren(QLabel))
+
+    def buttons(self, prompt):
+        from PySide6.QtWidgets import QPushButton
+        return {b.text(): b for b in prompt.findChildren(QPushButton)}
+
+    def test_prompt_shows_short_reason_and_three_actions_for_the_blocking_record(self):
+        self.write_scoped()
+        message = self.message(self.journal.coffee_reward())
+        prompt = self.prompt(message)
+        text = self.prompt_text(prompt)
+        self.assertIn('咖啡工坊 20 行程领奖记录', text)
+        self.assertIn('coffee:coffee_reward', text)
+        self.assertIn('2026-12-19', text)
+        self.assertIn('影响', text)
+        self.assertIn('核对', text)
+        for secret in (ACCOUNT, UID, self.tmp.name, '1766000000000000002'):
+            self.assertNotIn(secret, text)
+        self.assertEqual(set(self.buttons(prompt)), {'查看详情', '我已核对，归档此笔', '取消'})
+        self.assertEqual(prompt.target.kind, COFFEE)
+
+    def test_cancel_or_close_keeps_every_file_and_entry_stays_findable(self):
+        self.write_all()
+        before = self.tree()
+        prompt = self.prompt(self.message(self.journal))
+        self.buttons(prompt)['取消'].click()
+        self.assertEqual(self.tree(), before)
+        prompt = self.prompt(self.message(self.journal))
+        prompt.close()
+        self.assertEqual(self.tree(), before)
+        page = api(self, 'PendingPage', self.overview())(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        self.assertIn('4 笔', page.summary.text())
+        self.assertTrue(self.journal.has_pending())
+
+    def test_view_details_opens_manager_on_that_record(self):
+        self.write_scoped()
+        prompt = self.prompt(self.message(self.journal.vine_shop()))
+        self.buttons(prompt)['查看详情'].click()
+        manager = self.overview()._manager
+        self.assertIsNotNone(manager)
+        self.assertEqual(manager.selected().kind, VINE_SHOP)
+        self.assertIn('红藤秘弈', manager.detail.text())
+
+    def answer_next_box(self, button):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        seen = {}
+
+        def answer():
+            boxes = [w for w in QApplication.topLevelWidgets() if isinstance(w, QMessageBox) and w.isVisible()]
+            seen['box'] = bool(boxes)
+            if boxes:
+                seen['text'] = boxes[0].text()
+                boxes[0].button(button).click()
+
+        QTimer.singleShot(50, answer)
+        self.addCleanup(self.settle)  # 没弹框时也要等定时器走完，免得它去点下一个用例的确认框
+        return seen
+
+    def settle(self):
+        from PySide6.QtCore import QEventLoop, QTimer
+        loop = QEventLoop()
+        QTimer.singleShot(120, loop.quit)
+        loop.exec()
+
+    def test_archive_this_one_moves_only_that_record_and_refreshes(self):
+        from PySide6.QtWidgets import QMessageBox
+        files = self.write_scoped()
+        page = api(self, 'PendingPage', self.overview())(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        prompt = self.prompt(self.message(self.journal.coffee_reward()))
+        before = self.tree()
+        seen = self.answer_next_box(QMessageBox.StandardButton.No)
+        self.buttons(prompt)['我已核对，归档此笔'].click()
+        self.assertTrue(seen.get('box'))
+        self.assertEqual(self.tree(), before)  # 二次确认选「否」：不动任何文件
+        self.assertTrue(prompt.isVisible())  # 未归档时提示留着，并说明原因
+        self.assertIn('已取消', self.prompt_text(prompt))
+        seen = self.answer_next_box(QMessageBox.StandardButton.Yes)
+        self.buttons(prompt)['我已核对，归档此笔'].click()
+        self.assertIn('daily-pending-coffee.json', seen['text'])
+        self.assertIn('不代表到账', seen['text'])
+        self.assertFalse((self.dir / 'daily-pending-coffee.json').exists())
+        for name in ('daily-pending.json', 'daily-pending-vine-shop.json'):
+            self.assertEqual((self.dir / name).read_bytes(), files[name])
+        archived = self.archived()
+        self.assertEqual(sum(name.endswith('.result.json') for name in archived), 1)
+        result = json.loads((self.dir / ARCHIVE_DIR_NAME / next(n for n in archived if n.endswith('.result.json')))
+                            .read_text(encoding='utf8'))
+        self.assertEqual(result['status'], '已归档')
+        self.assertIn('不代表游戏到账', result['note'])
+        self.assertIn('2 笔', page.summary.text())  # 立即刷新常驻入口
+        self.assertIn('不代表到账', self.overview()._manager.status.text())
+
+    def test_archive_refuses_when_record_changed_after_prompt(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.write_scoped()
+        prompt = self.prompt(self.message(self.journal.coffee_reward()))
+        replaced = coffee_record()
+        replaced['token'] = 'coffee:coffee_reward:1766000000000000099'
+        data = self.write('daily-pending-coffee.json', replaced)
+        seen = self.answer_next_box(QMessageBox.StandardButton.Yes)
+        self.buttons(prompt)['我已核对，归档此笔'].click()
+        self.settle()
+        self.assertFalse(seen.get('box'))  # 不对换过的那一笔弹确认
+        self.assertEqual((self.dir / 'daily-pending-coffee.json').read_bytes(), data)
+        self.assertFalse(self.archived())
+        self.assertIn('已变化', self.prompt_text(prompt))
+
+    def test_refused_archive_keeps_prompt_and_record_while_task_runs(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.write_scoped()
+        prompt = self.prompt(self.message(self.journal.coffee_reward()))
+        before = self.tree()
+        lease = self.leases.acquire()  # 有任务正在操作游戏窗口
+        try:
+            seen = self.answer_next_box(QMessageBox.StandardButton.Yes)
+            self.buttons(prompt)['我已核对，归档此笔'].click()
+        finally:
+            lease.release()
+        self.assertTrue(seen.get('box'))
+        self.assertEqual(self.tree(), before)
+        self.assertTrue(prompt.isVisible())
+        self.assertIn('未归档', self.prompt_text(prompt))
+        self.assertIn('正在操作游戏窗口', self.prompt_text(prompt))
+
+    def test_unarchivable_record_disables_archive_and_says_why(self):
+        self.write('daily-pending.json', b'{broken')
+        before = self.tree()
+        prompt = self.prompt(self.message(self.journal))
+        self.assertFalse(self.buttons(prompt)['我已核对，归档此笔'].isEnabled())
+        self.assertIn('不能归档', self.prompt_text(prompt))
+        self.assertTrue(self.buttons(prompt)['查看详情'].isEnabled())
+        self.assertEqual(self.tree(), before)
+
+    def test_read_failure_is_actionable_never_zero(self):
+        self.write_all()
+        message = self.message(self.journal)
+        overview = self.overview()
+        with patch.dict(overview.__dict__, {'list_pending_records': lambda *_a, **_k: (_ for _ in ()).throw(
+                PermissionError('denied'))}), \
+                patch.object(_journal_module, 'list_pending_records', side_effect=PermissionError('denied')):
+            prompt = self.prompt(message)
+            text = self.prompt_text(prompt)
+            self.assertIn('无法读取', text)
+            self.assertIn('权限', text)
+            self.assertNotIn('0 笔', text)
+            self.assertFalse(self.buttons(prompt)['我已核对，归档此笔'].isEnabled())
+            dialog = self.dialog()
+            self.assertNotIn('没有待核验记录', dialog.detail.text())
+            self.assertIn('无法读取', dialog.detail.text())
+            page = api(self, 'PendingPage', overview)(self.journal, self.leases)
+            self.addCleanup(page.deleteLater)
+            self.assertIn('无法读取', page.summary.text())
+            self.assertNotIn('0 笔', page.summary.text())
+            from PySide6.QtWidgets import QVBoxLayout, QWidget
+            host = QWidget()
+            self.addCleanup(host.deleteLater)
+            button = overview.attach_pending_entry(QVBoxLayout(host), self.journal, self.leases)
+            self.assertIsNotNone(button)
+            self.assertIn('无法读取', button.text())
+
+    def test_page_tracks_records_and_opens_manager(self):
+        page = api(self, 'PendingPage', self.overview())(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        self.assertIn('没有', page.summary.text())
+        self.write('daily-pending.json', daily_record())
+        page.refresh()
+        self.assertIn('1 笔', page.summary.text())
+        self.assertIn('mail:mail-1', page.records_text())
+        self.assertNotIn(self.tmp.name, page.records_text())
+        page.open_button.click()
+        self.assertEqual(self.overview()._manager.list.count(), 1)
+
+    def test_watch_refreshes_page_and_reports_read_errors(self):
+        from PySide6.QtWidgets import QLabel
+        overview = self.overview()
+        page = api(self, 'PendingPage', overview)(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        watch = overview.PendingWatch(None, self.journal, self.leases, interval_ms=3_600_000)
+        watch.page = page
+        self.addCleanup(watch.deleteLater)
+        self.write('daily-pending.json', daily_record())
+        watch.check()
+        self.assertIn('1 笔', page.summary.text())
+        with patch.dict(overview.__dict__, {'list_pending_records': lambda *_a, **_k: (_ for _ in ()).throw(
+                PermissionError('denied'))}), \
+                patch.object(_journal_module, 'list_pending_records', side_effect=PermissionError('denied')):
+            notice = watch.check()
+            self.assertIsNotNone(notice)
+            self.assertIn('无法读取', notice.findChildren(QLabel)[0].text())
+            self.assertIn('无法读取', page.summary.text())
+
+    def test_blocked_daily_overview_links_each_blocking_record(self):
+        from src.daily_flow.contracts import ModuleResult, ModuleStatus
+        from src.daily_flow.report import DailyReport
+        overview = self.overview()
+        self.write_scoped()
+        message = self.journal.pending_message()
+        blocked = DailyReport.create()
+        blocked.modules.append(ModuleResult('mail', ModuleStatus.UNCERTAIN, '邮件', note=message))
+        blocked.pending = True
+        blocked.notes.append(message)
+        view = overview.Overview()
+        view.pending_journal = self.journal
+        self.addCleanup(view.deleteLater)
+        view.show_observation(blocked.finish('uncertain').to_observation())
+        html = view.toHtml()
+        self.assertIn(overview.PENDING_LINK + '#daily-pending.json', html)
+        self.assertNotIn(overview.PENDING_LINK + '#daily-pending-coffee.json', html)
+        self.assertNotIn(self.tmp.name, view.toPlainText())
+        manager = view.open_pending_manager(self.journal, self.leases, 'daily-pending.json')
+        self.assertEqual(manager.selected().kind, DAILY)
+
+    @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 才能导入 src.preview')
+    def test_preview_installs_page_and_prompts_on_blocked_task_notification(self):
+        from types import ModuleType
+        from PySide6.QtWidgets import QWidget
+        try:
+            from src import preview
+        except ImportError:
+            stub = ModuleType('ok.ui.qt.debug.diagnosis_page')
+            stub.ScreenshotView = QWidget
+            with patch.dict(sys.modules, {'ok.ui.qt.debug.diagnosis_page': stub}):
+                sys.modules.pop('src.preview', None)
+                from src import preview
+            sys.modules.pop('src.preview', None)
+        try:
+            import src.windows  # noqa: F401
+        except ImportError:
+            stub = ModuleType('src.windows')
+            stub.install_game_start = lambda app: None
+            stub.install_auto_connect = lambda: None
+            sys.modules['src.windows'] = stub
+            self.addCleanup(sys.modules.pop, 'src.windows', None)
+        from ok.core.events import communicate
+        used = preview.attach_pending_entry.__globals__
+        real = _journal_module.list_pending_records
+
+        class Window(QWidget):
+            def __init__(self):
+                super().__init__()
+                self.pages = []
+
+            def add_page(self, widget, icon, text, section=None, bottom=False):
+                self.pages.append((widget, icon, text, section))
+                return text
+
+        self.write('daily-pending.json', daily_record())
+        with patch.dict(used, {'list_pending_records': lambda journal=None: real(journal or self.journal)}), \
+                patch.object(_journal_module, 'list_pending_records',
+                             side_effect=lambda journal=None: real(journal or self.journal)):
+            window = Window()
+            self.addCleanup(window.deleteLater)
+            app = preview.Preview(None)
+            app.on_show_main_window(window)
+            if hasattr(app, '_on_notification'):  # disconnect(None) 会清掉全部订阅
+                self.addCleanup(communicate.notification.disconnect, app._on_notification)
+            self.assertEqual([(text, icon) for _w, icon, text, _s in window.pages], [('待核验记录', 'alert')])
+            page = window.pages[0][0]
+            self.assertIn('1 笔', page.summary.text())
+            # 其他测试可能重新导入过 src.overview：用 preview 实际引用的那份模块。
+            used_prompt = preview.show_blocked_prompt.__globals__
+            communicate.notification.emit('游戏窗口失去焦点', '一键日常', True, True, None, None, None)
+            communicate.notification.emit(self.journal.pending_message(), '一键日常', False, False, None, None, None)
+            self.app.processEvents()
+            self.assertIsNone(used_prompt.get('_prompt'))
+            communicate.notification.emit(self.journal.pending_message(), '一键日常', True, True, None, None, None)
+            self.app.processEvents()
+            prompt = used_prompt.get('_prompt')
+            self.assertIsNotNone(prompt)
+            self.addCleanup(prompt.close)
+            self.assertEqual(prompt.target.kind, DAILY)
+            self.assertIn('一键日常', self.prompt_text(prompt))
+            # 只给出入口：不改任何文件。
+            self.assertTrue((self.dir / 'daily-pending.json').exists())
+            window_without_pages = QWidget()
+            self.addCleanup(window_without_pages.deleteLater)
+            other = preview.Preview(None)
+            other.on_show_main_window(window_without_pages)  # 旧框架没有 add_page 时不报错
+            communicate.notification.disconnect(other._on_notification)
 
 
 if __name__ == '__main__':

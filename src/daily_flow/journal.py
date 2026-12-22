@@ -356,6 +356,12 @@ class PendingRecord:
     def check_hint(self) -> str:
         return _check_text(self.kind, self.operation) + '能确认结果后再归档；不能确认时保留记录。'
 
+    @property
+    def short_reason(self) -> str:
+        """受阻提示的一行原因：记录类型、操作和时间。只用解析校验过的字段（#143）。"""
+        when = self.created_at.replace('T', ' ')[:16] if self.created_at else '时间不明'
+        return f'{self.title}：{self.operation or self.status} · {when}'
+
 
 @dataclass(frozen=True)
 class ArchiveResult:
@@ -406,6 +412,44 @@ def list_pending_records(journal: 'ActionJournal | None' = None) -> list[Pending
     records = [record for kind, path in _record_paths(journal)
                if (record := _snapshot(kind, path)) is not None]
     return records + [_blocker_snapshot(path) for path in journal.blocker_paths()]
+
+
+# ---- 受阻提示定位到具体记录（#143）。只读，不迁移、不改名、不解除任何保护。 ----
+_GLOBAL_KINDS = (DAILY, LEGACY_ESTATE, BLOCKER)
+
+
+def is_pending_block(message) -> bool:
+    """任务是否因待核验记录受阻。只看各拦截点实际写出的提示文字。"""
+    return isinstance(message, str) and any(word in message for word in ('待核验', '未核验', '待核文件', 'estate-pending'))
+
+
+def blocking_records(message: str, records: list[PendingRecord]) -> list[PendingRecord]:
+    """找出提示所指的那几笔记录：先按提示里写明的记录文件名匹配；提示没写文件名时，
+    给出阻止所有任务的记录（日常、地产、保护记录），这些都没有时给出全部记录。"""
+    text = message or ''
+    named = [record for record in records
+             if record.file_name and re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(record.file_name)
+                                               + r'(?![A-Za-z0-9_.-])', text)]
+    if named:
+        return named
+    return [record for record in records if record.kind in _GLOBAL_KINDS] or list(records)
+
+
+def read_error_text(error: BaseException) -> str:
+    """列出记录失败时给玩家的可操作说明。"""
+    if isinstance(error, OSError):
+        return (f'无法读取待核验记录（{type(error).__name__}）。请检查 configs 目录有没有读取权限、'
+                '是否被其他程序或杀毒软件占用，处理后刷新。记录保持原样，保护仍有效。')
+    return (f'无法读取待核验记录（{type(error).__name__}）：请从默认日常记录查看。'
+            '记录保持原样，保护仍有效。')
+
+
+def pending_status(journal: 'ActionJournal | None' = None) -> tuple[list[PendingRecord], str]:
+    """(记录, 读取错误)。读不出时返回可操作的说明，调用方不得把它显示为零笔。"""
+    try:
+        return list_pending_records(journal), ''
+    except (OSError, ValueError) as error:
+        return [], read_error_text(error)
 
 
 def _blocker_snapshot(path: Path) -> PendingRecord:
