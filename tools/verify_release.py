@@ -322,10 +322,12 @@ class ZipBundle:
     def namelist(self):
         return self.zip.namelist()
 
-    def entries(self):
-        """[(名称, file|dir|link)]。"""
-        return [(i.filename, 'link' if stat.S_ISLNK(i.external_attr >> 16) else 'dir' if i.filename.endswith('/')
-                 else 'file') for i in self.zip.infolist()]
+    def entries(self, raw=False):
+        """[(名称, file|dir|link)]。raw=True 时给出条目原名：Windows 上 zipfile 会把反斜杠换成 /、
+        在 NUL 处截断，只有 orig_filename 保留原样。"""
+        return [(i.orig_filename if raw else i.filename,
+                 'link' if stat.S_ISLNK(i.external_attr >> 16) else 'dir' if i.filename.endswith('/') else 'file')
+                for i in self.zip.infolist()]
 
     def read(self, name):
         return self.zip.read(name)
@@ -367,7 +369,7 @@ class DirBundle:
         self.siblings = sorted(p.name + ('/' if p.is_dir() and not p.is_symlink() else '')
                                for p in path.iterdir() if p.name != 'ok-sp') if nested else []
 
-    def entries(self):
+    def entries(self, raw=False):
         out = []
         for folder, dirs, files in os.walk(self.root, followlinks=False):
             base = Path(folder)
@@ -460,10 +462,10 @@ def check_layout(bundle, allow_scripts):
     errors = bundle.integrity()
     entries = bundle.entries()
     problems = {}
-    for name, kind in entries:
+    for name, kind in bundle.entries(raw=True):
         reason = path_problem(name) or ('符号链接' if kind == 'link' else None)
         if reason:
-            problems.setdefault(reason, []).append(name)
+            problems.setdefault(reason, []).append(name.replace('\x00', '\\x00'))
     errors += [f'{reason} {_few(names)}' for reason, names in problems.items()]
     folded = {}
     for name, _ in entries:
@@ -818,11 +820,13 @@ def inspect_release(folder, version, channel=None, *, source=None, exe_manifest=
     return report
 
 
-def inspect_portable(path, version, *, source=None, exe_manifest=None):
+def inspect_portable(path, version, channel=None, *, source=None, exe_manifest=None):
     """只读核对本地便携测试包（ZIP 或解压目录），不要求安装包、更新索引和校验和。"""
     path = Path(path)
-    channel = channel_of(version)
+    channel = channel or os.getenv('RELEASE_CHANNEL') or channel_of(version)
     report = Report(f'本地便携测试包 {version}（{channel}）')
+    if report.run('发布通道', check_channel, version, channel) is None:
+        return report
     source = source_tree() if source is None else source
     exe_manifest = sys.platform == 'win32' if exe_manifest is None else exe_manifest
     if not path.exists():
@@ -942,7 +946,7 @@ def main(argv=None):
         elif not args.path:
             parser.error('缺少发布目录或测试包路径')
         elif args.portable:
-            report = inspect_portable(args.path, version, source=source_tree(ROOT, args.source_ref))
+            report = inspect_portable(args.path, version, args.channel, source=source_tree(ROOT, args.source_ref))
         elif args.check_only:
             report = inspect_release(args.path, version, args.channel, source=source_tree(ROOT, args.source_ref))
         else:

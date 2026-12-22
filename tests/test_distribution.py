@@ -301,6 +301,13 @@ class ReleaseCheckTests(TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.addCleanup(self._created_paths_are_windows_safe)
+        # release.yml 在整个作业设置 RELEASE_CHANNEL，打包后的测试步骤也会继承；用例不能受它影响。
+        environ = patch.dict('os.environ')
+        environ.start()
+        self.addCleanup(environ.stop)
+        import os
+        for key in ('RELEASE_CHANNEL', 'GITHUB_STEP_SUMMARY'):
+            os.environ.pop(key, None)
 
     def _created_paths_are_windows_safe(self):
         """测试也在 windows-2022 上跑：临时目录里建出的路径不能含 Windows 禁止的字符、保留名或符号链接。"""
@@ -737,18 +744,24 @@ class ReleaseCheckHardeningTests(TestCase):
     _reinspect = ReleaseCheckTests._reinspect
 
     def raw(self, fix, entries, name='raw'):
-        """写出测试包后直接追加 ZIP 条目：None 为目录条目，('link', 目标) 为符号链接。"""
+        """写出测试包后直接追加 ZIP 条目：None 为目录条目，('link', 目标) 为符号链接。
+
+        条目名原样写入：Windows 上 ZipInfo 会把反斜杠换成 / 并在 NUL 处截断，这里写完再改回原名。
+        """
         import stat
         from zipfile import ZipFile, ZipInfo
         path = fix.write_zip(self.root/f'{name}-{fix.version}.zip')
         with ZipFile(path, 'a') as bundle:
             for entry, data in entries.items():
+                info = ZipInfo(entry)
+                info.filename = entry
                 if isinstance(data, tuple):
-                    info = ZipInfo(entry)
                     info.external_attr = (stat.S_IFLNK | 0o777) << 16
-                    bundle.writestr(info, data[1])
-                else:
-                    bundle.writestr(entry, b'' if data is None else data)
+                    data = data[1]
+                bundle.writestr(info, b'' if data is None else data)
+        raw = path.read_bytes()
+        for entry in entries:
+            self.assertIn(entry.encode(), raw)
         return path
 
     def test_realistic_interpreter_files_pass(self):
@@ -807,6 +820,19 @@ class ReleaseCheckHardeningTests(TestCase):
         ok = self.raw(fix, {'ok-sp/': None, 'ok-sp/data/': None, top: None, top + 'working/': None,
                             top + 'working/src/': None, top + 'python/Lib/': None}, 'dirs')
         self.assertTrue(self.portable(fix, ok).ok, self.portable(fix, ok).text())
+
+    def test_raw_backslash_and_nul_are_reported_the_same_way_on_windows(self):
+        """Windows 的 zipfile 读取时把反斜杠换成 /、在 NUL 处截断；必须按条目原名判断，结果与 Linux 一致。"""
+        top = 'ok-sp/data/apps/ok-sp/'
+        for i, (rel, reason) in enumerate([('working/src\\config.py', '反斜杠'),
+                                           ('working/main.py\x00.txt', '不允许的字符'),
+                                           ('python\\..\\..\\evil.dll', '反斜杠')]):
+            fix = self.fixture(f'w{i}')
+            path = self.raw(fix, {top + rel: b'x'}, f'w{i}')
+            for sep in ('/', '\\'):
+                with self.subTest(rel=rel, sep=sep), patch('os.sep', sep):
+                    report = self.portable(fix, path)
+                    self.assertFails(report, '包结构', reason, rel.split('\x00')[0].replace('\\', '/').rsplit('/', 1)[-1])
 
     def test_extracted_directory_reports_files_beside_the_package(self):
         from zipfile import ZipFile
@@ -945,6 +971,45 @@ class ReleaseCheckHardeningTests(TestCase):
         with patch.object(self.verify, 'TEMPLATE_MANIFEST', fix.manifest_digest), \
                 patch.object(self.verify, 'verify_admin_launcher'), patch.dict('os.environ', {'RELEASE_CHANNEL': ''}):
             self.assertTrue(self.verify.check(folder, fix.version, source=fix.source_tree()).ok)
+
+    def test_portable_mode_honours_selected_or_environment_channel(self):
+        import io
+        from contextlib import redirect_stdout
+        fix = self.fixture(version='v0.0.40-beta.1')
+        path = fix.write_zip(self.root/'ok-sp-v0.0.40-beta.1.zip')
+
+        def run(args, env):
+            out = io.StringIO()
+            with patch.object(self.verify, 'source_tree', return_value=fix.source_tree()), \
+                    patch.object(self.verify, 'TEMPLATE_MANIFEST', fix.manifest_digest), \
+                    patch.object(self.verify.sys, 'platform', 'linux'), \
+                    patch.dict('os.environ', {'RELEASE_CHANNEL': env, 'GITHUB_STEP_SUMMARY': ''}), redirect_stdout(out):
+                return self.verify.main(['--portable', str(path), '--version', fix.version, *args]), out.getvalue()
+        code, text = run(['--channel', 'stable'], '')
+        self.assertEqual(code, 1)
+        self.assertIn('[失败] 发布通道：测试版 v0.0.40-beta.1 不能进入稳定通道', text)
+        code, text = run([], 'stable')
+        self.assertEqual(code, 1)
+        self.assertIn('不能进入稳定通道', text)
+        self.assertEqual(run([], '')[0], 0)
+        self.assertEqual(run(['--channel', 'beta'], '')[0], 0)
+        fix2 = self.fixture('stable', version='v0.0.40')
+        with patch.object(self.verify, 'TEMPLATE_MANIFEST', fix2.manifest_digest):
+            report = self.verify.inspect_portable(fix2.write_zip(self.root/'ok-sp-v0.0.40.zip'), 'v0.0.40', 'beta',
+                                                  source=fix2.source_tree(), exe_manifest=False)
+        self.assertOnlyFails(report, '发布通道', '不能按测试通道发布')
+        # --preflight 与 --check-only 同样使用所选通道。
+        out = io.StringIO()
+        with redirect_stdout(out), patch.dict('os.environ', {'RELEASE_CHANNEL': '', 'GITHUB_STEP_SUMMARY': ''}):
+            self.assertEqual(self.verify.main(['--preflight', '--version', 'v0.0.40-beta.1', '--channel', 'stable']), 1)
+        self.assertIn('不能进入稳定通道', out.getvalue())
+        folder = self.fixture('rel', version='v0.0.40-beta.1').write_release()
+        out = io.StringIO()
+        with redirect_stdout(out), patch.object(self.verify, 'source_tree', return_value=fix.source_tree()), \
+                patch.dict('os.environ', {'RELEASE_CHANNEL': '', 'GITHUB_STEP_SUMMARY': ''}):
+            self.assertEqual(self.verify.main(['--check-only', str(folder), '--version', 'v0.0.40-beta.1',
+                                               '--channel', 'stable']), 1)
+        self.assertIn('不能进入稳定通道', out.getvalue())
 
     def test_build_portable_prints_chinese_summary_on_a_legacy_console(self):
         import io, sys
