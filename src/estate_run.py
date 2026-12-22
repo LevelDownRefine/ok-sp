@@ -23,10 +23,16 @@ ENTRY_SECONDS, EXTRA_ROUNDS, ROUND_SECONDS = 10, 3, 5.0
 ENTRY_TOTAL = ENTRY_SECONDS + EXTRA_ROUNDS * ROUND_SECONDS
 # 互斥标志连续两帧以上（稳定冲突）时不追加复核：到 10 秒即停止输入。单帧过渡不算。
 STOP_REASONS = frozenset({MARKER, CONFLICT})
-NEXT_PAGE = {ESTATE: CITY, CITY: MENU, MENU: HOME}
+# 当前页 -> (只发送一次的动作, 下一帧开始等待的页面)。返回时沿原路逐级 Esc。
+NAVIGATION = {
+    HOME: (ESC, MENU),
+    MENU: (CITY, CITY),
+    CITY: ('地产', ESTATE),
+}
+NEXT_PAGE = {target: source for source, (_, target) in NAVIGATION.items()}
 TAKEOVER = '接手提示：请手动关闭弹窗或等待加载结束，返回主界面后再运行。'
 
-# 只接受指定区域内唯一的 OCR 按钮。坐标来自归一化的客户区。
+# 只接受指定区域内唯一的模板按钮。坐标来自归一化的客户区。
 TARGETS = {CITY: (318, 552, 507, 623), '地产': (414, 556, 631, 619),
            BONUS: (82, 351, 163, 459), INCOME: (317, 96, 428, 129)}
 
@@ -176,7 +182,7 @@ class EstateRun:
 
     def _leave(self, now):
         self.returning = True
-        return self._send(ESC, CITY, now)
+        return self._send(ESC, NEXT_PAGE[ESTATE], now)
 
     def tick(self, view, now):
         if self.finished:
@@ -240,12 +246,8 @@ class EstateRun:
                 self.home = self.finished = True
                 return
             return self._send(ESC, NEXT_PAGE.get(stable, HOME), now)
-        if stable == HOME:
-            return self._send(ESC, MENU, now)
-        if stable == MENU:
-            return self._send(CITY, CITY, now)
-        if stable == CITY:
-            return self._send('地产', ESTATE, now)
+        if stable in NAVIGATION:
+            return self._send(*NAVIGATION[stable], now)
 
         if view == PARTIAL and not self.pending:
             # 已确认地产页但读数不全：只读复核有限新帧，不领取、不重复点入口。

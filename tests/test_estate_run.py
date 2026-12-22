@@ -31,6 +31,14 @@ class EstateRunTests(unittest.TestCase):
         self.assertTrue(self.runflow.home)
         self.assertEqual(self.keys[-3:], [ESC]*3)
 
+    def test_navigation_waits_for_next_page_without_repeating_clicks(self):
+        self.runflow = EstateRun(self.time)
+        self.keys.clear()
+        for page in (HOME, MENU, CITY):
+            self.show(View(page), View(page), View(page))
+        self.assertEqual(self.keys, [ESC, CITY, '地产'])
+        self.assertEqual(self.runflow.expected, ESTATE)
+
     def test_both_rewards_and_return(self):
         self.show(self.start, self.start, View(), self.mid, self.mid, View(), self.paid)
         self.back()

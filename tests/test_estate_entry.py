@@ -1285,8 +1285,8 @@ class InspectRejectionTests(unittest.TestCase):
         return view, rejection(logs), boxes
 
     def test_estate_search_regions_are_normalized(self):
-        from src.estate_reader import ICONS
-        for key, (_, _, (x, y, right, bottom)) in ICONS.items():
+        from src.estate_reader import ICONS, PAGE_ICONS
+        for key, (_, _, (x, y, right, bottom)) in (PAGE_ICONS | ICONS).items():
             with self.subTest(key=key):
                 self.assertTrue(0 <= x < right <= 1 and 0 <= y < bottom <= 1)
 

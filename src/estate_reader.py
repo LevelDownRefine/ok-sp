@@ -8,13 +8,15 @@ from ok.feature.FeatureSet import TemplateFormatError
 
 from src.daily_flow.modules.pc_ui import home_markers
 from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY
-from src.estate_run import BONUS, INCOME, REJECT, TITLE_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, RATE, FRAME
+from src.estate_run import NAVIGATION, BONUS, INCOME, REJECT, TITLE_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, RATE, FRAME
 
 # 内置图标的搜索区按客户区宽高归一化，顺序为左、上、右、下。
+PAGE_ICONS = {
+    'sp_auto_estate_menu': (MENU, '城中动向图标', (0.1354, 0.4490, 0.2839, 0.6139)),
+    'sp_auto_estate_city_entry': (CITY, '地产入口插画', (0.1838, 0.4722, 0.3652, 0.6167)),
+    'sp_auto_estate_title': (ESTATE, '城市地产页标', (0.0052, 0.0138, 0.0678, 0.1019)),
+}
 ICONS = {
-    'sp_auto_estate_menu': ('estate_menu', '城中动向图标', (0.1354, 0.4490, 0.2839, 0.6139)),
-    'sp_auto_estate_city_entry': ('estate_city', '地产入口插画', (0.1838, 0.4722, 0.3652, 0.6167)),
-    'sp_auto_estate_title': ('sp_estate', '城市地产页标', (0.0052, 0.0138, 0.0678, 0.1019)),
     'sp_auto_estate_ready': ('sp_income_ready', '可领收益图标', (0.1354, 0.0833, 0.1683, 0.1278)),
     'sp_auto_estate_cooldown': ('cooldown', '冷却收益图标', (0.0937, 0.0833, 0.1303, 0.1278)),
     'sp_auto_estate_reward': ('reward', '奖励行四菱形', (0.0125, 0.3055, 0.0417, 0.4445)),
@@ -63,32 +65,55 @@ def numbers(words, left, top, right, bottom):
 def inspect(frame, features, read, recognize=None):
     image = client(frame)
     boxes, logs = [], []
-    icons = {}
-    hits = icons.keys()
     if image is None:
         return View(), boxes, ['请使用完整的 16:9 客户区。', REJECT + FRAME]
+
+    def match(specs):
+        found = {}
+        for key, (name, label, (x, y, r, b)) in specs.items():
+            if not features.feature_exists(key):
+                continue
+            matches = features.find_feature(image, key, threshold=.92, x=x, y=y,
+                                            to_x=r, to_y=b, limit=2)
+            if not matches:
+                continue
+            if len(matches) > 1:
+                logs.append('模板重复 · ' + label)
+                return None
+            found[name] = matches[0]
+            logs.append('模板命中 · ' + label)
+        return found
+
+    def reject(reason):
+        logs.append(REJECT + reason)
+        return View(), [], logs
+
+    h, w = image.shape[:2]
     try:
-        if features and features.check_size(image):
-            home = home_markers(image, features)
-            if home:
-                icons['estate_hud'] = home
-                logs.append('模板命中 · 主界面 ' + home)
-            for key, (evidence, label, (x, y, r, b)) in ICONS.items():
-                if not features.feature_exists(key):
-                    continue
-                matches = features.find_feature(
-                    image, key, threshold=.92, x=x, y=y, to_x=r, to_y=b,
-                    limit=2)
-                if not matches:
-                    continue
-                if len(matches) > 1:
-                    reason = CONFLICT if evidence in ('sp_income_ready', 'cooldown') else MARKER
-                    return View(), [], [*logs, '模板重复 · ' + label, REJECT + reason]
-                icons[evidence] = matches[0]
-                logs.append('模板命中 · ' + label)
+        if not features or not features.check_size(image):
+            return reject(TITLE_MISSING)
+        home = home_markers(image, features)
+        pages = match(PAGE_ICONS)
+        if pages is None or len(pages) + bool(home) > 1:
+            return reject(MARKER)
+        if home:
+            logs.append('模板命中 · 主界面 ' + home)
+            return View(HOME), [], logs
+        if not pages:
+            return reject(TITLE_MISSING)
+        page, icon = next(iter(pages.items()))
+        if page in NAVIGATION:
+            action, _ = NAVIGATION[page]
+            target = icon.copy(name=action, y_offset=.046*h if page == CITY else 0)
+            return View(page), [target], logs
+
+        # 仅在确认地产页后，用同一帧判断收益和奖励状态。
+        icons = match(ICONS)
+        if icons is None:
+            return reject(CONFLICT)
     except (TemplateFormatError, OSError, ValueError, cv2.error):
-        icons.clear()
-        logs = ['模板无效，停止页面识别。']
+        logs.append('模板无效，停止页面识别。')
+        return reject(TITLE_MISSING)
 
     def scan(x, y, r, b, zoom=2, pad=False):
         part = image[y:b, x:r]
@@ -103,119 +128,97 @@ def inspect(frame, features, read, recognize=None):
         boxes.extend(a for a in found if any(c.isdigit() for c in a.name))
         return found
 
-    def reject(reason):
-        logs.append(REJECT + reason)
-        return View()
+    def bright(x, y, r, b):
+        return int((image[y:b, x:r].min(axis=2) > 214).sum())
 
-    def result():
-        h, w = image.shape[:2]
-        pages = hits & {'sp_estate', 'estate_city', 'estate_menu', 'estate_hud'}
-        if len(pages) > 1:
-            return reject(MARKER)
-        if 'estate_hud' in pages:
-            return View(HOME)
-        if 'estate_menu' in pages:
-            boxes.append(icons['estate_menu'].copy(name=CITY))
-            return View(MENU)
-        if 'estate_city' in pages:
-            boxes.append(icons['estate_city'].copy(y_offset=.046*h, name='地产'))
-            return View(CITY)
-        if 'sp_estate' not in pages:
-            return reject(TITLE_MISSING)
-
-        def bright(x, y, r, b):
-            return int((image[y:b, x:r].min(axis=2) > 214).sum())
-
-        # 暗场时 OCR 仍能读出底层。收益飞行动画会覆盖原本暗色的进度条。
-        if bright(107, 42, 227, 88) < 60 or bright(145, 139, 221, 167) < 20:
-            return reject(DIM)
-        ready = 'sp_income_ready' in icons
-        if ready and 'cooldown' in hits:
+    # 暗场时 OCR 仍能读出底层。收益飞行动画会覆盖原本暗色的进度条。
+    if bright(107, 42, 227, 88) < 60 or bright(145, 139, 221, 167) < 20:
+        return reject(DIM)
+    ready = 'sp_income_ready' in icons
+    if ready and 'cooldown' in icons:
+        return reject(CONFLICT)
+    if _income_flying(image, ready):
+        return reject(DIM)
+    cd = None
+    if not ready:
+        if 'cooldown' not in icons:
+            return reject(INCOME_STATE)
+        timers = [m.groups() for a in scan(241, 99, 301, 129, 3, True)
+                  if (m := re.fullmatch(r'(\d{1,2}):([0-5]\d)', a.name))]
+        if len(timers) > 1:
             return reject(CONFLICT)
-        if _income_flying(image, ready):
-            return reject(DIM)
-        cd = None
-        if not ready:
-            if 'cooldown' not in hits:
-                return reject(INCOME_STATE)
-            timers = [m.groups() for a in scan(241, 99, 301, 129, 3, True)
-                      if (m := re.fullmatch(r'(\d{1,2}):([0-5]\d)', a.name))]
-            if len(timers) > 1:
-                return reject(CONFLICT)
-            if not timers:
-                return reject(INCOME_STATE)
-            minutes, seconds = timers[0]
-            cd = int(minutes)*60 + int(seconds)
-        if ready:
-            boxes.append(icons['sp_income_ready'].copy(x_offset=.04*w, name=INCOME))
-        panel = scan(42, 132, 442, 217)
+        if not timers:
+            return reject(INCOME_STATE)
+        minutes, seconds = timers[0]
+        cd = int(minutes)*60 + int(seconds)
+    if ready:
+        boxes.append(icons['sp_income_ready'].copy(x_offset=.04*w, name=INCOME))
+    panel = scan(42, 132, 442, 217)
 
-        def recognize_line(x, y, r, b):
-            line = cv2.copyMakeBorder(image[y:b, x:r], 5, 5, 10, 10, cv2.BORDER_REPLICATE)
-            line = cv2.resize(line, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-            return recognize(line)
-        wallet = scan(1420, 25, 1740, 110, 2.5)
-        balance = []
-        for (x, r), (ix, ir) in [((1460, 1587), (1485, 1580)), ((1612, 1735), (1612, 1735))]:
-            value = numbers(wallet, x, 39, r, 82)
-            if value is None:
-                value = numbers(scan(ix, 39, ir, 82, 3, True), ix, 39, ir, 82)
-            if value is None and recognize and bright(ix, 42, ir, 80) > 20:
-                rows = recognize_line(ix, 39, ir, 82)
-                if len(rows) == 1 and rows[0][1] >= .93:
-                    text = ''.join(normalize('NFKC', rows[0][0]).split())
-                    if re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,9}', text):
-                        boxes.append(Box(ix, 39, ir-ix, 43, rows[0][1], text))
-                        value = int(text.replace(',', ''))
-            balance.append(value)
-        balance = tuple(balance)
-        amounts, rates = [], []
-        for x, r in [(78, 230), (300, 437)]:
-            value = numbers(panel, x, 135, r, 171)
-            if value is None:
-                value = numbers(scan(x, 133, r, 170, 3, True), x, 135, r, 171)
-            # NPU 文本检测偶尔漏掉单个 0。将整栏数字交给同一引擎的单行识别，
-            # 保留前导位，绝不按冷却状态或空白区域补零。
-            if (value is None and recognize and bright(x, 138, r, 168) > 20
-                    and bright(x, 138, r-35, 168) < 12):
-                rows = recognize_line(x, 133, r, 170)
-                if len(rows) == 1 and rows[0][0] == '0' and rows[0][1] >= .93:
-                    boxes.append(Box(x, 133, r-x, 37, rows[0][1], '0'))
-                    value = 0
-            amounts.append(value)
-            rates.append(unique([int(m[1]) for a in panel if x < a.x+a.width/2 < r and a.y > 171
-                                 and (m := re.fullmatch(r'\+?(\d{1,6})/分钟', a.name))]))
-        claim = None
-        rewards = EMPTY
-        if 'reward' in icons:
-            preview = icons['reward'].copy(x_offset=.038*w, name=BONUS)
-            boxes.append(preview)
-            y = round(preview.y + preview.height/2)
-            rewards = tuple(numbers(scan(x, y+27, r, y+65, 3, True), x, y+26, r, y+66)
-                            for x, r in ((211, 302), (337, 379)))
-            # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
-            if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
-                patch = image[y-15:y+15, 177:221]
-                dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
-                band = image[y+14:y+31, 78:335].astype('int16')
-                gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
-                if dots > 60 and gold > .06 and None not in rewards and any(rewards):
-                    claim = True
-                elif dots < 6 and gold < .03:
-                    claim = False
-        dot = image[51:89, 964:1008]
-        red = int(((dot[:, :, 2] > 190) & (dot[:, :, 1] < 90) & (dot[:, :, 0] < 95)).sum()) > 40
-        if cd is not None and None in rates:
-            return reject(RATE)  # 飞行图标仍可能遮挡速率
-        stage = numbers(scan(918, 40, 1000, 120, 3, True), 918, 40, 1000, 120)
-        if stage is None and recognize and bright(930, 45, 990, 115) > 20:
-            rows = recognize_line(930, 45, 990, 115)
+    def recognize_line(x, y, r, b):
+        line = cv2.copyMakeBorder(image[y:b, x:r], 5, 5, 10, 10, cv2.BORDER_REPLICATE)
+        line = cv2.resize(line, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        return recognize(line)
+    wallet = scan(1420, 25, 1740, 110, 2.5)
+    balance = []
+    for (x, r), (ix, ir) in [((1460, 1587), (1485, 1580)), ((1612, 1735), (1612, 1735))]:
+        value = numbers(wallet, x, 39, r, 82)
+        if value is None:
+            value = numbers(scan(ix, 39, ir, 82, 3, True), ix, 39, ir, 82)
+        if value is None and recognize and bright(ix, 42, ir, 80) > 20:
+            rows = recognize_line(ix, 39, ir, 82)
             if len(rows) == 1 and rows[0][1] >= .93:
                 text = ''.join(normalize('NFKC', rows[0][0]).split())
-                if re.fullmatch(r'\d{1,2}', text):
-                    boxes.append(Box(930, 45, 60, 70, rows[0][1], text))
-                    stage = int(text)
-        return View(ESTATE, tuple(amounts), tuple(rates), balance, ready, cd, rewards,
-                    stage, red, claim)
-
-    return result(), boxes, logs
+                if re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,9}', text):
+                    boxes.append(Box(ix, 39, ir-ix, 43, rows[0][1], text))
+                    value = int(text.replace(',', ''))
+        balance.append(value)
+    balance = tuple(balance)
+    amounts, rates = [], []
+    for x, r in [(78, 230), (300, 437)]:
+        value = numbers(panel, x, 135, r, 171)
+        if value is None:
+            value = numbers(scan(x, 133, r, 170, 3, True), x, 135, r, 171)
+        # NPU 文本检测偶尔漏掉单个 0。将整栏数字交给同一引擎的单行识别，
+        # 保留前导位，绝不按冷却状态或空白区域补零。
+        if (value is None and recognize and bright(x, 138, r, 168) > 20
+                and bright(x, 138, r-35, 168) < 12):
+            rows = recognize_line(x, 133, r, 170)
+            if len(rows) == 1 and rows[0][0] == '0' and rows[0][1] >= .93:
+                boxes.append(Box(x, 133, r-x, 37, rows[0][1], '0'))
+                value = 0
+        amounts.append(value)
+        rates.append(unique([int(m[1]) for a in panel if x < a.x+a.width/2 < r and a.y > 171
+                             and (m := re.fullmatch(r'\+?(\d{1,6})/分钟', a.name))]))
+    claim = None
+    rewards = EMPTY
+    if 'reward' in icons:
+        preview = icons['reward'].copy(x_offset=.038*w, name=BONUS)
+        boxes.append(preview)
+        y = round(preview.y + preview.height/2)
+        rewards = tuple(numbers(scan(x, y+27, r, y+65, 3, True), x, y+26, r, y+66)
+                        for x, r in ((211, 302), (337, 379)))
+        # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
+        if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
+            patch = image[y-15:y+15, 177:221]
+            dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
+            band = image[y+14:y+31, 78:335].astype('int16')
+            gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
+            if dots > 60 and gold > .06 and None not in rewards and any(rewards):
+                claim = True
+            elif dots < 6 and gold < .03:
+                claim = False
+    dot = image[51:89, 964:1008]
+    red = int(((dot[:, :, 2] > 190) & (dot[:, :, 1] < 90) & (dot[:, :, 0] < 95)).sum()) > 40
+    if cd is not None and None in rates:
+        return reject(RATE)  # 飞行图标仍可能遮挡速率
+    stage = numbers(scan(918, 40, 1000, 120, 3, True), 918, 40, 1000, 120)
+    if stage is None and recognize and bright(930, 45, 990, 115) > 20:
+        rows = recognize_line(930, 45, 990, 115)
+        if len(rows) == 1 and rows[0][1] >= .93:
+            text = ''.join(normalize('NFKC', rows[0][0]).split())
+            if re.fullmatch(r'\d{1,2}', text):
+                boxes.append(Box(930, 45, 60, 70, rows[0][1], text))
+                stage = int(text)
+    return View(ESTATE, tuple(amounts), tuple(rates), balance, ready, cd, rewards,
+                stage, red, claim), boxes, logs
