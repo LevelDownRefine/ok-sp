@@ -6,12 +6,10 @@ import pywintypes
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.estate_runner import run_estate_cycle
-from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
-from src.estate_local import LocalInput, guard
+from src.estate_local import LocalInput
 from src.estate_live import integrity
 from src.estate_run import EstateRun
-from src.tasks.EstateTask import read_estate
 
 
 class AutoEstateTask(BaseTask):
@@ -47,24 +45,8 @@ class AutoEstateTask(BaseTask):
                             self.info_set('权限级别（助手 / 目标）',
                                           f'{integrity(psutil.Process().pid)} / {integrity(driver.identity.pid)}')
 
-                    gate = FrameGate()
-
-                    def read_page(frame):
-                        if self.live:
-                            driver.check()
-                        else:
-                            guard(driver.target)
-                        frame = gate.accept(frame, self.executor,
-                                            client_size=driver.size if self.live else (1920, 1080))
-                        from src.resolution import supported_size
-                        if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size if self.live else (1920,1080))
-                                or self.executor.method.hwnd_window is not driver.hwnd_window
-                                or driver.hwnd_window.hwnd != driver.target):
-                            raise RuntimeError('截图或绑定发生变化。')
-                        return read_estate(self, frame, .75)
-
                     cycle = run_estate_cycle(
-                        self, flow, driver, read_page,
+                        self, flow, driver,
                         gateway=ActionGateway(self, journal), lease=lease,
                         live=self.live, scope=self.scope,
                         error_types=(RuntimeError, OSError, psutil.Error, pywintypes.error))

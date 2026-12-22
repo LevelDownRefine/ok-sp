@@ -1,10 +1,12 @@
 """一键日常与独立任务共用的顺序地产流程。"""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from time import monotonic
 
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
-from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, EstateSession, clock
+from src.daily_flow.frame_gate import FrameGate
+from src.resolution import supported_size
+from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN
 from src.estate_run import (
     BONUS, ESC, INCOME, PARTIAL, NEXT_PAGE, PAGE_CONFIRMED, TAKEOVER, button, rejection,
 )
@@ -34,15 +36,26 @@ def estate_error_types() -> tuple[type[BaseException], ...]:
     return (RuntimeError, OSError, psutil.Error, pywintypes.error)
 
 
+def read_estate(task, frame):
+    from src.estate_reader import inspect
+    return inspect(frame, task.executor.feature_set)
+
+
+def cooling(view):
+    return view.cooldown_visible or view.cooldown is not None
+
+
 class EstateRunner:
     """只在等待返回后操作，wait_until 回调不发送输入。"""
 
     def __init__(self, task, flow, driver, read_page, gateway, lease, live, allowed):
         self.task, self.flow, self.driver = task, flow, driver
-        self.read_page, self.gateway, self.lease = read_page, gateway, lease
+        self.read_page = read_page or self.read_window
+        self.gateway, self.lease = gateway, lease
         self.live, self.allowed = live, allowed
         self.actions = self.claims = self.verified = 0
         self.locked = []
+        self.gate = FrameGate()
 
     def run(self):
         if self.flow.return_only:
@@ -62,7 +75,7 @@ class EstateRunner:
         city = self.wait_page(CITY)
         self.send('地产', city)
         view = self.wait_page(ESTATE, timeout=25)
-        if view.page != ESTATE or view.stage is None:
+        if view.page != ESTATE or view == PARTIAL:
             self.flow.incomplete_evidence = True
             reason = '读数不全' if view.page == ESTATE else '页面未切换'
             self.flow.notes.append(f'{reason}（{self.flow.diagnostic}），未领取。')
@@ -88,23 +101,37 @@ class EstateRunner:
         return view
 
     def collect_income(self, view):
-        if view.cooldown is not None:
+        if cooling(view):
             self.flow.skipped_cooldown = True
-            self.flow.notes.append(f'普通收益冷却 {clock(view.cooldown)}，直接跳过。')
-        elif view.ready:
-            return self.claim(INCOME, view, lambda v: not v.available and v.amount == (0, 0)
-                              and v.cooldown is not None and v.cooldown > 0)
+            self.flow.notes.append('普通收益冷却中，跳过。')
+        elif view.available:
+            return self.claim(INCOME, view, cooling)
         else:
             self.flow.incomplete_evidence = True
         return view
 
     def claim(self, action, before, confirmed):
         self.send(action, before)
-        after = self.wait_page(ESTATE, check=lambda v: v.stage == before.stage and confirmed(v))
+        after = self.wait_page(ESTATE, check=confirmed)
         self.driver.confirmed(action)
         self.verified += 1
         self.flow.notes.append(f'{action}已确认。')
         return after
+
+    def read_window(self, frame):
+        if self.live:
+            self.driver.check()
+        else:
+            from src.estate_local import guard
+            guard(self.driver.target)
+        size = self.driver.size if self.live else (1920, 1080)
+        frame = self.gate.accept(frame, self.task.executor, client_size=size)
+        window = self.driver.hwnd_window
+        if (frame.shape[:2] != (1080, 1920) or not supported_size(size)
+                or self.task.executor.method.hwnd_window is not window
+                or window.hwnd != self.driver.target):
+            raise RuntimeError('截图或绑定发生变化。')
+        return read_estate(self.task, frame)
 
     def read(self, frame):
         self.lease.assert_valid()
@@ -121,21 +148,22 @@ class EstateRunner:
 
     def wait_page(self, *pages, timeout=10, start=False, check=None):
         """连续两帧确认页面。领取只等待状态变化，不重发点击。"""
-        session = EstateSession()
+        previous = None
         started = monotonic()
         stable = None
         count = 0
 
         def sample():
-            nonlocal count, stable
+            nonlocal count, stable, previous
             view, reason = self.read(self.task.frame)
             now = monotonic()
             count += 1
             if reason:
                 self.flow.diagnostic = f'最后拒绝：{reason}'
-            stable = session.feed(view, now).page
+            stable = view.page if view == previous else None
+            previous = view
             if start and view.page == MENU and button(CITY, self.boxes) is None:
-                session.last = None
+                previous = None
             elif stable in pages:
                 if check:
                     if view != PARTIAL and check(view):
@@ -149,13 +177,13 @@ class EstateRunner:
         found = self.task.wait_until(sample, time_out=timeout, settle_time=0,
                                      post_action=lambda: self.task.sleep(.15))
         if found and monotonic() - started < timeout:
-            return session.last
+            return previous
         if start:
             raise RuntimeError('未确认主界面或主菜单，未发送输入。')
         if check:
             raise RuntimeError('领取结果不明，停止领取，不再提交。')
         if pages == (ESTATE,) and stable in (CITY, MENU, HOME):
-            return session.last
+            return previous
         raise PageTimeout(f'未确认{pages[0]}（{self.flow.diagnostic}），已停止输入。{TAKEOVER}')
 
     def send(self, action, view):
@@ -175,13 +203,7 @@ class EstateRunner:
             if action == ESC:
                 if current.page != view.page:
                     raise RuntimeError('返回前页面变化，本次未发送。')
-            elif action == INCOME:
-                if not (current.page == ESTATE and current.ready and current.stage == view.stage
-                        and current.milestone_ready == view.milestone_ready):
-                    raise RuntimeError('点击前地产状态已变化，本次未点击。')
-            elif current != view and not (action == BONUS and current.cooldown and view.cooldown
-                    and 0 <= view.cooldown - current.cooldown <= 3
-                    and replace(current, cooldown=view.cooldown) == view):
+            elif current != view:
                 raise RuntimeError('点击前页面或目标变化，本次未点击。')
             return current, self.boxes
 
@@ -202,7 +224,7 @@ class PageTimeout(RuntimeError):
     """无法确认安全页面，停止输入。"""
 
 
-def run_estate_cycle(task, flow, driver, read_page, *, gateway, lease, live, scope,
+def run_estate_cycle(task, flow, driver, read_page=None, *, gateway, lease, live, scope,
                      allowed_actions=None, error_types=(RuntimeError, OSError)):
     runner = EstateRunner(task, flow, driver, read_page, gateway, lease, live, allowed_actions)
     error = ''

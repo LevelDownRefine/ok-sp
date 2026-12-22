@@ -204,7 +204,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         driver = WindowDriver(window)
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
-        with patch('src.daily_flow.modules.estate._read_estate',
+        with patch('src.daily_flow.estate_runner.read_estate',
                    side_effect=lambda *_: window.next_image()):
             task.run()
         self.assertEqual(driver.sent, [CITY, '地产', INCOME, ESC, ESC, ESC])
@@ -220,7 +220,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
             driver = FakeDriver()
             task.executor = FakeExecutor(driver)
             configure_estate_only(task)
-            with patch('src.daily_flow.modules.estate._read_estate', side_effect=[menu, second]):
+            with patch('src.daily_flow.estate_runner.read_estate', side_effect=[menu, second]):
                 task.run()
             self.assertEqual(driver.sent, [])
 
@@ -229,7 +229,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         driver = FakeDriver()
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
-        with patch('src.daily_flow.modules.estate._read_estate',
+        with patch('src.daily_flow.estate_runner.read_estate',
                       return_value=(View(CITY), income_boxes(), [])):
             task.run()
         self.assertEqual(driver.sent, [])
@@ -243,11 +243,11 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         task.executor = FakeExecutor(driver)
         configure_estate_only(task)
 
-        def cancel(_task, _frame, _threshold):
+        def cancel(_task, _frame):
             task.executor.exit_event.set()
             return View(HOME), income_boxes(), []
 
-        with patch('src.daily_flow.modules.estate._read_estate', side_effect=cancel):
+        with patch('src.daily_flow.estate_runner.read_estate', side_effect=cancel):
             with self.assertRaises(Exiting):
                 task.run()
         self.assertEqual(driver.sent, [])

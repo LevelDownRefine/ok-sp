@@ -62,7 +62,8 @@ def numbers(words, left, top, right, bottom):
                    and re.fullmatch(r'\d{1,3}(?:,\d{3})+|\d{1,9}', b.name)])
 
 
-def inspect(frame, features, read, recognize=None):
+def inspect(frame, features, read=None, recognize=None):
+    """自动领取只读图标；传入 OCR 时再读取明细。"""
     image = client(frame)
     boxes, logs = [], []
     if image is None:
@@ -139,10 +140,35 @@ def inspect(frame, features, read, recognize=None):
         return reject(CONFLICT)
     if _income_flying(image, ready):
         return reject(DIM)
+    if ready:
+        boxes.append(icons['sp_income_ready'].copy(x_offset=.04*w, name=INCOME))
+    elif 'cooldown' not in icons:
+        return reject(INCOME_STATE)
+    claim = None
+    rewards = EMPTY
+    if 'reward' in icons:
+        preview = icons['reward'].copy(x_offset=.038*w, name=BONUS)
+        boxes.append(preview)
+        y = round(preview.y + preview.height/2)
+        if read is not None:
+            rewards = tuple(numbers(scan(x, y+27, r, y+65, 3, True), x, y+26, r, y+66)
+                            for x, r in ((211, 302), (337, 379)))
+        # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
+        if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
+            patch = image[y-15:y+15, 177:221]
+            dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
+            band = image[y+14:y+31, 78:335].astype('int16')
+            gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
+            if dots > 60 and gold > .06 and (read is None or (None not in rewards and any(rewards))):
+                claim = True
+            elif dots < 6 and gold < .03:
+                claim = False
+    if read is None:
+        return View(ESTATE, available=ready, milestone_ready=claim,
+                    cooldown_visible='cooldown' in icons), boxes, logs
+
     cd = None
     if not ready:
-        if 'cooldown' not in icons:
-            return reject(INCOME_STATE)
         timers = [m.groups() for a in scan(241, 99, 301, 129, 3, True)
                   if (m := re.fullmatch(r'(\d{1,2}):([0-5]\d)', a.name))]
         if len(timers) > 1:
@@ -151,8 +177,6 @@ def inspect(frame, features, read, recognize=None):
             return reject(INCOME_STATE)
         minutes, seconds = timers[0]
         cd = int(minutes)*60 + int(seconds)
-    if ready:
-        boxes.append(icons['sp_income_ready'].copy(x_offset=.04*w, name=INCOME))
     panel = scan(42, 132, 442, 217)
 
     def recognize_line(x, y, r, b):
@@ -190,24 +214,6 @@ def inspect(frame, features, read, recognize=None):
         amounts.append(value)
         rates.append(unique([int(m[1]) for a in panel if x < a.x+a.width/2 < r and a.y > 171
                              and (m := re.fullmatch(r'\+?(\d{1,6})/分钟', a.name))]))
-    claim = None
-    rewards = EMPTY
-    if 'reward' in icons:
-        preview = icons['reward'].copy(x_offset=.038*w, name=BONUS)
-        boxes.append(preview)
-        y = round(preview.y + preview.height/2)
-        rewards = tuple(numbers(scan(x, y+27, r, y+65, 3, True), x, y+26, r, y+66)
-                        for x, r in ((211, 302), (337, 379)))
-        # 只检查里程碑预览旁的红点和本行金色高亮。顶部计划阶段有自己的红点。
-        if 350 < y < 460 and 90 < preview.x+preview.width/2 < 155:
-            patch = image[y-15:y+15, 177:221]
-            dots = cv2.countNonZero(cv2.inRange(patch, (0, 0, 175), (100, 110, 255)))
-            band = image[y+14:y+31, 78:335].astype('int16')
-            gold = ((band[:, :, 2] > 130) & (band[:, :, 2] - band[:, :, 0] > 23)).mean()
-            if dots > 60 and gold > .06 and None not in rewards and any(rewards):
-                claim = True
-            elif dots < 6 and gold < .03:
-                claim = False
     dot = image[51:89, 964:1008]
     red = int(((dot[:, :, 2] > 190) & (dot[:, :, 1] < 90) & (dot[:, :, 0] < 95)).sum()) > 40
     if cd is not None and None in rates:

@@ -8,12 +8,11 @@ from src.daily_flow.estate_runner import (
     estate_error_types,
     run_estate_cycle,
 )
-from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.estate import CITY
 from src.estate_run import BONUS, ESC, INCOME, EstateRun
 
-# 保留普通收益限定集合供回归测试。一键日常只用清零及冷却核验普通收益。
+# 保留普通收益限定集合供回归测试。普通收益通过冷却图标确认。
 ESTATE_ALLOWED_ACTIONS = frozenset({ESC, CITY, '地产', INCOME})
 
 
@@ -27,11 +26,6 @@ class _ReturnResume:
     skipped_cooldown: bool
 
 
-def _read_estate(task, frame, threshold):
-    from src.tasks.EstateTask import read_estate
-    return read_estate(task, frame, threshold)
-
-
 class EstateModule:
     module_id = 'estate'
     title = '城市地产'
@@ -41,22 +35,6 @@ class EstateModule:
 
     def __init__(self):
         self._resume = None
-
-    @staticmethod
-    def _page_reader(task, driver):
-        gate = FrameGate()
-
-        def read_page(frame):
-            driver.check()
-            frame = gate.accept(frame, task.executor, client_size=driver.size)
-            from src.resolution import supported_size
-            if (frame.shape[:2] != (1080,1920) or not supported_size(driver.size)
-                    or task.executor.method.hwnd_window is not driver.hwnd_window
-                    or driver.hwnd_window.hwnd != driver.target):
-                raise RuntimeError('截图或绑定发生变化。')
-            # 拒绝分类由共享执行循环 run_estate_cycle 记录（#90）。
-            return _read_estate(task, frame, .75)
-        return read_page
 
     def _keep_return(self, lease, gateway, flow, cycle):
         """返回阶段被可恢复中断打断且没有发出领取：记下来，窗口恢复后只继续返回。"""
@@ -124,7 +102,6 @@ class EstateModule:
             if journal is not None:
                 journal.assert_clear()
             driver = task.executor.interaction.estate_input()
-            read_page = self._page_reader(task, driver)
             if resume is not None:
                 flow.return_only = True
                 flow.notes.extend(resume.notes)
@@ -134,7 +111,7 @@ class EstateModule:
                 flow.incomplete_evidence = resume.incomplete_evidence
                 flow.skipped_cooldown = resume.skipped_cooldown
             cycle = run_estate_cycle(
-                task, flow, driver, read_page, gateway=gateway, lease=lease, live=True,
+                task, flow, driver, gateway=gateway, lease=lease, live=True,
                 scope='一键日常 · 游戏窗口',
                 allowed_actions={ESC} if resume else ESTATE_ALLOWED_ACTIONS | {BONUS},
                 error_types=errors)

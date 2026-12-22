@@ -28,6 +28,7 @@ class View:
     stage: int | None = None
     red: bool = False
     milestone_ready: bool | None = None
+    cooldown_visible: bool = False
 
     @property
     def ready(self):

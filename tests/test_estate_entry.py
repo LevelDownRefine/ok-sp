@@ -169,7 +169,7 @@ class ModuleHarness(unittest.TestCase):
         task.next_frame = task.executor.next_frame
         install_wait(task)
         self.enterContext(patch('src.daily_flow.estate_runner.monotonic', clock))
-        self.enterContext(patch('src.daily_flow.modules.estate._read_estate', side_effect=screen.read))
+        self.enterContext(patch('src.daily_flow.estate_runner.read_estate', side_effect=screen.read))
         return task, driver, clock
 
     def run_module(self, task, total=None, clock=None):
@@ -290,8 +290,8 @@ class EntryModuleTests(ModuleHarness):
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertIsNotNone(INTERRUPTIONS.hard_stop)
 
-    def test_missing_stage_skips_claims(self):
-        task, driver, _ = self.make([(replace(READY, stage=None), None)])
+    def test_missing_income_icons_skips_claims(self):
+        task, driver, _ = self.make([(PARTIAL, None)])
         result = self.run_module(task)
         self.assertEqual(driver.sent, [ESC, CITY, '地产', ESC, ESC, ESC])
         self.assertEqual(result.status, ModuleStatus.UNCONFIRMED)
@@ -619,7 +619,7 @@ class ReturnResumeTests(ModuleHarness):
         flow = EstateRun(return_only=True)
         lease = WindowLeaseManager().acquire()
         try:
-            cycle = run_estate_cycle(task, flow, driver, EstateModule._page_reader(task, driver),
+            cycle = run_estate_cycle(task, flow, driver,
                                      gateway=ActionGateway(task, NoPendingJournal()), lease=lease,
                                      live=True, scope='恢复', allowed_actions={ESC})
         finally:
@@ -804,7 +804,7 @@ class InspectRejectionTests(unittest.TestCase):
                                     height=h * zoom, confidence=.99) for t, ax, ay, w, h in found]
         return read
 
-    def check(self, hits, *, image=None, timer=(), rates=True, duplicate=None):
+    def check(self, hits, *, image=None, timer=(), rates=True, duplicate=None, auto=False):
         icons = {'sp_auto_estate_' + name for name in hits}
         def match(_image, key, **kwargs):
             icon = self.Box(38, 438, 27, 27) if key.endswith('_reward') else self.Box(277, 103, 35, 23)
@@ -820,7 +820,7 @@ class InspectRejectionTests(unittest.TestCase):
             'plan': [('1', 950, 70, 20, 30)],
             'wallet': [('90', 1500, 50, 40, 22), ('40', 1650, 50, 40, 22)],
         })
-        view, boxes, logs = self.inspect(self.image() if image is None else image, features, read)
+        view, boxes, logs = self.inspect(self.image() if image is None else image, features, None if auto else read)
         return view, rejection(logs), boxes
 
     def test_estate_search_regions_are_normalized(self):
@@ -856,6 +856,15 @@ class InspectRejectionTests(unittest.TestCase):
         with patch('src.estate_reader.home_markers', return_value='H,Esc,Tab'):
             self.assertEqual(self.check(set())[0].page, HOME)
             self.assertEqual(self.check({'menu'})[1], MARKER)
+
+    def test_auto_estate_needs_only_icons(self):
+        ready, _, boxes = self.check(self.BASE | {'ready'}, auto=True)
+        self.assertTrue(ready.available)
+        self.assertIsNotNone(estate_run.button(INCOME, boxes))
+        cool, _, _ = self.check(self.BASE | {'cooldown'}, auto=True)
+        self.assertTrue(cool.cooldown_visible)
+        self.assertIsNone(cool.cooldown)
+        self.assertFalse(cool.available)
 
     def test_ready_and_cooldown_pages(self):
         from src.estate_run import BONUS, button
