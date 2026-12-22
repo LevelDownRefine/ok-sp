@@ -798,15 +798,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates, controls):
                     return '结算位置不明确'
                 if label == '重新挑战' and not (955 <= y <= 1020 and (900 <= x <= 1020 or 1150 <= x <= 1260)):
                     return '重试按钮超出已验证区域'
-                labels = task.ocr(frame=frame[y-34:y+34,x-110:x+110,:3], threshold=.86,
-                                  log=False, screenshot=False)
+                labels = task.ocr(frame=frame[:, :, :3], x=(x-110)/1920, y=(y-34)/1080,
+                                  to_x=(x+110)/1920, to_y=(y+34)/1080, threshold=.86)
                 if [b.name.strip() for b in labels] != [label]:
                     return '结算按钮未确认'
                 if label == '下一关':
                     if not (500 <= x <= 1420 and 946 <= y <= 1020):
                         return '下一关按钮超出结算底栏'
-                    nearby = task.ocr(frame=frame[max(0,y-108):y+44, max(0,x-183):x+183,:3],
-                                      threshold=.65, log=False, screenshot=False)
+                    nearby = task.ocr(frame=frame[:, :, :3], x=(x-183)/1920, y=(y-108)/1080,
+                                      to_x=(x+183)/1920, to_y=(y+44)/1080, threshold=.65)
                     if [b.name.strip() for b in nearby] != [label]:
                         return '下一关附近有其他提示，未点击'
             journal.assert_clear()
