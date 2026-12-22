@@ -38,15 +38,12 @@ def same_description(text, card, held):
 def read_sale(frame, task, row, card, held, expected):
     if getattr(frame,'shape',())[:2] != (1080,1920):
         return None
-    top = row-27
-    boxes = task.ocr(frame=frame[:, :, :3], x=482/1920, y=top/1080,
+    boxes = task.ocr(frame=frame[:, :, :3], x=482/1920, y=(row-27)/1080,
                      to_x=545/1920, to_y=(row+27)/1080, threshold=.86)
     if len(boxes or ()) != 1 or boxes[0].name.strip() not in ('出售','卖出'):
         return None
     box = boxes[0]
-    cx = box.center()[0]
-    # 裁区起点和框高都为奇数时，按原裁区取整，避免后续复核区域偏移一像素。
-    cy = top + round(box.y-top+box.height/2)
+    cx, cy = box.center()
     if not 487 <= cx <= 535 or abs(cy-row)>25:
         return None
     title = _read(frame,task,cx-20,cy+26,cx+90,cy+60)
