@@ -606,21 +606,26 @@ class TrainingRunTest(unittest.TestCase):
 
     def test_cost_estimate_never_exceeds_budget_and_matches_run_policy(self):
         target = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True}
-        cases = (  # 倍率、场数、预算 -> 预计最多场数、精力
-            (tr.SINGLE, 3, 180, 3, 90), (tr.DOUBLE, 3, 180, 3, 180), (tr.DOUBLE, 3, 100, 1, 60),
-            (tr.SINGLE, 3, 100, 3, 90), (tr.DOUBLE, 8, 480, 8, 480), (tr.SINGLE, 1, 0, 1, 30),
-            (tr.DOUBLE, 1, 0, 1, 60), (tr.SINGLE, 8, 45, 1, 30))
-        for rate, runs, budget, count, energy in cases:
+        # 独立入口：倍率、场数、预算 -> 预计最多场数、精力。
+        standalone = ((tr.SINGLE, 3, 180, 3, 90), (tr.DOUBLE, 3, 180, 3, 180), (tr.DOUBLE, 3, 100, 1, 60),
+                      (tr.SINGLE, 3, 100, 3, 90), (tr.DOUBLE, 8, 480, 8, 480), (tr.SINGLE, 1, 0, 1, 30),
+                      (tr.DOUBLE, 1, 0, 1, 60), (tr.SINGLE, 8, 45, 1, 30))
+        # 一键日常不设场数（残留的场数键不起作用），只按预算；授权且预算足够时可超过 3 场。
+        daily = ((tr.SINGLE, 3, 180, 6, 180), (tr.DOUBLE, 3, 180, 3, 180), (tr.DOUBLE, 3, 100, 1, 60),
+                 (tr.SINGLE, 1, 100, 3, 90), (tr.DOUBLE, 1, 480, 8, 480), (tr.SINGLE, 1, 480, 16, 480),
+                 (tr.SINGLE, 3, 0, 1, 30), (tr.DOUBLE, 8, 0, 1, 60), (tr.SINGLE, 8, 45, 1, 30))
+        for is_daily, rate, runs, budget, count, energy in (*((False, *c) for c in standalone),
+                                                             *((True, *c) for c in daily)):
             config = {**target, tr.RATE: rate, tr.RUNS: runs, tr.BUDGET: budget}
-            with self.subTest(rate=rate, runs=runs, budget=budget):
-                plan = tr.estimate(config, daily=True)
+            with self.subTest(daily=is_daily, rate=rate, runs=runs, budget=budget):
+                plan = tr.estimate(config, daily=is_daily)
                 self.assertIsNone(plan.reason)
                 self.assertEqual((plan.max_runs, plan.max_energy), (count, energy))
                 self.assertLessEqual(plan.max_energy, budget or plan.cost)
                 self.assertIn(f'最多 {count} 场、{energy} 精力', plan.text())
                 # 实际策略：精力充足、每场都核对通过时，run_rounds 实际开打的场数与预计一致。
                 self.task.config = dict(config)
-                policy = tr.RunPolicy.read(self.task, daily=True)
+                policy = tr.RunPolicy.read(self.task, daily=is_daily)
                 calls = []
                 def done(*args, receipt, **kwargs):
                     calls.append(receipt)
@@ -629,7 +634,7 @@ class TrainingRunTest(unittest.TestCase):
                     return '模拟结算'
                 with patch.object(tr, 'execute', side_effect=done):
                     tr.run_rounds(policy, self.task, Mock(), Mock(), self.journal, Mock(), lambda: None,
-                                  target=tr.EXERCISE, direct_only=True)
+                                  target=tr.EXERCISE, direct_only=is_daily)
                 self.assertEqual(len(calls), count)
         for rate, energy in ((tr.SINGLE, 30), (tr.DOUBLE, 60)):
             # 独立入口旧配置没有场数和预算键：按单场估计。
@@ -756,12 +761,14 @@ class TrainingRunTest(unittest.TestCase):
         cases = (
             ({tr.TARGET: tr.OFF}, '未启用'), ({tr.ALLOW: False}, '未授权'), ({tr.ALLOW: 'true'}, '未授权'),
             ({tr.RATE: '60'}, '倍率'), ({tr.RATE: 0}, '倍率'), ({tr.TARGET: '重案回顾', '重案回顾': '永恒与瞬息'}, '重案回顾'),
-            ({'日常筹备': '请选择副本'}, '副本'), ({tr.RUNS: 9}, '无效'), ({tr.RUNS: '3'}, '无效'),
-            ({tr.BUDGET: -1}, '无效'), ({tr.BUDGET: 0}, '总精力预算'), ({tr.RATE: tr.DOUBLE, tr.BUDGET: 30}, '低于单场'))
-        for change, reason in cases:
-            with self.subTest(change=change):
-                plan = tr.estimate({**base, **change}, daily=True)
-                self.assertIn(reason, plan.reason)
+            ({'日常筹备': '请选择副本'}, '副本'), ({tr.BUDGET: 481}, '无效'), ({tr.BUDGET: '180'}, '无效'),
+            ({tr.BUDGET: -1}, '无效'), ({tr.RATE: tr.DOUBLE, tr.BUDGET: 30}, '低于单场'),
+            ({'自动历练': False}, '未启用'))
+        standalone = (({tr.RUNS: 9}, '无效'), ({tr.RUNS: '3'}, '无效'), ({tr.BUDGET: 0}, '总精力预算'))
+        for daily, change, reason in (*((True, *c) for c in cases), *((False, *c) for c in standalone)):
+            with self.subTest(daily=daily, change=change):
+                plan = tr.estimate({**base, **change}, daily=daily)
+                self.assertIn(reason, plan.reason or '')
                 self.assertEqual((plan.max_runs, plan.max_energy), (0, 0))
                 self.assertIn('不消耗精力', plan.text())
                 self.assertNotIn('最多', plan.text())
