@@ -415,24 +415,47 @@ def list_pending_records(journal: 'ActionJournal | None' = None) -> list[Pending
 
 
 # ---- 受阻提示定位到具体记录（#143）。只读，不迁移、不改名、不解除任何保护。 ----
-_GLOBAL_KINDS = (DAILY, LEGACY_ESTATE, BLOCKER)
+# 只有报错本身写明了记录文件名，才把那一笔当作原因；否则只说无法确定是哪一笔（复核 #143）。
+_RECORD_FILE = re.compile(r'(?<![A-Za-z0-9_.-])(daily-pending[A-Za-z0-9_.-]*\.json|estate-pending\.txt)'
+                          r'(?![A-Za-z0-9_.-])')
+# 已有记录阻止了任务，但报错没写文件名的拦截点（见 tests/test_pending_records.py 的 RAISE_SITES）。
+_BLOCK_PHRASES = ('待核验记录无法读取', '地产待核验记录存在', '上次领取结果未核实', '存在待核验记录', '有待核验记录')
+# 本次提交后结果不明、刚保留了记录。
+_KEPT_PHRASES = ('与本次回执不匹配', '缺少核验证据')
+BLOCKED, KEPT = 'blocked', 'kept'
+
+
+@dataclass(frozen=True)
+class BlockInfo:
+    kind: str  # BLOCKED、KEPT，或空串（与待核验记录无关）
+    file_name: str | None = None  # 报错写明的记录文件名
+
+
+def classify_block(message) -> BlockInfo:
+    """按各拦截点实际写出的报错判断：已有记录阻止（能否认出是哪个文件）、本次刚保留记录，或无关。"""
+    if not isinstance(message, str) or not message:
+        return BlockInfo('')
+    named = _RECORD_FILE.search(message)
+    if named:
+        return BlockInfo(BLOCKED, named.group(1))
+    if ('结果不明' in message and '保留' in message) or any(word in message for word in _KEPT_PHRASES):
+        return BlockInfo(KEPT)
+    if any(word in message for word in _BLOCK_PHRASES):
+        return BlockInfo(BLOCKED)
+    return BlockInfo('')
 
 
 def is_pending_block(message) -> bool:
-    """任务是否因待核验记录受阻。只看各拦截点实际写出的提示文字。"""
-    return isinstance(message, str) and any(word in message for word in ('待核验', '未核验', '待核文件', 'estate-pending'))
+    """任务是否因待核验记录停止（已有记录阻止，或本次结果不明而保留了记录）。"""
+    return bool(classify_block(message).kind)
 
 
 def blocking_records(message: str, records: list[PendingRecord]) -> list[PendingRecord]:
-    """找出提示所指的那几笔记录：先按提示里写明的记录文件名匹配；提示没写文件名时，
-    给出阻止所有任务的记录（日常、地产、保护记录），这些都没有时给出全部记录。"""
-    text = message or ''
-    named = [record for record in records
-             if record.file_name and re.search(r'(?<![A-Za-z0-9_.-])' + re.escape(record.file_name)
-                                               + r'(?![A-Za-z0-9_.-])', text)]
-    if named:
-        return named
-    return [record for record in records if record.kind in _GLOBAL_KINDS] or list(records)
+    """报错写明的那一笔记录。报错没写文件名，或写明的文件已不在列表里时返回空，不拿别的记录顶替。"""
+    found = classify_block(message)
+    if found.kind != BLOCKED or not found.file_name:
+        return []
+    return [record for record in records if record.file_name == found.file_name]
 
 
 def read_error_text(error: BaseException) -> str:
@@ -442,14 +465,6 @@ def read_error_text(error: BaseException) -> str:
                 '是否被其他程序或杀毒软件占用，处理后刷新。记录保持原样，保护仍有效。')
     return (f'无法读取待核验记录（{type(error).__name__}）：请从默认日常记录查看。'
             '记录保持原样，保护仍有效。')
-
-
-def pending_status(journal: 'ActionJournal | None' = None) -> tuple[list[PendingRecord], str]:
-    """(记录, 读取错误)。读不出时返回可操作的说明，调用方不得把它显示为零笔。"""
-    try:
-        return list_pending_records(journal), ''
-    except (OSError, ValueError) as error:
-        return [], read_error_text(error)
 
 
 def _blocker_snapshot(path: Path) -> PendingRecord:

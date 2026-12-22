@@ -1712,9 +1712,17 @@ class PendingRecordsOffscreenTests(Fixture):
                 seen['gave_up'] = True
                 box.done(QMessageBox.StandardButton.No)
 
-        QTimer.singleShot(50, answer)
-        QTimer.singleShot(5000, give_up)
-        dialog.archive_button.click()
+        # 用 QTimer 对象并在点击返回后停掉：单次定时器留到后面会去答别的用例的确认框（复核 #143）。
+        timers = [QTimer(), QTimer()]
+        for timer, delay, slot in zip(timers, (50, 5000), (answer, give_up)):
+            timer.setSingleShot(True)
+            timer.timeout.connect(slot)
+            timer.start(delay)
+        try:
+            dialog.archive_button.click()
+        finally:
+            for timer in timers:
+                timer.stop()
         self.assertNotIn('gave_up', seen)
         self.assertTrue(seen.get('box'), '没有找到由管理窗口持有的确认框')
         self.assertEqual(seen['default'], QMessageBox.StandardButton.No)
@@ -1998,16 +2006,20 @@ class BlockedRecordTests(Fixture):
             records = list_pending_records(self.journal)
         self.assertEqual([r.kind for r in blocking(message, records)], [BLOCKER])
 
-    def test_unknown_block_falls_back_to_globally_blocking_records_only(self):
+    def test_block_that_names_no_file_points_to_no_record(self):
+        # 复核 #143：报错没写明记录文件时，不能把任何一笔（例如无关的咖啡记录）当成原因。
         blocking = api(self, 'blocking_records')
         self.write_all()
         records = list_pending_records(self.journal)
-        found = blocking('有待核验记录或已超时，不再等待', records)
-        self.assertEqual(sorted(r.kind for r in found), sorted([DAILY, LEGACY_ESTATE]))
-        # 只剩作用域记录时也要给出记录，不显示为零笔。
         scoped = [r for r in records if r.kind in (COFFEE, VINE_SHOP)]
-        self.assertEqual(blocking('有待核验记录或已超时，不再等待', scoped), scoped)
-        self.assertEqual(blocking('有待核验记录', []), [])
+        for message in ('有待核验记录或已超时，不再等待', '红藤升级结果不明，已停止并保留记录，不重试',
+                        '已核验出售，未核验替换商品买入', '上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。'):
+            with self.subTest(message):
+                self.assertEqual(blocking(message, records), [])
+                self.assertEqual(blocking(message, scoped), [])
+        # 文件名只按完整名字匹配：daily-pending.json 不会命中 daily-pending-coffee.json。
+        self.assertEqual([r.kind for r in blocking('待核文件=configs/daily-pending.json（非日志）', records)], [DAILY])
+        self.assertEqual(blocking('待核文件=configs/daily-pending.json', scoped), [])
 
     def test_short_reason_names_task_action_time_without_private_text(self):
         self.write_all()
@@ -2022,20 +2034,93 @@ class BlockedRecordTests(Fixture):
                     self.assertNotIn(secret, text)
                 self.assertLessEqual(len(text), 80)
 
-    def test_status_reports_read_failure_instead_of_zero_records(self):
-        status = api(self, 'pending_status')
-        self.write_all()
-        records, error = status(self.journal)
-        self.assertEqual((len(records), error), (4, ''))
-        with patch.object(_journal_module, 'list_pending_records', side_effect=PermissionError('denied')):
-            records, error = status(self.journal)
-        self.assertEqual(records, [])
-        self.assertIn('PermissionError', error)
-        self.assertIn('权限', error)
-        self.assertIn('保护仍有效', error)
-        records, error = status(self.journal.coffee_reward())
-        self.assertEqual(records, [])
-        self.assertTrue(error)
+    def test_read_error_text_is_actionable(self):
+        text = api(self, 'read_error_text')
+        error = text(PermissionError('denied'))
+        for word in ('PermissionError', '权限', '保护仍有效'):
+            self.assertIn(word, error)
+        self.assertIn('保护仍有效', text(ValueError('scoped')))
+
+
+# 各拦截点实际抛出的报错（原文照抄，测试会核对仍在源码里），以及受阻提示应当怎样处理。
+# blocked：已有记录阻止了任务；按报错里的记录文件名直达那一笔，报错没写文件名时只说无法确定是哪一笔。
+# kept：本次提交后结果不明、记录刚保留；只提示去哪里找，不引导归档。
+# 空：与待核验记录无关，或是运行中的内部保护（没有记录能对应），不弹提示。
+RAISE_SITES = [
+    ('src/child_session_runtime.py', '上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。', 'blocked'),
+    ('src/estate_live.py', '上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。', 'blocked'),
+    ('src/child_session_runtime.py', '上一笔提交尚未核验，未点击。', ''),
+    ('src/daily_flow/actions.py', '上一笔提交尚未核验，禁止新的输入。', ''),
+    ('src/daily_flow/actions.py', '非法待核验续步', ''),
+    ('src/estate_local.py', '上一笔结果不明，禁止重复提交。', ''),
+    ('src/game_start.py', '无法核验白银之城官方启动器的签名，未启动。请从官方入口打开游戏后重试。', ''),
+    ('src/game_start.py', '未找到可核验的官方启动入口。请先从官方启动器进入游戏一次，助手会连接现有窗口。', ''),
+    ('src/daily_flow/modules/coffee_reward.py', '咖啡工坊领奖记录缺失，未提交', ''),
+    ('src/daily_flow/modules/coffee_reward.py', '咖啡工坊领奖结果不明，保留待核验记录，不重试', 'kept'),
+    ('src/daily_flow/modules/riding_reward.py', '骑术领奖记录缺失，未提交', ''),
+    ('src/daily_flow/modules/riding_reward.py', '骑术领奖结果不明，已保留记录，不重试', 'kept'),
+    ('src/daily_flow/modules/vine_reward.py', '红藤领奖记录缺失，未提交', ''),
+    ('src/daily_flow/modules/vine_shop.py', '红藤升级记录缺失，未提交', ''),
+    ('src/daily_flow/modules/vine_shop.py', '红藤升级结果不明，已停止并保留记录，不重试', 'kept'),
+    ('src/daily_flow/modules/vine_shop.py', '已核验出售，替换商品变更，未购买', ''),
+    ('src/daily_flow/modules/vine_shop.py', '已核验出售，未核验替换商品买入', ''),
+    ('src/daily_flow/modules/vine_sale.py', '无法记录出售，未提交', ''),
+    ('src/daily_flow/modules/vine_sale.py', '出售派发边界未记录', ''),
+    ('src/daily_flow/modules/reward_cycle.py', '领取记录缺失', ''),
+    ('src/daily_flow/modules/pc_cycle.py', '存在待核验记录，未补按 Esc', 'blocked'),
+    ('src/daily_flow/modules/pc_cycle.py', '漫游状态冲突或存在待核验记录，已停止', 'blocked'),
+    ('src/daily_flow/modules/training_run.py', '未取得领取记录', ''),
+    ('src/daily_flow/modules/training_run.py', '单倍提交后出现双倍标记，需人工核对', ''),
+    ('src/daily_flow/modules/combat.py', '缺少已核验的预警模板：', ''),
+    ('src/tasks/DailyUnifiedTask.py', '有待核验记录或已超时，不再等待', 'blocked'),
+    ('src/daily_flow/journal.py', '待核验记录无法读取，保留原记录并停止输入。', 'blocked'),
+    ('src/daily_flow/journal.py', '地产待核验记录存在', 'blocked'),
+    ('src/daily_flow/journal.py', '本次弹层关闭权限无效', ''),
+    ('src/daily_flow/journal.py', '待核验记录与本次回执不匹配，保留原记录。', 'kept'),
+    ('src/daily_flow/journal.py', '缺少核验证据，不能清除待核验记录。', 'kept'),
+]
+
+
+class RaiseSiteTests(Fixture):
+    def test_every_raise_site_message_is_classified(self):
+        classify = api(self, 'classify_block')
+        root = Path(__file__).resolve().parents[1]
+        for path, message, kind in RAISE_SITES:
+            with self.subTest(message):
+                self.assertIn(message, (root / path).read_text(encoding='utf8'), f'{path} 已不再写这句')
+                found = classify(message)
+                self.assertEqual(found.kind, kind)
+                self.assertIsNone(found.file_name)  # 这些报错都没写明记录文件
+                self.assertEqual(api(self, 'is_pending_block')(message), bool(kind))
+
+    def test_composed_uncertain_messages(self):
+        classify = api(self, 'classify_block')
+        from src.daily_flow.modules.vine_reward import RewardUncertain
+        message = str(RewardUncertain('回执与预期不符', '。此前已核验领取 1/3'))
+        self.assertEqual(classify(message).kind, 'kept')
+        for text in ('', None, 'Stopped', '游戏窗口失去焦点，已停止', '超过总超时，禁止新的输入。'):
+            self.assertEqual(classify(text).kind, '')
+
+    def test_assert_clear_messages_identify_their_file(self):
+        classify = api(self, 'classify_block')
+        cases = {
+            'daily-pending.json': (lambda: self.write('daily-pending.json', daily_record()), self.journal),
+            'daily-pending-coffee.json': (lambda: self.write('daily-pending-coffee.json', coffee_record()),
+                                          self.journal.coffee_reward()),
+            'daily-pending-vine-shop.json': (lambda: self.write('daily-pending-vine-shop.json', vine_record()),
+                                             self.journal.vine_shop()),
+            'estate-pending.txt': (lambda: self.write('estate-pending.txt', '2026-12-18 08:30:00 可获得奖励'.encode()),
+                                   self.journal),
+        }
+        for name, (writer, scope) in cases.items():
+            with self.subTest(name):
+                for file in list(self.dir.iterdir()):
+                    file.unlink()
+                writer()
+                with self.assertRaises(PendingOperationError) as caught:
+                    scope.assert_clear()
+                found = classify(str(caught.exception))
+                self.assertEqual((found.kind, found.file_name), ('blocked', name))
 
 
 class ReceiptRuleTests(Fixture):
@@ -2183,8 +2268,12 @@ class RecoveryOffscreenTests(Fixture):
                 seen['text'] = boxes[0].text()
                 boxes[0].button(button).click()
 
-        QTimer.singleShot(50, answer)
-        self.addCleanup(self.settle)  # 没弹框时也要等定时器走完，免得它去点下一个用例的确认框
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(answer)
+        timer.start(50)
+        seen['timer'] = timer
+        self.addCleanup(timer.stop)  # 没弹框时也停掉，免得它去点下一个用例的确认框
         return seen
 
     def settle(self):
@@ -2237,6 +2326,89 @@ class RecoveryOffscreenTests(Fixture):
         self.assertFalse(self.archived())
         self.assertIn('已变化', self.prompt_text(prompt))
 
+    def assert_view_all_only(self, prompt, before):
+        self.assertIsNone(prompt.target)
+        self.assertEqual(set(self.buttons(prompt)), {'查看全部记录', '取消'})
+        self.buttons(prompt)['查看全部记录'].click()
+        manager = self.overview()._manager
+        self.assertIsNone(manager.selected())  # 不预选任何一笔
+        self.assertFalse(manager.archive_button.isEnabled())
+        self.assertEqual(manager.list.count(), len(list_pending_records(self.journal)))
+        self.assertEqual(self.tree(), before)
+
+    def test_kept_record_after_submit_names_no_cause_and_offers_no_archive(self):
+        # 复核 #143 的复现：红藤商店结果不明时，不能把无关的咖啡 20 行程记录当成原因并提供归档。
+        self.write('daily-pending-coffee.json', coffee_record())
+        self.write('daily-pending-vine-shop.json', vine_record())
+        before = self.tree()
+        prompt = self.prompt('红藤升级结果不明，已停止并保留记录，不重试')
+        text = self.prompt_text(prompt)
+        self.assertNotIn('咖啡', text)
+        self.assertIn('已保留', text)
+        self.assertIn('先在游戏内核对', text)
+        self.assert_view_all_only(prompt, before)
+
+    def test_block_without_file_name_says_record_cannot_be_determined(self):
+        self.write('daily-pending-coffee.json', coffee_record())
+        before = self.tree()
+        prompt = self.prompt('有待核验记录或已超时，不再等待')
+        self.assertIn('无法确定', self.prompt_text(prompt))
+        self.assertNotIn('咖啡', self.prompt_text(prompt))
+        self.assert_view_all_only(prompt, before)
+
+    def test_named_record_that_is_gone_is_not_replaced_by_another(self):
+        self.write('daily-pending-coffee.json', coffee_record())
+        before = self.tree()
+        prompt = self.prompt('存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（待核文件=configs/daily-pending.json）。')
+        self.assertIn('没有找到', self.prompt_text(prompt))
+        self.assertIn('daily-pending.json', self.prompt_text(prompt))
+        self.assert_view_all_only(prompt, before)
+
+    def test_unidentified_block_with_nothing_pending_shows_no_prompt(self):
+        show = api(self, 'show_blocked_prompt', self.overview())
+        self.assertIsNone(show('有待核验记录或已超时，不再等待', self.journal, self.leases))
+        self.assertIsNone(show('游戏窗口失去焦点', self.journal, self.leases))
+        self.write('daily-pending-coffee.json', coffee_record())
+        for unrelated in ('游戏窗口失去焦点', '已核验出售，未核验替换商品买入', '上一笔提交尚未核验，禁止新的输入。'):
+            self.assertIsNone(show(unrelated, self.journal, self.leases), unrelated)  # 有记录也不借题提示
+        (self.dir / 'daily-pending-coffee.json').unlink()
+        # 读不出时仍要提示，不当作没有记录。
+        overview = self.overview()
+        with patch.dict(overview.__dict__, {'list_pending_records': lambda *_a, **_k: (_ for _ in ()).throw(
+                PermissionError('denied'))}):
+            prompt = self.prompt('有待核验记录或已超时，不再等待')
+        self.assertIn('无法读取', self.prompt_text(prompt))
+
+    def test_notification_during_confirmation_is_shown_afterwards(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        self.write_scoped()
+        overview = self.overview()
+        prompt = self.prompt(self.message(self.journal.coffee_reward()))
+        vine_message = self.message(self.journal.vine_shop())
+        during = {}
+
+        def notify_then_answer():
+            during['kept'] = overview.show_blocked_prompt(vine_message, self.journal, self.leases) is prompt
+            boxes = [w for w in QApplication.topLevelWidgets() if isinstance(w, QMessageBox) and w.isVisible()]
+            boxes[0].button(QMessageBox.StandardButton.No).click()
+
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(notify_then_answer)
+        timer.start(50)
+        try:
+            self.buttons(prompt)['我已核对，归档此笔'].click()
+        finally:
+            timer.stop()
+        self.assertTrue(during['kept'])  # 确认期间不替换正在用的提示
+        self.settle()
+        latest = overview._prompt
+        self.assertIsNotNone(latest)
+        self.assertIsNot(latest, prompt)
+        self.assertEqual(latest.target.kind, VINE_SHOP)  # 确认结束后补上最新的一条
+        self.assertTrue((self.dir / 'daily-pending-coffee.json').exists())
+
     def test_refused_archive_keeps_prompt_and_record_while_task_runs(self):
         from PySide6.QtWidgets import QMessageBox
         self.write_scoped()
@@ -2275,7 +2447,7 @@ class RecoveryOffscreenTests(Fixture):
             self.assertIn('无法读取', text)
             self.assertIn('权限', text)
             self.assertNotIn('0 笔', text)
-            self.assertFalse(self.buttons(prompt)['我已核对，归档此笔'].isEnabled())
+            self.assertEqual(set(self.buttons(prompt)), {'查看全部记录', '取消'})  # 读不出时不提供归档
             dialog = self.dialog()
             self.assertNotIn('没有待核验记录', dialog.detail.text())
             self.assertIn('无法读取', dialog.detail.text())

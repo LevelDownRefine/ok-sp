@@ -1,24 +1,21 @@
 # 交接
 
 - 记录时间：2026-12-22
-- 分支与核对过的提交：feat/pending-recovery-143，基于 origin/main 146baf7
-- 一行状态：受阻提示直达该笔记录、主界面常驻入口、读取失败不显示为零笔、总览逐笔链接已完成；离屏界面与临时目录测试通过；未在 Windows 实机或实际 ok-script 主窗口里看过
-- 下一步具体动作：维护者在 Windows 便携包里放一份脱敏的咖啡待核记录，启动后确认左侧「待核验记录」页、运行咖啡（领取次数 > 0）时的受阻提示三个按钮，截一张脱敏界面图贴到卡上
+- 分支与核对过的提交：feat/pending-recovery-143，已变基到 origin/main 9bde7f3（含 #142）；首个提交 6ea3453 变基后为 b2cd279，其后为独立复核的修复提交
+- 一行状态：受阻提示、常驻入口、读取失败不显示为零笔已完成；独立复核的必改项（报错没写明记录时拿无关记录当原因并允许归档）已修；离屏和临时目录测试通过，未在 Windows 实机看过
+- 下一步具体动作：维护者在 Windows 便携包里放一份脱敏的咖啡待核记录，启动后确认左侧「待核验记录」页，以及运行咖啡（领取次数 > 0）时受阻提示的三个按钮，截一张脱敏界面图贴到卡上
 - 阻塞或待维护者决定：
-  - 历练领奖或续战结果不明属于日常记录，仍阻止一键日常整轮。卡面要求「关联不明仍保护」，本卡没有放宽；若要只锁历练，需要维护者先确认历练记录与其他模块互不影响，再改作用域（会动 training_run.py，与 #142 冲突）
-  - 「有可靠回执的只读确认」：现有规则仍是 confirm(同一 token + 非空证据)。目前没有模块在新一轮启动时只读复核上一轮的记录；逐模块补只读复核需要各页面实机素材，未做
-- 已做改动（含未提交）：
-  - journal.py：PendingRecord.short_reason；is_pending_block、blocking_records（按提示里的记录文件名找那一笔，找不到时只给全局阻止的记录）、pending_status / read_error_text（读不出时给可操作说明）
-  - overview.py：BlockedPrompt + show_blocked_prompt（查看详情 / 我已核对，归档此笔 / 取消；归档仍走管理窗口的二次确认，且文件名和内容摘要须与提示时一致）；PendingPage 常驻页；pending_count 读不出返回 None 并显示「无法读取」入口；管理窗口读不出时不再写「没有记录」；归档后立即刷新常驻页；一键日常受阻总览给出逐笔链接
-  - preview.py：主窗口 add_page 加「待核验记录」页（run 分区，alert 图标）；订阅 communicate.notification，任务因待核验记录报错停止时经 Qt 队列弹出受阻提示
-  - 未改 src/tasks/*、training_run.py、daily_result_view、各玩法执行器
-- 已核实结论与证据路径：
-  - 作用域拦截已在 main 上成立（咖啡记录不阻止 journal.has_pending，红藤商店记录只锁本局购物），本卡加了回归测试
-  - 作用域 journal（coffee_reward()/vine_shop()）不读日常记录；任务入口另有全局 assert_clear，所以日常记录仍阻止所有任务
-- 跑过的检查与结果：
-  - tests.test_pending_records 109 项通过（两个环境）；venv-ok 全量 1792 项通过（跳过 108）；普通 venv 全量 1787 项通过（跳过 162）
-  - 反向对照：新测试放到 origin/main 源码上 21 项失败，全部是 AssertionError；ReceiptRuleTests 两项在 main 上也通过（回归保护）
-  - 13 个故意改坏全部被拦下（跳过内容摘要核对、取消即归档、不选中目标、失败报成功、归档后不刷新、读错当零笔、提示静默、回退含作用域记录、任何报错都弹、忽略 error 标志等）
-- 待验证的假设：ok-script 实际主窗口的 add_page 分区名 'run' 和图标 'alert' 在 Windows 上显示正常；communicate.notification 的 error 参数在任务异常时为 True（按 3.0.26 TaskExecutor 源码）
-- 值得保留的失败尝试：离屏截图在 WSL 缺中文字体，只能当布局参考，不能当证据
+  - 历练领奖或续战结果不明属于日常记录，仍阻止一键日常整轮（关联不明，按卡面保持保护）。若要只锁历练，需维护者确认后改作用域（会动 training_run.py）
+  - 「有可靠回执的只读确认」：沿用 confirm（同一 token + 非空证据）。各模块在新一轮启动时只读复核上一轮记录尚未实现，需要各页面的实机素材
+- 已做改动：
+  - journal.py：classify_block 把报错分为三类：已有记录阻止（报错写明记录文件时带文件名）、本次结果不明已保留记录、无关。blocking_records 只认报错写明的那个文件，不再回退到别的记录。新增 PendingRecord.short_reason、read_error_text；删除未用的 pending_status
+  - overview.py：受阻提示只在报错写明记录文件、且该记录仍在时，才显示原因和「查看详情 / 我已核对，归档此笔 / 取消」。其余情况（认不出是哪一笔、刚保留、所指记录已不在、读不出）只给「查看全部记录 / 取消」，打开管理窗口时不预选任何一笔。刚保留的记录提示先在游戏内核对，不引导归档。无关报错不弹提示；认不出是哪一笔且确实没有记录时也不弹。确认归档期间到达的通知排队，确认结束后显示
+  - preview.py：左侧「待核验记录」页（run 分区，alert 图标）；订阅 communicate.notification，经 Qt 队列弹出提示
+  - 未改 src/tasks/*、training_run.py、daily_result_view、各玩法执行器及其报错文字
+- 已核实结论：
+  - 各拦截点的报错逐条列在 tests/test_pending_records.py 的 RAISE_SITES（测试会核对原文仍在源码中），并写明预期处理
+  - 「上一笔提交尚未核验…」「已核验出售，未核验替换商品买入」是运行中的内部保护，没有记录能对应，不弹提示
+- 跑过的检查与结果：见 PR 说明（测试只用 ~/ok-sp-dev/bin/oktest 在限内存容器里跑）
+- 待验证的假设：Windows 上 add_page 的 'run' 分区和 'alert' 图标显示正常；任务异常时 communicate.notification 的 error 参数为 True（依据 ok-script 3.0.26 的 TaskExecutor 源码）
+- 值得保留的失败尝试：离屏截图在 WSL 缺中文字体，只能当布局参考
 - 等待的实机反馈：见下一步
