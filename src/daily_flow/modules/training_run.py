@@ -239,6 +239,8 @@ class RunPolicy:
     runs: int
     budget: int | None
     reserve: int = 0  # 每场扣费后须保留的精力；0 与原行为相同
+    # 结算页读不到余额。一键日常只按实际余额续战，因此不在结算页原地续战，每场退回入口核实。
+    verify_each: bool = field(default=False, compare=False)
 
     @classmethod
     def read(cls, task, *, daily=False):
@@ -252,8 +254,8 @@ class RunPolicy:
                 raise TrainingSkip('本轮精力预算设置无效')
             reserve = cls._reserve(task)
             if not budget:
-                return cls(fee, 1, fee, reserve)
-            return cls(fee, max(1, budget // fee) if fee else 1, budget, reserve)
+                return cls(fee, 1, fee, reserve, True)
+            return cls(fee, max(1, budget // fee) if fee else 1, budget, reserve, True)
         runs = task.config.get(RUNS, 1)
         budget = task.config.get(BUDGET, 0)
         if type(runs) is not int or not 1 <= runs <= 8 or type(budget) is not int or not 0 <= budget <= 480:
@@ -1267,7 +1269,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     except Exception:
         journal.mark_uncertain(token, f'{label}领取结果未明，不重试')
         raise
-    # 结算页读不到余额：预留生效时不凭预计值原地续战，退回入口核实后再进。
+    # 结算页读不到余额：预留生效或一键日常时不凭预计值原地续战，退回入口核实后再进。
     if retry_next and not reserve and baseline-limit >= limit and result.retry_point and result.retry_label_cost == 30:
         check_budget()
         journal.assert_clear()
@@ -1459,7 +1461,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                                   direct_only=direct_only, expected_energy=expected, turn_probe=turn_probe,
                                   from_restart=from_restart,
                                   retry_next=bool(index+1 < policy.runs and policy.allows(index+1)
-                                                  and not policy.reserve),
+                                                  and not policy.reserve and not policy.verify_each),
                                   reserve=policy.reserve, on_entry=on_entry)
             except TrainingSkip as error:
                 if not index or current.entered or current.submitted:

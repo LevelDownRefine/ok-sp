@@ -255,6 +255,34 @@ class ReserveRunTests(unittest.TestCase):
         self.assertEqual(self.moves.count('training_retry'), 2)
         self.assertEqual(self.moves.count('training_enter'), 1)
 
+    def test_daily_never_uses_retry_button_even_without_reserve(self):
+        # #151 维护者审查：结算页读不到实际余额，一键日常预留 0 也不点「再来一次」，每场退回入口核实后再进。
+        for rate, budget, balance, count in ((tr.SINGLE, 150, 240, 5), (tr.DOUBLE, 240, 240, 4)):
+            with self.subTest(rate=rate):
+                result, receipt = self.chain(True, rate, 0, balance, outcome='retry', budget=budget)
+                self.assertEqual(self.moves.count('training_retry'), 0)
+                self.assertEqual(self.moves.count('training_result'), count)
+                self.assertEqual(self.moves.count('training_enter'), count)
+                self.assertEqual(self.moves.count('training_confirm'), count)
+                self.assertGreater(count, 3)
+                self.assertFalse(any(r.restarted for r in receipt.rounds))
+                self.assertFalse(self.journal.has_pending())
+
+    def test_daily_retry_button_with_low_or_unread_balance_does_not_start_another_round(self):
+        # 预计余额 105，入场页实际低于单场费用、低于预计、高于预计或读不到：不续战、不入场。
+        self.addCleanup(setattr, self, 'reentry', None)
+        for seen in (0, 29, 75, 106, None):
+            with self.subTest(seen=seen):
+                self.reentry = (seen,)
+                result, receipt = self.chain(True, tr.SINGLE, 0, 135, outcome='retry', budget=120)
+                self.assertEqual(self.moves.count('training_retry'), 0)
+                self.assertEqual(self.moves.count('training_enter'), 1)
+                self.assertEqual(self.moves.count('combat'), 1)
+                self.assertEqual(self.moves.count('training_confirm'), 1)
+                self.assertIn('扣减不符', result)
+                self.assertFalse(getattr(receipt, 'limit_reached', False))  # 读数不符不算正常到达上限
+                self.assertFalse(self.journal.has_pending())
+
     def test_unexpected_balance_between_rounds_stops_without_resubmitting(self):
         # 上场没有按预期扣减（或期间余额变化）：下一场入场前读数与预计不符，不入场、不重复提交。
         for daily in (False, True):

@@ -69,8 +69,10 @@ class TrainingRunTest(unittest.TestCase):
         def keys(buttons, seconds, guard):
             guard()
             self.moves.append(buttons[0])
+            # reentry：结算退出后，入场页实际读到的余额（可为 None），用来模拟与预计值不同。
+            seen = self.reentry[0] if getattr(self, 'reentry', None) and 'training_result' in self.moves else energy
             state[0] = {'gate_walk': tr.Scene('open_prompt'),
-                        'open_prompt': tr.replace(self.first, energy=energy) if policy else self.first,
+                        'open_prompt': tr.replace(self.first, energy=seen) if policy else self.first,
                         'reward_walk': tr.Scene('reward_prompt'),
                         'reward_prompt': one() if initial == 'single' else two()
                         }[state[0].page]
@@ -359,7 +361,7 @@ class TrainingRunTest(unittest.TestCase):
         self.task.config.update({tr.RUNS:3,tr.BUDGET:180})
         receipt=tr.TrainingReceipt()
         self.play(tr.Scene('list',(872,458),240),'retry',
-                  policy=tr.RunPolicy.read(self.task,daily=True),receipt=receipt)
+                  policy=tr.RunPolicy.read(self.task),receipt=receipt)
         self.assertEqual(self.moves.count('training_enter'),1)
         self.assertEqual(self.moves.count('training_retry'),2)
         self.assertEqual(self.moves.count('training_confirm'),3)
@@ -375,7 +377,7 @@ class TrainingRunTest(unittest.TestCase):
                 self.task.config.update({tr.RUNS:3,tr.BUDGET:limit})
                 receipt=tr.TrainingReceipt()
                 self.play(tr.Scene('list',(872,458),240),mode,
-                          policy=tr.RunPolicy.read(self.task,daily=True),receipt=receipt)
+                          policy=tr.RunPolicy.read(self.task),receipt=receipt)
                 self.assertEqual(self.moves.count('training_retry'),expected_restart)
                 self.assertEqual(self.moves.count('training_confirm'),1)
                 self.assertFalse(self.journal.has_pending())
@@ -386,7 +388,7 @@ class TrainingRunTest(unittest.TestCase):
         self.task.sleep=lambda dt: now.__setitem__(0,now[0]+dt)
         with patch.object(tr,'monotonic',side_effect=lambda:now[0]), self.assertRaisesRegex(RuntimeError,'未重复点击'):
             self.play(tr.Scene('list',(872,458),240),'retry_uncertain',
-                      policy=tr.RunPolicy.read(self.task,daily=True),receipt=tr.TrainingReceipt())
+                      policy=tr.RunPolicy.read(self.task),receipt=tr.TrainingReceipt())
         self.assertEqual(self.moves.count('training_retry'),1)
         self.assertTrue(self.journal.has_pending())
 

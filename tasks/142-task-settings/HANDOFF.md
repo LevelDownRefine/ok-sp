@@ -13,6 +13,7 @@
   - src/task_settings.py：arrange 排版；load 在 OK 加载前按原始 json 迁移并原子写回，出错按 fail_safe（一键日常关闭授权）写回；「高级设置」加载、保存、重置都不落盘，每次打开收起；install 补悬停提示与 ▸/▾。
   - training_run.migrate_daily：有场数键才按旧版折算；「不刷」同时关闭授权；缺开关又缺场数键时开关和授权都关。
   - training_run.LimitReached：核实余额后的预留拒绝记 limit_reached。
+  - 一键日常不在结算页点「再来一次」（RunPolicy.verify_each，#151 维护者审查）：每场退回入口核实余额；独立历练不变。
   - 注册（MANUAL_TASKS、resolve_task_args）、默认值、一键日常不设场数，见前次提交。
 - 已核实结论与证据路径：tests/test_task_settings.py（含中断、出错、删开关键、高级设置不落盘）、tests/test_daily_training_budget.py、tests/test_combat_defaults.py。
 - 跑过的检查与结果：两套 venv 全量 unittest 通过；负对照 120 项断言失败；首批 25 个变异与审查修复的 8 个变异全部被杀；审查脚本用例 A/B/C 均不再复现。
