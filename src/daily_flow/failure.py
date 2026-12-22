@@ -3,7 +3,7 @@
 只解释已有结果、异常类型和已知固定原文，不读画面、不发送输入、不改任务流程。
 认不出的原因写「原因未确定」，不猜测；没有证据表明已发出的操作不写成已提交。
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import re
 from unicodedata import normalize
@@ -176,10 +176,11 @@ class Failure:
     record: str | None = None  # 待核验记录文件名（不含路径）
     pending: bool = False
     also: str = ''           # 首行之外还需先核对的项目
+    notice: str = ''         # 已经留档、不能再核对的旧结果
 
     @property
     def quiet(self) -> bool:
-        return self.kind in QUIET_KINDS
+        return self.kind in QUIET_KINDS and not self.pending and not self.notice  # 另有需核验的项目时仍要提示
 
     def brief(self) -> str:
         extra = f'（{self.retries}）' if self.retries else ''
@@ -192,13 +193,15 @@ class Failure:
         return f'{place}｜{self.brief()}{also}｜建议：{self.suggestion()}'
 
     def suggestion(self) -> str:
+        if self.notice and self.kind in QUIET_KINDS and not self.pending:
+            return self.notice
         return self.action or _ACTIONS[self.kind]
 
     def lines(self) -> list[str]:
         rows = [('状态', self.kind.value), ('停在', redact(self.step, 60) or '未确定'), ('原因', redact(self.reason, DETAIL_LIMIT)),
                 ('首次原因', redact(self.first, DETAIL_LIMIT)), ('次数', self.retries),
                 ('另需先核对', redact(self.also, DETAIL_LIMIT)),
-                ('待核验记录', self.record or ''), ('建议', self.suggestion())]
+                ('待核验记录', self.record or ''), ('留档', self.notice), ('建议', self.suggestion())]
         return [f'{name}：{value}' for name, value in rows if value]
 
     def report(self) -> str:
@@ -272,7 +275,9 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
      '停在大世界或主菜单后再启动'),
     # 咖啡工坊与活动导航
     (r'未确认活动画面，停止操作', _U, '启动后未认出活动画面', _COFFEE_START),
-    (r'「(?P<step>.{1,40})」后未确认活动画面，已停止', _U, '未认出活动画面', ''),
+    (r'(?:当前选牌失败：|新回合未就绪：)?「(?P<step>.{1,40})」后未确认活动画面，已停止', _U, '未认出活动画面', ''),
+    (r'「(?P<step>.{1,40})」后未确认活动画面（结算页未退出：(?P<why>.+)），已停止', _U, '结算页没有退出：{why}',
+     '在游戏内处理完结算页，再决定是否继续'),
     (r'未找到活动交互提示，已停止前进', _U, None, '走到咖啡机前出现交互提示后再启动'),
     (r'(?P<head>已核验领取 \d+/\d+)，未确认重新挑战，停止', _U, '未认出「重新挑战」，{head}', ''),
     (r'未确认咖啡到账后的结算页，停止续局', _U, None, ''),
@@ -280,6 +285,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'未确认「理论与实践」已解锁', _U, None, ''),
     (r'(?P<step>.{1,20})后未确认下一步，已停止导航', _O, '等待下一页面超时', ''),
     (r'「(?P<step>.{1,40})」后界面未变化，已停止', _O, '已点击，但画面在时限内没有变化', ''),
+    (r'「(?P<step>.{1,40})」后界面未变化（已点但未换页，重试 (?P<n>\d+) 次），已停止', _O, '已点击，但没有换页', ''),
     (r'咖啡工坊：等待「(?P<step>.{1,20})」状态变化超时', _O, '画面在时限内没有变化', ''),
     (r'等待活动状态变化超时', _O, None, ''),
     (r'当前订单已超时，停止配料', _O, None, '在游戏内处理完这一单，再决定是否继续'),
@@ -305,12 +311,160 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'到达结算页，未领取。本轮核验消耗 0 点空闲行程', Kind.FINISHED, '到达结算页，未领奖', ''),
     (r'已到末关「理论与实践」结算，未领奖(?:，成绩未确认)?', Kind.FINISHED, None, ''),
     (r'未发现已解锁且未通关的关卡，停止营业', Kind.FINISHED, None, ''),
+    # 窗口绑定、截图尺寸和鼠标
+    (r'从大世界或主菜单开始需先选择领取倍率并允许消耗精力领奖', _N, '未开启「允许消耗精力领奖」，或没有选择领取倍率', SETTINGS),
+    (r'游戏权限高于助手，未发送输入。请退出助手后以管理员身份运行', _N, '游戏权限高于助手', '退出助手，再以管理员身份运行'),
+    (r'(?P<why>客户区.{1,60})。未发送输入，也未改变分辨率', _N, '{why}', '把游戏设为受支持的 16:9 尺寸后再启动'),
+    (r'游戏未绑定，未发送输入', _N, '游戏窗口尚未绑定', '打开游戏窗口，等助手连接后再启动'),
+    (r'未找到白银之城。请打开游戏并保持窗口可见，然后重试连接', _N, '没有找到游戏窗口', '打开游戏并保持窗口可见，再启动'),
+    (r'检测到多个游戏窗口。请只保留一个客户端，然后重试连接', _N, '检测到多个游戏窗口', '只保留一个游戏客户端，再启动'),
+    (r'WGC 正在重连游戏窗口，请等画面稳定后重新运行任务|游戏已重启，请等窗口重新连接后再启动任务|游戏窗口身份不匹配，请重试连接'
+     r'|窗口身份不匹配，未绑定游戏，未发送输入|窗口身份已变化，未发送输入|目标不是可绑定的游戏窗口|滚动窗口、坐标或遮挡状态变化',
+     _S, '游戏窗口正在重连或已经变化', RECONNECT),
+    (r'游戏安装路径已改变，请重新打开助手确认绑定', _S, '游戏安装路径已改变', '重新打开助手并确认绑定'),
+    (r'截图尺寸 .{1,40} 与(?:绑定客户区|有效画面的客户区|客户区) .{1,40} 不一致，停止输入|绑定客户区 .{1,40} 与有效画面 .{1,40} 不一致，停止输入'
+     r'|画面布局由 .{1,60} 变为 .{1,60}，停止输入|此前画面未给出客户区尺寸，无法核对布局，停止输入'
+     r'|已按有效画面校验的任务缺少客户区尺寸，停止输入', _S, '截图尺寸与游戏窗口不一致', RECONNECT),
+    (r'不支持的(?:截图尺寸|游戏客户区)：.{1,60}|(?:客户区.{1,60}|有效区域无效)，停止输入|地产自动操作需要完整的 16:9 客户区',
+     _S, '截图或窗口尺寸不受支持', '把游戏设为受支持的 16:9 尺寸后再启动'),
+    (r'连续多次尝试归位光标仍发生偏移，停止点击|滚动前状态持续变动，停止滚动|启动后游戏客户端已变化，已停止任务。请重新点击开始',
+     _T, None, ''),
+    (r'(?:普攻时)?鼠标所在位置被其他窗口遮挡', _F, None, ''),
+    (r'(?:鼠标|校验期间鼠标|连续校验鼠标|转向落点).{2,40}，未(?:继续)?调整视角', _S, '鼠标位置不稳定或被遮挡，没有转动视角',
+     '移开遮挡、不要移动鼠标，看清画面后再决定是否继续'),
+    (r'窗口操作租约已失效，禁止输入', _S, None, ''),
+    (r'上一笔提交尚未核验，禁止新的输入', Kind.UNCLEAR, '上一笔操作还没有核验', ''),
+    # 战斗（独立、历练、旅馆共用）
+    (r'战斗画面消失，已停止。共操作 (?P<n>\d+) 次', Kind.FINISHED, '战斗画面已消失，停止操作，未核对胜负', ''),
+    (r'(?:已识别目标完成|单目标已完成，停止战斗)，已停止单场任务', Kind.FINISHED, None, ''),
+    (r'看到(?:战斗胜利横幅|战斗失败提示|战后选卡标题|纪念品选择标题|交互后结算本局提示|旅馆房号和选门提示)'
+     r'(?:，已松键，交回旅馆复核)?', Kind.FINISHED, None, ''),
+    (r'未确认战斗，未发送输入', _U, '没有认出限时战斗，未发送战斗按键', '进入限时战斗后再启动；没有倒计时的战斗需开启对应选项'),
+    (r'未确认限时战斗', _U, None, ''),
+    (r'战斗目标类型发生变化，停止当前场次', _S, None, '看清当前战斗的目标，再决定是否继续'),
+    (r'旅馆战斗画面未恢复，已松键，未确认战斗结果', _O, None, '看清战斗是否结束，再决定是否继续'),
+    (r'检测到手动技能按键，停止战斗任务', _T, None, ''),
+    (r'鼠标不在游戏客户区，停止战斗任务', _S, '鼠标不在游戏画面内', '把鼠标移回游戏画面，再决定是否继续'),
+    (r'普攻释放失败，停止战斗任务', _S, '松开普攻时出错', '确认鼠标左键没有被按住，再决定是否继续'),
+    (r'重复的画面对象，停止输入', _S, '截图没有更新', RECONNECT),
+    (r'战斗窗口或客户区发生变化|战斗设置检查中窗口绑定发生变化|旅馆任务窗口发生变化|历练窗口或客户区变化'
+     r'|历练返回时窗口或客户区变化|历练返回时画面尺寸变化', _S, None, RECONNECT),
+    (r'缺少本地限时战斗模板|单目标战斗模板不完整|战斗预警模板过小|缺少已核验的预警模板：.*'
+     r'|缺少简化战斗设置模板，未进入旅馆', _S, '缺少战斗识别模板', REINSTALL),
+    (r'限时战斗任务达到总超时|旅馆任务达到总超时', _O, '达到总超时', TOTAL_TIMEOUT),
+    (r'未确认简化模式或返回页面，停止操作。.*|操作模式未确认，不继续执行', _U, '未确认战斗的简化模式设置',
+     '停在大世界、主菜单或已开启简化模式的战斗中再启动'),
+    (r'设置页面或按钮已变化，未继续点击', _C, None, ''),
+    (r'正在战斗中，请回到大世界或主菜单后执行日常', _N, '正在战斗中', '战斗结束并回到大世界或主菜单后再启动'),
+    # 旅馆
+    (r'已点击退房结算页退出，未操作奖励或重新挑战|旅馆战斗失败，未终止结算或重新挑战|住宿中止，不视为通关，未退出或重新挑战',
+     Kind.FINISHED, None, ''),
+    (r'已完成旅馆选人排位（.*），等待外部脚本接管', Kind.FINISHED, '已完成选人，按设置停在选人页', ''),
+    (r'(?P<what>住宿激励可能消耗 60/120 精力|这是终止结算确认)，未(?:领取或放弃|提交)，请手动处理', _N, '{what}，未操作',
+     '在游戏内自行决定这个提示'),
+    (r'未确认免费纪念品选择状态，未选择或确认，请手动处理', _U, None, '在游戏内手动选择纪念品'),
+    (r'商店有弹窗，未购买或退出', _S, None, '手动关闭商店弹窗，再决定是否继续'),
+    (r'房间内无法核实最高已解锁档，请从旅馆大厅或登记页启动|无法确认最高已解锁档，请从旅馆大厅或登记页启动', _U,
+     '无法确认最高已解锁难度', '从旅馆大厅或登记页启动'),
+    (r'当前显示难度 (?P<a>.{1,8})，与目标难度 (?P<b>.{1,8}) 不符，已停止', _C, '当前难度 {a} 与目标难度 {b} 不符',
+     '核对旅馆难度设置，或从登记页重新选择'),
+    (r'房号或总数与已确认进度不符，未继续输入', _C, None, ''),
+    (r'未确认辉煌岁月难度 (?P<a>.{1,8})。请从旅馆大厅或显示房间进度和难度的页面启动', _U, '未确认当前难度是否为 {a}',
+     '从旅馆大厅或能看到房间进度和难度的页面启动'),
+    (r'未确认简化战斗界面，未发送战斗按键。请先开启简化模式', _U, '未确认简化战斗界面，未发送战斗按键', '先在游戏内开启简化模式'),
+    (r'缺少角色头像模板，请关闭自动选人并手动选人', _N, '缺少角色头像模板', '关闭自动选人，手动选人后再启动'),
+    (r'近门连续丢失，未确认原门洞或换房，已松键停止扫视|未找到退房离店标记，已停止扫视|未确认旅馆操作', _U, None, ''),
+    (r'退房离店未到交互范围，已停止移动|未确认换房进度，已停止移动|横移后仍未对准门洞，已停止移动'
+     r'|两次前进场景均未移动，未确认换房，已松键', _S, None, '手动走到门前或离店点，再决定是否继续'),
+    (r'(?P<what>已尝试(?:进入希尔伯特旅馆|点击希尔伯特旅馆卡片))（重试 (?P<n>\d+)/(?P<cap>\d+)），未核实.*', _O,
+     '{what}，未确认到达', '查看是否已到马车或旅馆大厅，再决定是否继续'),
+    (r'已按 F 进入希尔伯特旅馆，未核实.*|已点击希尔伯特旅馆卡片，未核实.*', _O, '已操作进入旅馆，未确认到达',
+     '查看是否已到马车或旅馆大厅，再决定是否继续'),
+    (r'已点击登记入住，未核实房间进度，未重复提交', _O, '已点击登记入住，未确认进入房间', '查看是否已入住，不要重复登记'),
+    (r'已读到末房，未核实成功结算或领奖。请检查当前界面', _O, '已到末房，未确认结算画面', '在游戏内核对结算，再决定是否领奖'),
+    (r'退出补给商店后未核实房号和选门提示，未重复按 Esc', _O, '已退出补给商店，未确认回到选门画面', ''),
+    (r'未确认旅馆下一步，已停止输入。请检查当前界面', _O, '等待下一步画面超时', ''),
+    # 历练
+    (r'(?:读到余额|预计余额（未核实）|.{0,20}余额.{0,10}) ?\d+，扣除本场 \d+ 后低于预留 \d+，.+', Kind.FINISHED, None, ''),
+    (r'预计剩余精力 \d+（未核实）扣除下一场 \d+ 后(?:低于预留 \d+|不足)，(?:已停止|第 \d+ 项起未开始)', Kind.FINISHED, None, ''),
+    (r'预算或剩余精力不足以领取下一场，已停止|本轮预算剩余 \d+，不足一场 \d+，第 \d+ 项起未开始', Kind.FINISHED, None, ''),
+    (r'无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励', Kind.FINISHED, None, ''),
+    (r'未确认历练下一步，停止操作|未确认历练入口或下一页|下翻一次后未确认副本按钮|未确认最高已解锁难度或标价'
+     r'|最高档选择后未确认难度|未确认战后大世界或奖励指引，未转动或领奖|领奖前未确认精力、.{1,8}选项和领取按钮'
+     r'|未确认目标指引或交互提示，停止移动|未确认目标倍率的未选中圆点|点再来一次后未确认进入战斗，未重复点击', _U, None, ''),
+    (r'未确认所选历练支持直接快速移动，未执行跑图或追踪|没有副本直达按钮，未前往或追踪', _U, None, '在游戏内确认该副本能否直接前往'),
+    (r'接近目标时页面变化，停止移动|页面已切换，未发送历练操作|补找期间离开战后画面：.*|转向后重读时离开战后画面：.*'
+     r'|再来一次按钮或结算页已变化，未提交续战|列表与所选目标不符|单倍提交后出现双倍标记，需人工核对', _C, None, ''),
+    (r'战后精力与预算基线不一致（.*），未提交领取|精力读数 .* 与上次核验后推算的 \d+ 不符（期间另有消耗或恢复），未继续', _C, None,
+     '在游戏内核对精力，再决定是否领取'),
+    (r'原地补找达到上限（.*），未找到奖励；.*|近点横移或前进未确认领奖：.*|接近目标未完成，未继续移动'
+     r'|已完成 4 次过冲回转，目标仍不稳定，未领奖', _S, '没有走到奖励交互点，未领奖', '手动走到奖励处领取，或放弃本场奖励'),
+    (r'显示计划后队列、倍率、授权、预算或预留精力已变化，未执行；请重新运行', _N, '显示计划后设置已变化，未执行', '确认设置后再启动'),
+    (r'历练返回超时', _O, None, RETURN_HOME),
+    (r'本轮精力预算设置无效|连续挑战场数或精力预算设置无效|连续挑战须填写本轮总精力预算|预留精力设置无效（.*）|「.{1,20}」设置无效，请重新勾选'
+     r'|历练队列设置无效（.*），请在设置中重新编辑|历练队列最多 \d+ 项，当前 \d+ 项|历练队列第 \d+ 项无法识别（.*），请删除后从选项中重新添加'
+     r'|已开启「.{1,20}」，但队列为空（.*），请重新添加或关闭队列|.{1,20}需下翻历练列表，每次运行只能下翻一次；队列中.{1,20}只能出现在一处（可相邻多项）'
+     r'|历练队列需先选择领取倍率并开启「.{1,20}」，未执行|本轮精力预算低于单场费用，未入场.*|未授权精力，未确认快速移动'
+     r'|当前历练目标未适配，未执行|未选择可执行的历练目标|请先选择分类和副本|重案回顾目前不自动进入编队', _N, None, SETTINGS),
+    (r'本地历练或战斗模板不完整', _N, None, REINSTALL),
+    (r'精力或授权不足，未(?:切换历练分类|翻动列表|从历练列表出发)|切换难度前精力或授权不足|已续战，但预计剩余精力或授权不足，未领奖', _N, None,
+     '核对精力和「允许消耗精力领奖」，再决定是否继续'),
+    (r'切换历练分类时精力读数变化，未前往|翻页时精力读数变化，未前往|精力读数和上场扣减不符（应剩 .{1,8}），不继续挑战'
+     r'|选中难度与最高已解锁档不符|入场前未确认精力与授权，未进入', _C, None, '在游戏内核对精力和难度，再决定是否继续'),
+    (r'连续挑战未回到本副本入口，不重新传送或接管战斗', _U, None, '手动回到副本入口或大世界，再决定是否继续'),
+    (r'补找转向未确认|本次已下翻历练列表，不重复滚动', _S, None, ''),
+    (r'未取得领取记录', _N, '领取记录没有写成功，本笔未提交', ''),
+    (r'未授权消耗精力或领取倍率变化，已停止|历练目标已变化(?:，本轮停止|，未发送)|历练目标或授权已变化|历练倍率或授权变化，本轮停止'
+     r'|历练场数、预算或预留精力变化，本轮停止|历练队列、倍率、授权、预算或预留精力变化，本轮停止', _S, None, '确认设置后再启动'),
+    # 红藤
+    (r'红藤领奖未提交：(?P<why>.+?)。(?P<head>已核验领取 \d+/\d+)，已核验消耗 \d+ 点空闲行程', _N, '{why}，本笔未提交，{head}',
+     '在结算页核对价格和空闲行程，再决定是否手动领取'),
+    (r'竞秘失败，已重挑战 (?P<n>\d+) 次，未领奖；已达上限或未确认免费重挑战', Kind.FINISHED, '竞秘失败，未领奖，不再重挑战', ''),
+    (r'已到最后一个挑战角色，不重复循环', Kind.FINISHED, None, ''),
+    (r'当前挑战已全部通关。.*', Kind.FINISHED, '当前挑战已全部通关', '需要继续时，切换到下一位已解锁角色'),
+    (r'新手牌确认超过提交后 [\d.]+ 秒（.*复核 (?P<n>\d+) 次），未接受迟到画面，停止操作'
+     r'|出牌或弃牌后画面未恢复（.*复核 (?P<m>\d+) 次），停止操作|出牌或弃牌后.{1,20}，复核 (?P<k>\d+) 次，停止操作', _O,
+     '出牌或弃牌后，新手牌没有在时限内恢复', '看清当前手牌和剩余次数，再决定是否继续'),
+    (r'未确认出牌或弃牌次数减少，停止操作|次数已减少，但新手牌未恢复，停止操作', _O, None, '看清当前手牌和剩余次数，再决定是否继续'),
+    (r'已重新识别 (?P<n>\d+) 次，(?P<why>.+)，停止操作', _U, '重新识别后仍不清楚：{why}', ''),
+    (r'当前选牌失败：.*', _U, '新手牌已确认，但选牌画面不稳定', '看清当前手牌，再决定是否继续'),
+    (r'(?:剩余次数与已确认新手牌不一致.*|新手牌已确认，但抬起的牌不是本程序所选)，未点击，停止操作', _C,
+     '抬起的牌或剩余次数与已确认的手牌不一致，未点击', '看清当前手牌和剩余次数，再决定是否继续'),
+    (r'「(?P<step>.{1,40})」.{1,20}（发送前复核 (?P<n>\d+) 次未通过），未点击，停止操作', _C, '发送前复核未通过，没有再点击', ''),
+    # 来自尚未合入的 PR #138，先归类，免得两边合入先后不同时漏掉。
+    (r'(?P<what>红藤.{1,12}未确认：.{1,60})（已读取 (?P<n>\d+) 张新帧仍未恢复），未点击，停止操作', _U, '{what}',
+     '在游戏内选好角色和关卡，再决定是否继续'),
+    (r'红藤牌面或选中位置变化，未提交（.*）|红藤结算按钮变化，未重开|红藤点击前复核未通过：.*，未点击|新关卡选择已变化，未进入竞秘'
+     r'|左栏下一关标记已变化，未点击|未复核当前角色通关与右箭头，未切换|角色与已核验进度不一致，未切换'
+     r'|知情者槽位、余额或替换商品已变化|出售目标最后复核不符，未出售|出售弹层的名称、效果或售价未复核，未出售', _C, None, ''),
+    (r'未确认下一位角色已解锁，不重复点箭头|当前角色已通关，但未识别到稳定的下一位箭头，未点击|未确认通关后的下一步，已停止切关'
+     r'|本局开始前未确认挑战角色，已退出结算，不自动开启另一挑战|未确认选中已解锁且未通关的下一关：.*', _U, None,
+     '在游戏内选好角色和关卡，再决定是否继续'),
+    (r'已核验红藤领奖，但未确认胜利退出按钮，未重复领奖', _U, None, '手动退出结算页，不要重复领奖'),
+    (r'结算后角色已切换，未开启另一挑战|未启用或未核验红藤结算后的切关', _S, None, '在游戏内选好角色和关卡，再决定是否继续'),
+    (r'红藤切角色已关闭，未再操作|红藤自动切角色已关闭|红藤通关设置已变更，已停止切关|失败重挑战次数已变更，未重开'
+     r'|红藤自动卖卡已关闭', _S, None, '确认设置后再启动'),
+    (r'红藤领奖记录缺失，未提交|红藤升级记录缺失，未提交|无法记录出售，未提交', _N, '操作记录没有写成功，本笔未提交', ''),
+    (r'已关闭红藤领奖或预算变化|已关闭秘密线索升级', _S, None, '确认设置后再启动'),
+    (r'领奖页、价格或行程在点击前变化，未提交', _C, '领奖页、价格或行程在点击前变化', ''),
+    (r'整局结算或行程扣减不一致|升级动画与所选牌型不一致|出现额外确认提示', _C, None, ''),
+    (r'未确认连续两帧的道具与行程回执|未确认库存和退款|缺少牌型升级、空槽或秘密线索差额回执|未确认连续两帧一致的到账画面', _O,
+     '没有在时限内看到结果画面', ''),
+    (r'升级期间窗口画面无效', _S, None, RECONNECT),
+    (r'已核验出售，(?:替换商品变更，未购买|未核验替换商品买入)', _S, '出售已核验，没有买入替换商品', '在本局商店核对库存和线索，再决定是否继续'),
 ))
 # 与上表按同一顺序对应的次数写法。只有原文确实写了次数才显示。
 _COUNTS = {'窗口被遮挡或不在前台，复核后仍未恢复': '窗口复核 {n}/{n} 次',
            '提交前复读与已确认页面不一致，未发送': '提交前复读 {n} 次',
            '按 Esc 后未确认离开原页': '补按 Esc {n} 次',
            '对正咖啡柜台没有进展': '纠偏无进展 {n} 次',
+           '战斗画面已消失，停止操作，未核对胜负': '已操作 {n} 次',
+           '已点击，但没有换页': '重试 {n} 次',
+           '{what}，未确认到达': '重试 {n}/{cap} 次',
+           '竞秘失败，未领奖，不再重挑战': '已重挑战 {n} 次',
+           '重新识别后仍不清楚：{why}': '重新识别 {n} 次',
+           '{what}': '已读取 {n} 张新画面',
+           '发送前复核未通过，没有再点击': '发送前复核 {n} 次',
            '领奖到账画面已核验，共消耗 {spent} 点空闲行程': '已核验 {n}/{cap} 次'}
 _TAILS = re.compile(r'(?:，(?:本项已停止|已回主界面，可继续下一项|窗口失焦或用户接管，未按 Esc 返回，本项已停止'
                     r'|领取结果不明，未重试)|[。，\s])+$')
@@ -400,7 +554,22 @@ def error_cause(error) -> Cause:
         found = type_cause(cls.__name__)
         if found:
             return known_cause(str(error)) or found if found.kind is Kind.FOCUS else found
-    return known_cause(str(error)) or Cause(Kind.UNKNOWN, f'没有可识别的原因（{type(error).__name__}）')
+    return known_cause(str(error)) or Cause(Kind.UNKNOWN, _own_sentence(error)
+                                            or f'没有可识别的原因（{type(error).__name__}）')
+
+
+def _own_sentence(error) -> str:
+    """本程序自己写的停止说明，脱敏后显示原句。
+
+    只认从 src 模块抛出的 RuntimeError 和本程序定义的异常；库和系统异常的文字可能带路径或识别内容，只给类型名。"""
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    module = str(trace.tb_frame.f_globals.get('__name__', '')) if trace is not None else ''
+    if not module.startswith('src.') or not (type(error) is RuntimeError or type(error).__module__.startswith('src.')):
+        return ''
+    text = safe_note(str(error).strip().rstrip('。'))
+    return f'{text}（{type(error).__name__}）' if text else ''
 
 
 def _chain(error):
@@ -413,6 +582,35 @@ def _chain(error):
 
 
 # ---- 咖啡工坊 ----
+def first_cause(origin, stop=None) -> Cause | None:
+    """待核验结果的最初原因：手动停止信号，其次是记录异常之前的那个错误。origin 不含只作包装的异常。"""
+    broken = [error for error in origin if isinstance(error, PendingOperationError)]
+    found = stop or next((error_cause(error) for error in origin
+                          if not isinstance(error, (PendingOperationError, OSError))
+                          and not any(error is other.__cause__ for other in broken)), None)
+    if found is None and origin:
+        found = _RECORD_BROKEN if broken else error_cause(origin[-1])
+    return found
+
+
+def with_claims(top, claims, record_left) -> 'Failure':
+    """首行不是需核验的那一项时，同时点名并把核对建议放在最前，避免漏看可能已发出的操作。"""
+    if not claims:
+        return top
+    # 每一笔都给出自己的核对建议；建议相同的合并，首行那一项也需核验时同样保留。
+    grouped: dict[str, list[str]] = {}
+    for item in [*claims, *([top] if top.pending and not top.also else [])]:
+        advice = PENDING_ACTION if record_left and item is not top else item.suggestion()
+        grouped.setdefault(advice, []).append(f'「{item.step}」')
+    checks = '；再'.join(f'核对{"、".join(names)}：{advice}' for advice, names in grouped.items())
+    if top.also:  # 已经点名过别的项目：两边的建议都保留
+        own = '；再' + top.suggestion().removeprefix('先')
+    else:
+        own = '' if top.pending or top.kind in QUIET_KINDS else f'。然后{top.suggestion()}'
+    return replace(top, action=f'先{checks}{own}', pending=True, record=top.record or claims[0].record,
+                   also='、'.join([*filter(None, [top.also]), *(f'「{item.step}」{item.kind.value}' for item in claims)]))
+
+
 COFFEE_KEPT = '咖啡工坊领奖结果不明，保留待核验记录，不重试'
 # claim_once 点击领奖并看完全部新画面后才写这一句，是「已发出」的唯一证据。
 COFFEE_WAITED = '未确认连续两帧一致的到账画面'
@@ -451,12 +649,7 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
     if kept or str(outcome) == COFFEE_KEPT or _claim_began(chain):
         sent = any(type(error) is RuntimeError and str(error) == COFFEE_WAITED for error in chain)
         origin = [error for error in chain if str(error) != COFFEE_KEPT]
-        broken = [error for error in origin if isinstance(error, PendingOperationError)]
-        first = stop or next((error_cause(error) for error in origin
-                              if not isinstance(error, (PendingOperationError, OSError))
-                              and not any(error is other.__cause__ for other in broken)), None)
-        if first is None and origin:
-            first = _RECORD_BROKEN if broken else error_cause(origin[-1])
+        first = first_cause(origin, stop)
         reason = '领奖已点击，未核验到账画面' if sent else '领奖过程中断，无法确认是否已点击'
         return Failure('咖啡工坊', '结算领奖', Kind.SUBMITTED if sent else Kind.UNCLEAR, reason,
                        '' if kept else NO_RECORD_ACTION,
@@ -483,7 +676,7 @@ def _coffee(found, step, kept):
                    found.action, found.retries)
 
 
-def activity_view(failure, info=None, *, prompted=False) -> ResultView:
+def activity_view(failure, info=None, *, prompted=False, extra=()) -> ResultView:
     """独立活动的结果窗口内容。"""
     lines = failure.report().split('\n')
     checked = re.match(r'\d+/\d+', str((info or {}).get('窗口遮挡复核', '')))
@@ -492,5 +685,6 @@ def activity_view(failure, info=None, *, prompted=False) -> ResultView:
     for key in ('已核验领取', '本轮已核验行程消耗'):
         if info and info.get(key) not in (None, ''):
             lines.append(f'{key}：{redact(info[key], 40)}')
+    lines += extra
     return ResultView(failure.task, headline=failure.headline(), detail='\n'.join(lines), record=failure.record,
                       first=redact(failure.first, DETAIL_LIMIT), pending=failure.pending, prompted=prompted)
