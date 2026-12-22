@@ -12,7 +12,7 @@ from src.daily_flow.modules.detective import DetectiveModule
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.roam import RoamModule
 from src import task_settings
-from src.daily_flow.modules import combat, training_options, training_run
+from src.daily_flow.modules import combat, training_run
 from src.daily_flow.modules.daily_training import DailyTraining
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
@@ -26,7 +26,7 @@ TIMEOUT = '总超时（秒）'
 
 def migrate_config(raw, config):
     """#142 前的一键日常：「不刷」改由「自动历练」开关表示，场数折算进预算。只收紧、不放宽消费上限。"""
-    return [*training_options.migrate_daily(raw, config), *training_run.migrate_daily(raw, config)]
+    return training_run.migrate_daily(raw, config)
 
 
 class DailyUnifiedTask(BaseTask):
@@ -66,7 +66,8 @@ class DailyUnifiedTask(BaseTask):
             tips=combat.TIPS)
 
     def load_config(self):
-        task_settings.load(self, super().load_config, migrate_config)
+        # 迁移出错时关闭消费授权，等用户重新确认。
+        task_settings.load(self, super().load_config, migrate_config, {training_run.ALLOW: False})
 
     def build_modules(self):
         try:

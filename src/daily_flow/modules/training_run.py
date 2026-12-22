@@ -166,29 +166,46 @@ def configure(task, *, daily=False):
 
 
 def migrate_daily(raw, config):
-    """#142 前的一键日常按「连续挑战上限」和预算取较小值；新版只留预算。
+    """#142 前的一键日常按「连续挑战上限」和预算取较小值；新版只留预算。迁移只会收紧，不会打开历练或消费。
 
-    只折算 #142 前的文件一次（没有「自动历练」键；迁移后写入该键，下次不再折算）。OK 加载时会丢弃场数键，
-    所以按原始 json 复算旧版 RunPolicy 的上限（缺失或类型不符时按 OK 补入的旧默认 3 场、预算 180）：
-    - 旧设置有效：新预算 = min(预算, 场数 × 当时倍率的单场费用)；旧预算 0 仍是只打一场，不解释为不限量。
-    - 旧预算低于单场：保留原值，仍不入场。
-    - 旧设置无效（场数或预算越界、多场却预算 0）：旧版不入场；关闭「允许消耗精力领奖」，等用户重新确认。
-    - 倍率无效：旧版不扣费；按单倍折算预算，倍率保持无效，仍不扣费。
+    - 有「自动历练」键：新格式，不迁移。
+    - 没有「自动历练」也没有场数键：不当旧版折算（可能是手工删了开关的新文件，或更早的版本），
+      「自动历练」与「允许消耗精力领奖」都关闭，等用户重新选择和授权。
+    - 有场数键（#142 前的文件）：「不刷」→ 开关关闭，同时关闭授权，避免以后打开开关时沿用旧授权直接扣费；
+      选了分类 → 开关打开，原授权保留。按旧版 RunPolicy 复算上限（类型不符时按 OK 补入的旧默认 3 场、预算 180）：
+      - 旧设置有效：新预算 = min(预算, 场数 × 当时倍率的单场费用)；旧预算 0 仍是只打一场，不解释为不限量。
+      - 旧预算低于单场：保留原值，仍不入场。
+      - 旧设置无效（场数或预算越界、多场却预算 0）：旧版不入场；关闭授权，等用户重新确认。
+      - 倍率无效：旧版不扣费；按单倍折算预算，倍率保持无效，仍不扣费。
+    迁移结果由任务入口在 OK 加载前整份写回，写入「自动历练」键后不再重做。
     """
-    if training_options.AUTO in raw:
+    AUTO = training_options.AUTO
+    if AUTO in raw:
         return []
-    runs = raw.get(RUNS, 3)
-    runs = runs if isinstance(runs, int) else 3  # OK 对缺失或类型不符的值补旧默认
+    notes = []
+
+    def disallow(reason):
+        if config.get(ALLOW) is not False:
+            dict.__setitem__(config, ALLOW, False)
+        notes.append(f'{reason}，已关闭「{ALLOW}」，请重新确认')
+
+    if RUNS not in raw:
+        dict.__setitem__(config, AUTO, False)
+        if config.get(TARGET) not in training_options.GROUPS:
+            dict.__setitem__(config, TARGET, training_options.DEFAULT_GROUP)
+        disallow(f'缺少「{AUTO}」开关，不按旧版折算，已关闭历练')
+        return notes
+    notes += training_options.migrate_daily(raw, config)
+    if config.get(AUTO) is not True:
+        disallow('旧版历练为不刷')
+    runs = raw[RUNS] if isinstance(raw[RUNS], int) else 3  # OK 对类型不符的值补旧默认
     budget = raw.get(BUDGET, 180)
     budget = budget if isinstance(budget, int) else 180
     rate = raw.get(RATE)
     fee = 30 if rate == SINGLE else 60 if rate == DOUBLE else None
-    notes = []
 
     def revoke(reason):
-        if config.get(ALLOW) is not False:
-            dict.__setitem__(config, ALLOW, False)
-        notes.append(f'旧版历练场数 {runs!r}、预算 {budget!r} {reason}，已关闭「{ALLOW}」，请重新确认')
+        disallow(f'旧版历练场数 {runs!r}、预算 {budget!r} {reason}')
 
     if type(runs) is not int or not 1 <= runs <= 8 or type(budget) is not int or not 0 <= budget <= 480:
         revoke('设置无效，旧版不会入场')

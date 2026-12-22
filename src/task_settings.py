@@ -2,7 +2,8 @@
 
 布局只用 OK 原生 ``sub_configs``：「高级设置」是一个开关，打开时显示其下各项。
 ``install()`` 在界面上补两件 OK 没有的小事，失败时保持原生行为：
-展开或收起只改内存、不写配置文件，并按 ``config_tooltip`` 给行加悬停提示。
+展开或收起只改内存，并按 ``config_tooltip`` 给行加悬停提示。``load()`` 保存时不写「高级设置」，
+每次打开都收起。
 本模块不在顶层导入 OK 或 Qt。
 """
 
@@ -54,24 +55,91 @@ def collapse(config):
         dict.__setitem__(config, ADVANCED, False)
 
 
-def load(task, load_config, migrate=None):
-    """先读原始 json 再交给 OK 加载：OK 会丢弃已改名或已删除的旧键，迁移须在此之前取值。"""
-    raw = None
-    if migrate is not None:
-        from ok.util.config import Config
-        from ok.util.file import get_relative_path, read_json_file
-        raw = read_json_file(get_relative_path(Config.config_folder, f'{type(task).__name__}.json'))
-    load_config()
+def load(task, load_config, migrate=None, fail_safe=None):
+    """迁移旧 json 后交给 OK 加载，「高级设置」只留在内存。
+
+    OK 加载时会丢弃已改名或已删除的旧键并立即写回文件，所以迁移在加载之前、按原始 json 做完，
+    并整份原子写回，再交给 OK：任一步中断都只会留下旧文件（下次重做）或已迁移的新文件，
+    不会出现「旧键已丢、新值未写」的中间状态。迁移出错时按 fail_safe 写回（如关闭消费授权）后继续加载。
+    """
+    full = task.default_config
+    raw = _read(task) if migrate is not None else None
+    if isinstance(raw, dict):
+        _migrate(task, raw, migrate, fail_safe, {k: v for k, v in full.items() if k != ADVANCED})
+    if ADVANCED in full:
+        # 不让 OK 把展开状态写进文件：加载时临时去掉，之后只在内存补回并保持原顺序。
+        task.default_config = {k: v for k, v in full.items() if k != ADVANCED}
+    try:
+        load_config()
+    finally:
+        task.default_config = full
     config = task.config
+    if ADVANCED in full:
+        config.default = full
+        _keep_off_disk(config)
+        values = dict(config)
+        dict.clear(config)
+        dict.update(config, {k: values.get(k, False) for k in full if k in values or k == ADVANCED})
+        dict.update(config, {k: v for k, v in values.items() if k not in full})
     collapse(config)
-    if migrate is not None and isinstance(raw, dict):
-        notes = migrate(raw, config)
-        if notes:
-            config.save_file()
-            task.migration_notes = notes
-            log = getattr(task, 'log_info', None)
-            if callable(log):
-                log('设置已迁移：' + '；'.join(notes))
+
+
+def _path(task):
+    from ok.util.config import Config
+    from ok.util.file import get_relative_path
+    return get_relative_path(Config.config_folder, f'{type(task).__name__}.json')
+
+
+def _read(task):
+    from ok.util.file import read_json_file
+    return read_json_file(_path(task))
+
+
+def _write(path, data):
+    import os
+    from ok.util.file import write_json_file
+    temporary = f'{path}.migrating'
+    write_json_file(temporary, data)
+    os.replace(temporary, path)
+
+
+def _migrate(task, raw, migrate, fail_safe, default):
+    """在原始 json 上迁移；有改动才写回。缺失的键先按新默认补齐，与 OK 加载后的结果一致。"""
+    log = getattr(task, 'log_info', None)
+    merged = {**default, **raw}
+    try:
+        notes = migrate(raw, merged)
+    except Exception as error:
+        safe = {**raw, **(fail_safe or {})}
+        if safe != raw:
+            _write(_path(task), safe)
+        task.migration_notes = [f'设置迁移出错（{type(error).__name__}），已按安全值写回']
+        warn = getattr(task, 'log_warning', None)
+        try:
+            if callable(warn):
+                warn(task.migration_notes[0], screenshot=False)
+        except Exception:
+            pass  # 记录失败不影响加载
+        return
+    if notes:
+        _write(_path(task), merged)
+        task.migration_notes = notes
+        if callable(log):
+            log('设置已迁移：' + '；'.join(notes))
+
+
+def _keep_off_disk(config):
+    """保存时去掉「高级设置」；OK 的保存、重置都经过 save_file。"""
+    from ok.util.file import write_json_file
+
+    def save_file():
+        try:
+            write_json_file(config.config_file, {k: v for k, v in config.items() if k != ADVANCED})
+        except Exception as error:  # 与 OK 原实现一致：写失败只记录，不打断任务
+            from ok.util.config import logger
+            logger.error(f'save_file error: {error}')
+
+    config.save_file = save_file
 
 
 def rename(raw, config, renames):

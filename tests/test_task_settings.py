@@ -204,11 +204,11 @@ class DailyMigrationTableTests(unittest.TestCase):
             (1, 0, tr.DOUBLE, 0, True), (3, 0, tr.SINGLE, 0, False), (8, 480, tr.SINGLE, 240, True),
             (8, 480, tr.DOUBLE, 480, True), (3, 100, tr.DOUBLE, 60, True), (2, 20, tr.SINGLE, 20, True),
             (9, 180, tr.SINGLE, 180, False), (3, 500, tr.SINGLE, 500, False), (True, 180, tr.SINGLE, 180, False),
-            (3, 180, '旧倍率', 90, True), (None, 180, tr.SINGLE, 90, True), (None, None, tr.DOUBLE, 180, True),
+            (3, 180, '旧倍率', 90, True), (None, 180, tr.SINGLE, 180, False), (None, None, tr.DOUBLE, 180, False),
             (3.0, 180, tr.SINGLE, 90, True))
         for runs, budget, rate, new_budget, allow in rows:
             with self.subTest(runs=runs, budget=budget, rate=rate):
-                # None 表示旧文件缺这个键：OK 当时补入旧默认 3 场、预算 180。
+                # None 表示缺这个键。缺场数键的文件不按旧版折算（可能是手工删了开关的新文件），只关闭历练和授权。
                 raw = {**base, tr.RATE: rate, **({} if runs is None else {tr.RUNS: runs}),
                        **({} if budget is None else {tr.BUDGET: budget})}
                 config = {k: v for k, v in raw.items() if k != tr.RUNS}
@@ -264,6 +264,69 @@ class SavedConfigTests(unittest.TestCase):
         task = make(name)
         task.load_config()
         return task
+
+    OLD_SINGLE = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,
+                  tr.RUNS: 1, tr.BUDGET: 180}  # 旧版上限 1 场 30 精力
+
+    def daily_cap(self, config):
+        plan = tr.estimate(dict(config, **{AUTO: True}), daily=True)
+        return plan.max_runs, plan.max_energy
+
+    def test_interrupted_migration_never_widens_on_restart(self):
+        # 审查用例 B：迁移进行中进程中断，重启后不能按新格式把预算 180 当上限。
+        import src.tasks.DailyUnifiedTask as module
+        self.write('DailyUnifiedTask', self.OLD_SINGLE)
+        task = make('DailyUnifiedTask')
+        with patch.object(module, 'migrate_config', side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            task.load_config()
+        config = self.load('DailyUnifiedTask').config
+        self.assertLessEqual(self.daily_cap(config)[1] if config[tr.ALLOW] else 0, 30)
+        self.assertEqual((config.get(AUTO), config[tr.BUDGET], config[tr.ALLOW]), (True, 30, True))
+
+    def test_migration_error_turns_spending_off(self):
+        import src.tasks.DailyUnifiedTask as module
+        self.write('DailyUnifiedTask', self.OLD_SINGLE)
+        with patch.object(module, 'migrate_config', side_effect=RuntimeError('迁移出错')):
+            config = self.load('DailyUnifiedTask').config
+        self.assertIs(config[tr.ALLOW], False)
+        on_disk = json.loads(self.path('DailyUnifiedTask').read_text(encoding='utf-8'))
+        self.assertIs(on_disk[tr.ALLOW], False)
+        config = self.load('DailyUnifiedTask').config  # 重启后再迁移也不会重新打开授权
+        self.assertIs(config[tr.ALLOW], False)
+
+    def test_old_off_config_with_saved_exercise_needs_new_authorisation(self):
+        # 审查 S2：旧版「不刷」但下面还存着副本和授权，迁移后开关关闭且授权关闭。
+        self.write('DailyUnifiedTask', dict(self.OLD_SINGLE, **{tr.TARGET: tr.OFF, tr.RUNS: 3}))
+        config = self.load('DailyUnifiedTask').config
+        self.assertEqual((config.get(AUTO), config[tr.ALLOW]), (False, False))
+        # 审查用例 C：手工删掉开关键后重启，迁移不会打开历练或授权。
+        on_disk = json.loads(self.path('DailyUnifiedTask').read_text(encoding='utf-8'))
+        del on_disk[AUTO]
+        on_disk[tr.ALLOW] = True
+        self.write('DailyUnifiedTask', on_disk)
+        config = self.load('DailyUnifiedTask').config
+        self.assertIs(config.get(AUTO), False)
+        self.assertIs(config[tr.ALLOW], False)
+        self.assertEqual(training_options.selected(config, daily=True), training_options.OFF)
+
+    def test_advanced_switch_never_reaches_disk(self):
+        # 审查用例 A：展开后再改别的设置，文件里也没有「高级设置」。
+        for name in ORDER:
+            with self.subTest(task=name):
+                task = self.load(name)
+                self.assertNotIn(ADVANCED, json.loads(self.path(name).read_text(encoding='utf-8')))  # 新建时
+                keys = list(task.config)
+                self.assertEqual(keys, [k for k in task.default_config])  # 顺序与首屏一致
+                dict.__setitem__(task.config, ADVANCED, True)
+                task.config['总超时（秒）'] = task.config['总超时（秒）'] + 1
+                on_disk = json.loads(self.path(name).read_text(encoding='utf-8'))
+                self.assertNotIn(ADVANCED, on_disk)
+                self.assertEqual(on_disk['总超时（秒）'], task.config['总超时（秒）'])
+                task.config.reset_to_default()
+                self.assertIs(task.config.get(ADVANCED), False)
+                self.assertNotIn(ADVANCED, json.loads(self.path(name).read_text(encoding='utf-8')))
+                self.assertIs(self.load(name).config.get(ADVANCED), False)
 
     def test_new_config_uses_defaults_and_starts_collapsed(self):
         for name in ORDER:
