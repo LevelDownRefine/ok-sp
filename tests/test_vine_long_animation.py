@@ -67,7 +67,7 @@ class Loop:
             self.submitted_at = self.clock.now
 
     def run(self):
-        player = NS(step=Mock(side_effect=self.step), chapter=(1, 8))
+        player = NS(step=self.step, chapter=(1, 8))
         with patch('src.daily_flow.activities.monotonic', side_effect=lambda: self.clock.now), \
                 acquire_window_lease() as lease:
             return run_activity(self.task, self.native, lease, NS(assert_clear=Mock()), 'vine',

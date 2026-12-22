@@ -176,6 +176,7 @@ class AutoEstateTask(BaseTask):
                           f'{integrity(psutil.Process().pid)} / {integrity(driver.identity.pid)}')
 
 
+# 自 #142 起不再注册为手动任务：地产收益由一键日常的城市地产模块领取，旧计划任务的编号和名称在 main 中拒绝启动。
 class GameEstateTask(AutoEstateTask):
     scope = '游戏窗口'
     live = True

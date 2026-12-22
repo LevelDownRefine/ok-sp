@@ -172,7 +172,7 @@ class Harness:
 
     def run(self):
         with patch('src.daily_flow.activities.monotonic', side_effect=lambda: self.clock.now), \
-                patch.object(vine, '_text', side_effect=text_of(self.scene_of)), \
+                patch.object(vine, '_text', new=text_of(self.scene_of)), \
                 acquire_window_lease() as lease:
             return run_activity(self.task, self.native, lease, NS(assert_clear=Mock()), 'vine',
                                 self.make_player, ())
@@ -344,7 +344,7 @@ class ReviewFollowUpTests(unittest.TestCase):
                     def hand(frame, hit, count=8):
                         scene = h.last_scene
                         return (scene.cards, scene.selected) if scene.cards and count == len(scene.cards) else None
-                    with patch.object(vine, 'read_hand', side_effect=hand):
+                    with patch.object(vine, 'read_hand', new=hand):
                         result = h.run()
                     if reuse:
                         # 同一原始截图不能确认弃牌回执；外层也不会点击。
@@ -368,7 +368,7 @@ class ReviewFollowUpTests(unittest.TestCase):
             seen.append(t)
             return Scene(H1, (), dict(AFTER, size=.9, d3=.775 if len(seen) == 1 else .785))
         h = Harness(self, after)
-        with patch.object(vine, '_one', side_effect=base78):
+        with patch.object(vine, '_one', new=base78):
             h.run()
         self.assertEqual(h.inputs, [DISCARD_CLICK, SELECT_FIRST])
 
@@ -495,7 +495,7 @@ class LateConfirmationTests(unittest.TestCase):
         def read(marks):
             player = vine.Player()
             player.counter_pass = 3
-            with patch.object(vine, '_one', side_effect=lambda hit, keys, prefix, region, threshold:
+            with patch.object(vine, '_one', new=lambda hit, keys, prefix, region, threshold:
                               real(hit, keys, prefix, region, .84)):
                 return checker.step(Scene(H1, (), marks), player)
         state = read(dict(AFTER, d3=.9, d2=.8))
@@ -515,7 +515,7 @@ class SizeCrossCheckTests(unittest.TestCase):
         def hit(name, x, y, r, b, threshold=.90):
             found = hit_features.find_feature(frame, 'sp_auto_'+name, threshold, x/1920, y/1080, r/1920, b/1080)
             return (found[0].x+2, found[0].y+2) if found else None
-        with patch.object(vine, '_text', side_effect=text_of(lambda f: scene)):
+        with patch.object(vine, '_text', new=text_of(lambda f: scene)):
             return player.step(frame, None, hit)
 
     def test_eight_of_eight_edge_miss_is_cross_checked(self):
@@ -544,7 +544,7 @@ class SizeCrossCheckTests(unittest.TestCase):
             real = vine.read_hand
             def both(frame, hit, count=8):
                 return real(frame, hit, 8) if count == 9 else real(frame, hit, count)
-            with patch.object(vine, 'read_hand', side_effect=both):
+            with patch.object(vine, 'read_hand', new=both):
                 self.assertNotIn('click', self.step(Scene(H1, (), base)))
 
     def test_nine_and_eleven_ocr_fallback_kept(self):
