@@ -5,8 +5,7 @@ import psutil
 from ok import BaseTask, og
 from ok.ui.qt.kit import icon
 
-from src.daily_flow.actions import ActionGateway, acquire_window_lease
-from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.actions import acquire_window_lease, check_task_runtime
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
 from src.daily_flow.modules import pc_ui, reward_ui
@@ -29,81 +28,64 @@ class AutoEstateTask(BaseTask):
 
     def run(self):
         with self.estate_session():
-            start = self.wait_page(HOME, MENU)
-            estate = self.enter_estate(start)
-            estate = self.collect_milestone(estate)
-            estate = self.collect_income(estate)
-            self.ensure_home(estate)
+            view, boxes = self.enter_estate()
+            if view.milestone_ready:
+                view, boxes = self.claim(BONUS, boxes, lambda v: v.milestone_ready is False)
+            elif view.milestone_ready is None:
+                self._notes.append('里程碑状态不明，跳过。')
 
-    def enter_estate(self, view):
+            if view.available:
+                self.claim(INCOME, boxes, lambda v: not v.available)
+            else:
+                self._notes.append('普通收益冷却中，跳过。')
+            self.ensure_home()
+
+    def enter_estate(self):
+        view, boxes = self.wait_page(HOME, MENU)
         if view.page == HOME:
-            view = self.act_and_wait(view, ESC, expect=MENU)
-        city = self.act_and_wait(view, CITY, expect=CITY)
-        return self.act_and_wait(city, '地产', expect=ESTATE, timeout=25)
+            self._driver.send(ESC, ())
+            _, boxes = self.wait_page(MENU)
+        self._driver.send(CITY, boxes)
+        _, boxes = self.wait_page(CITY)
+        self._driver.send('地产', boxes)
+        return self.wait_page(ESTATE, timeout=25)
 
-    def collect_milestone(self, view):
-        if view.milestone_ready:
-            return self.act_and_wait(view, BONUS, expect=ESTATE, check=lambda v: v.milestone_ready is False)
-        if view.milestone_ready is None:
-            self._notes.append('里程碑状态不明，跳过。')
-        return view
-
-    def collect_income(self, view):
-        if view.available:
-            return self.act_and_wait(view, INCOME, expect=ESTATE, check=lambda v: not v.available)
-        self._notes.append('普通收益冷却中，跳过。')
-        return view
-
-    def ensure_home(self, view):
+    def ensure_home(self):
         for page in (CITY, MENU, HOME):
-            view = self.act_and_wait(view, ESC, expect=page)
+            self._driver.send(ESC, ())
+            self.wait_page(page)
 
-    def act_and_wait(self, view, action, *, expect, check=None, timeout=10):
-        """操作前复核新帧，只提交一次，确认领取后才清除待核记录。"""
-        claim = action in (BONUS, INCOME)
-        if claim and check is None:
-            raise ValueError('领取前必须指定确认条件。')
-        plan = ActionPlan('estate', f'{view.page}-{action}', view.page, action,
-                          '确认领取状态' if claim else '确认切页', mutating=claim)
-        self._gateway.dispatch(plan, self._lease, driver=self._driver,
-                               observe_fresh=lambda: self.read_page(self.next_frame()),
-                               target_ok=lambda current, _: current == view, driver_managed_pending=True)
-        self.sleep(.15 if claim else .4)
-        after = self.wait_page(expect, check=check, timeout=timeout)
-        if claim:
-            self._driver.confirmed(action)
-            self._notes.append(f'{action}已确认。')
-        return after
+    def claim(self, action, boxes, confirmed):
+        self._journal.assert_clear()
+        self._driver.send(action, boxes)
+        result = self.wait_page(ESTATE, check=confirmed)
+        self._driver.confirmed(action)
+        self._notes.append(f'{action}已确认。')
+        return result
 
     def wait_page(self, *pages, check=None, timeout=10):
-        """连续两帧确认页面和领取状态。等待期间只读画面。"""
-        previous = None
-
-        def stable():
-            nonlocal previous
-            view, _ = self.read_page(self.frame)
-            same = view == previous
-            previous = view
-            if same and view.page in pages and (check is None or check(view)):
-                return view
-
-        view = self.wait_until(stable, time_out=timeout, settle_time=0, post_action=lambda: self.sleep(.15))
-        if not view:
-            raise RuntimeError('领取结果不明，停止操作。' if check else f'未确认{"或".join(pages)}，停止操作。')
-        return view
-
-    def read_page(self, frame):
-        """确认截图和输入指向同一窗口，返回页面和这一帧的点击框。"""
+        """只在等待时取帧，直接使用命中帧的按钮。"""
         driver = self._driver
-        if self.live:
-            driver.check()
-        else:
-            guard(driver.target)
-        window = self.executor.method.hwnd_window
-        if window is not driver.hwnd_window or window.hwnd != driver.target:
-            raise RuntimeError('窗口绑定发生变化。')
-        size = driver.size if self.live else (1920, 1080)
-        return self._identify(self._gate.accept(frame, self.executor, client_size=size))
+
+        def match():
+            if self.live:
+                driver.check()
+            else:
+                guard(driver.target)
+            window = self.executor.method.hwnd_window
+            if window is not driver.hwnd_window or window.hwnd != driver.target:
+                raise RuntimeError('窗口绑定发生变化。')
+            size = driver.size if self.live else (1920, 1080)
+            image = self._gate.accept(self.frame, self.executor, client_size=size)
+            view, boxes = self._identify(image)
+            if view.page in pages and (check is None or check(view)):
+                return view, boxes
+
+        result = self.wait_until(match, time_out=timeout, settle_time=0, post_action=lambda: self.sleep(.15))
+        if not result:
+            raise RuntimeError('领取结果不明，停止操作。' if check else f'未确认{"或".join(pages)}，停止操作。')
+        check_task_runtime(self)
+        return result
 
     def _identify(self, image):
         """模板文件名提供参考位置，所有匹配都使用同一帧。"""
@@ -159,13 +141,12 @@ class AutoEstateTask(BaseTask):
     @contextmanager
     def estate_session(self):
         """在窗口锁内绑定本轮输入，退出时移除监听器，未确认的领取保留记录。"""
-        with acquire_window_lease() as lease:
+        with acquire_window_lease():
             journal = ActionJournal() if self.live else NoPendingJournal()
             journal.assert_clear()
             driver = self.executor.interaction.estate_input() if self.live else LocalInput(self.executor.method)
             try:
-                self._driver, self._lease = driver, lease
-                self._gateway = ActionGateway(self, journal)
+                self._driver, self._journal = driver, journal
                 self._gate = FrameGate()
                 self._notes = ['城市地产 · ' + self.scope]
                 if self.live:
@@ -175,7 +156,7 @@ class AutoEstateTask(BaseTask):
                 monitors = driver.hwnd_window.visible_monitors
                 if driver in monitors:
                     monitors.remove(driver)
-                self._driver = self._lease = self._gateway = self._gate = None
+                self._driver = self._journal = self._gate = None
                 if getattr(driver, 'pending', None):
                     self.info_set('任务结果', '未核实提交结果，停止领取。')
 
