@@ -19,7 +19,8 @@ def blur_area(width, height):
     区域取自左下 UID 框，按参考分辨率 1920x1080 等比换算。
     """
     from ok import Box  # 延迟导入，保持 config 可跨平台加载
-    return Box(0, height * 995 / 1080, to_x=width * 530 / 1920, to_y=height)
+    return Box(width * 30 / 1920, height * 1045 / 1080,
+                to_x=width * 240 / 1920, to_y=height * 1078 / 1080)
 
 
 # 普通手动任务，按首屏顺序排列。顺序不代表命令行编号，旧编号由 main.resolve_task_args 换成类名。
@@ -93,7 +94,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
                           ['src.tasks.TrainingReadTask', 'TrainingReadTask'],
                           ['src.tasks.DailyInspectionTask', 'DailyInspectionTask'],
                           ['src.tasks.EstateTask', 'EstateTask']],
-        'trigger_tasks': [],
+        'trigger_tasks': [['src.tasks.FramePumpTask', 'FramePumpTask']],
         **({'child_session': child_session} if child_session is not None else {}),
     }
 
