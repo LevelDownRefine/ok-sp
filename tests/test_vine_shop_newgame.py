@@ -3,6 +3,8 @@
 仅合成测试：run_activity、vine.Player、FrameGate、handle_shop 和 ActionJournal 均为真实实现，
 记录写在临时目录。画面、时钟、点击和商品读数为替身，不含真实游戏截图或玩家记录。
 """
+from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -340,6 +342,47 @@ class SequenceTests(NewGameCase):
         record = self.leave_record()
         self.assert_kept(self.play(['stage', 'blank', 'challenge_resume', 'resume', *GAME], shops=['ok']), record)
 
+    def test_seeing_a_resume_page_cancels_the_evidence_without_a_click_on_it(self):
+        # 点过开始竞秘后又看到旧局入口（助手点「继续X旧局」直接进局，或玩家自己点了继续）。
+        # 真新局里误读一帧续局页也走这条路：只是本局不购物，下一次由助手开局照常恢复。
+        def skip(game):
+            if game.screen == 'resume' and game.reads == 1:
+                game.advance()          # 只显示一帧，助手来不及点
+        for page in ('challenge_resume', 'resume'):
+            with self.subTest(page):
+                record = self.path.read_bytes() if self.path.exists() else self.leave_record()
+                game = Game(self.open(), ['stage', 'blank', page, *GAME], shops=['ok'])
+                game.on_capture = skip
+                game.run()
+                self.assertNotIn(('resume', 'activity_stage'), game.inputs)
+                self.assert_kept(game, record)
+                self.assertTrue(any('未确认是新局' in note for note in game.shop_notes()), game.shop_notes())
+        game = Game(self.open(), ['stage', 'blank', 'resume', *GAME, 'round', 'hand', 'loss', *GAME],
+                    shops=['ok', 'ok'])
+        game.on_capture = skip
+        game.run()
+        self.assert_archived(game, record)
+
+    def test_one_begin_frame_without_a_click_is_not_evidence(self):
+        record = self.leave_record()
+        game = Game(self.open(), ['stage', *GAME], shops=['ok'])
+        game.on_capture = lambda g: g.advance() if g.screen == 'stage' and g.reads == 2 else None
+        game.run()
+        self.assertEqual(game.inputs[0][0], 'round')
+        self.assert_kept(game, record)
+
+    def test_record_gone_before_confirmation_leaves_no_stale_reason(self):
+        self.leave_record()
+        game = Game(self.open(), ['stage', *GAME, *GAME], shops=['unknown', 'ok'])
+
+        def vanish(g):
+            if g.at == 2 and self.path.exists():
+                self.path.unlink()
+        game.on_capture = vanish
+        game.run()
+        self.assertEqual(game.sales, ['unknown'])
+        self.assertTrue(any(KEPT in note and '记录来自本局' in note for note in game.shop_notes()), game.shop_notes())
+
     def test_role_switch_alone_is_not_enough_but_its_new_game_is(self):
         record = self.leave_record()
         with self.assertRaises(Interrupted):
@@ -382,8 +425,8 @@ class ArchiveScopeTests(NewGameCase):
                 self.journal.confirm(token, '测试清理')
 
     def test_foreign_or_damaged_content_at_the_shop_path_is_kept(self):
-        for data in (b'{broken', json.dumps({'module_id': 'coffee'}).encode()):
-            with self.subTest(data):
+        for data in (b'{broken', b'['*200000, json.dumps({'module_id': 'coffee'}).encode()):
+            with self.subTest(data[:20]):
                 self.path.write_bytes(data)
                 game = self.play(['stage', *GAME], shops=['ok'])
                 self.assert_kept(game, data)
@@ -450,28 +493,99 @@ class ArchiveInterfaceTests(NewGameCase):
                 self.assertEqual(self.path.read_bytes(), other)
                 self.assertEqual(self.archived(), [])
 
-    def test_record_that_cannot_be_put_back_still_blocks_this_game(self):
-        self.leave_record()
-        real, other = Path.rename, b'{"other": 1}'
+    def swap_during_archive(self, *, readable=True, creatable=True, race=None):
+        """移出时记录被换成 OTHER，硬链接不可用；race 在写回原位的前一刻另写一份更新的记录。"""
+        rename, opened, read = Path.rename, Path.open, Path.read_bytes
 
-        def swapped(path, target):
-            if path != self.path:
+        def before_return():
+            if race is not None:
+                with open(self.path, 'wb') as handle:
+                    handle.write(race)
+
+        def renamed(path, target):
+            if path == self.path:
+                path.write_bytes(self.OTHER)
+            else:
+                before_return()
+            return rename(path, target)
+
+        def open_new(path, mode='r', *args, **kwargs):
+            if path == self.path and mode == 'xb':
+                before_return()
+                if not creatable:
+                    raise PermissionError('占用')
+            return opened(path, mode, *args, **kwargs)
+
+        def read_bytes(path):
+            if not readable and path.parent == self.history:
                 raise PermissionError('占用')
-            self.path.write_bytes(other)
-            return real(path, target)
+            return read(path)
+        stack = ExitStack()
+        for name, new in (('rename', renamed), ('open', open_new), ('read_bytes', read_bytes)):
+            stack.enter_context(patch.object(Path, name, new=new))
+        stack.enter_context(patch('os.link', side_effect=OSError('不支持硬链接')))
+        return stack
+
+    OTHER = b'{"other": 1}'
+
+    def test_swapped_record_blocks_only_the_shop_after_restart(self):
+        for readable in (True, False):
+            with self.subTest(readable=readable):
+                self.path.unlink(missing_ok=True)
+                original = self.leave_record()
+                shop = self.journal.vine_shop()
+                # 硬链接、改名都用不了时独占重建；移走的内容读不出就用核对过的原内容。
+                rename = Path.rename
+
+                def stuck(path, target):
+                    if path != self.path:
+                        raise PermissionError('占用')
+                    path.write_bytes(self.OTHER)
+                    return rename(path, target)
+                with self.swap_during_archive(readable=readable), patch.object(Path, 'rename', new=stuck):
+                    self.assertFalse(shop.archive_vine_shop_after_new_game(shop.vine_shop_record_id()))
+                self.assertTrue(shop.archive_problem)
+                self.assertTrue(self.path.exists(), '重启后不再阻止')
+                self.assertEqual(self.path.read_bytes(), self.OTHER if readable else original)
+                self.assertEqual(self.archived(), [] if readable else [self.OTHER])       # 读不出的那份留着
+                restarted = self.open()
+                self.assertFalse(restarted.has_pending())
+                self.assertFalse(restarted.coffee_reward().has_pending())
+                self.assertTrue(restarted.vine_shop().has_pending())
+                game = self.play(['resume', *GAME], shops=['ok'])
+                self.assertEqual(game.sales, [])
+
+    def test_putting_back_never_overwrites_a_newer_record(self):
+        self.leave_record()
+        shop, newer = self.journal.vine_shop(), b'{"newer": 1}'
+        with self.swap_during_archive(race=newer):
+            self.assertFalse(shop.archive_vine_shop_after_new_game(shop.vine_shop_record_id()))
+        self.assertEqual(self.path.read_bytes(), newer)
+        self.assertEqual(self.archived(), [self.OTHER])
+
+    def test_record_that_cannot_be_recreated_still_blocks_this_game(self):
+        self.leave_record()
         game = Game(self.open(), ['stage', *GAME], shops=['ok'])
-        with patch.object(Path, 'rename', new=swapped), patch('os.link', side_effect=OSError):
+        with self.swap_during_archive(creatable=False):
             game.run()
-        self.assertEqual(self.archived(), [other])       # 内容没有丢
         self.assertEqual(game.sales, [])
         self.assertTrue(any(KEPT in note and '未能留档' in note for note in game.shop_notes()), game.shop_notes())
+
+    def test_expected_record_is_required(self):
+        record = self.leave_record()
+        shop = self.journal.vine_shop()
+        with self.assertRaises(TypeError):
+            shop.archive_vine_shop_after_new_game()
+        self.assertFalse(shop.archive_vine_shop_after_new_game(None))
+        self.assertTrue(shop.archive_problem)
+        self.assertEqual(self.path.read_bytes(), record)
 
     def test_global_and_coffee_scopes_cannot_archive(self):
         record = self.leave_record()
         for journal in (self.journal, self.journal.coffee_reward()):
             journal.path.write_bytes(record)     # 内容相同但不在商店作用域，也不能由这里移走
             self.assertIsNone(journal.vine_shop_record_id())
-            self.assertFalse(journal.archive_vine_shop_after_new_game())
+            self.assertFalse(journal.archive_vine_shop_after_new_game(hashlib.sha256(record).hexdigest()))
             self.assertEqual(journal.path.read_bytes(), record)
         self.assertEqual(self.path.read_bytes(), record)
         self.assertEqual(self.archived(), [])

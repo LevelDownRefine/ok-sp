@@ -135,10 +135,10 @@ class ActionJournal:
         except OSError:
             return ''
 
-    def archive_vine_shop_after_new_game(self, expected: str | None = None) -> bool:
+    def archive_vine_shop_after_new_game(self, expected: str | None) -> bool:
         """调用方确认新局后，把旧局的局内商店记录移入留档目录，返回是否移出。
 
-        expected 是开新局时 vine_shop_record_id() 的值：内容不同就不是那一笔，原样保留。
+        expected 是开新局时 vine_shop_record_id() 的值：当时没有记录（None）或内容不同就不是那一笔，原样保留。
         有记录却没有移出时，原因写在 archive_problem；没有记录时为空串。
         """
         self.archive_problem = ''
@@ -149,31 +149,43 @@ class ActionJournal:
             if not self._is_vine_shop_record(json.loads(data.decode('utf8'))):
                 self.archive_problem = '记录不是局内商店的升级或出售'
                 return False
-            if expected is not None and _digest(data) != expected:
-                self.archive_problem = '记录在开新局后有变化'
+            if expected is None or _digest(data) != expected:
+                self.archive_problem = '记录在开新局后出现或有变化'
                 return False
             history = self.path.parent / 'vine-shop-history'
             history.mkdir(exist_ok=True)
             moved = history / f'not-verified-new-game-{time.time_ns()}-{_name_suffix()}.json'
             self.path.rename(moved)
             try:
-                same = moved.read_bytes() == data
+                taken = moved.read_bytes()
             except OSError:
-                same = False
-            if not same:
+                taken = None
+            if taken != data:
                 # 核对之后、移出之前被替换（或读不回来）：不能认定移走的是那一笔，放回原位继续保护。
                 self.archive_problem = '记录在留档时被替换或无法复核'
-                if not _put_back(self.path, moved) and not self.path.exists():
-                    moved.rename(self.path)  # 不支持硬链接的磁盘
+                if not _put_back(self.path, moved):
+                    self._restore_vine_shop(moved, taken, data)
                 return False
             return True
         except FileNotFoundError:
             pass  # 没有记录
-        except ValueError:
-            self.archive_problem = '记录已损坏'
+        except (ValueError, RecursionError):
+            self.archive_problem = '记录已损坏或无法解析'
         except OSError as error:
             self.archive_problem = self.archive_problem or f'文件操作失败（{type(error).__name__}）'
         return False
+
+    def _restore_vine_shop(self, moved: Path, taken: bytes | None, original: bytes) -> None:
+        """硬链接放不回时，在原位独占重建记录，重启后仍阻止商店。绝不覆盖期间新出现的记录。
+
+        移走的内容读不出时改用核对过的原内容，移走的那份留在留档目录。写到一半出错也留下文件继续阻止。
+        """
+        try:
+            _write_new_bytes(self.path, original if taken is None else taken)
+        except FileExistsError:
+            return  # 原位已有更新的记录，由它继续阻止
+        if taken is not None:
+            moved.unlink(missing_ok=True)
 
     def has_pending(self) -> bool:
         self._scope_legacy_records()
