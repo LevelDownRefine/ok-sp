@@ -1,27 +1,18 @@
 # 交接
 
 - 记录时间：2026-12-22
-- 分支与核对过的提交：feat/release-verify-150，基于 origin/main 146baf7
-- 一行状态：五条验收标准均已在代码和离线测试中实现；未经真实发布流程运行
+- 分支与核对过的提交：feat/release-verify-150，已变基到 origin/main 9bde7f3；首个提交 c584c1b（原 12d766e），其后为独立审查修复
+- 一行状态：五条验收标准已实现，独立审查提出的路径别名、包根与解释器目录、损坏包、包名写法和清单细节已修；未经真实发布流程运行
 - 下一步具体动作：开 PR 请维护者审查；下一次打标签发布时观察 Preflight、Verify、Re-verify 三步的摘要
 - 阻塞或待维护者决定：
-  - 随包图片白名单 `IMAGES` 目前只有 assets/ok-sp.png 和 docs/daily-ui.png，以后新增文档图片需同步
-  - AGENTS.md 和 docs/README.en.md 仍写 398 张模板，清单实际 414 张（本卡不改，也不再用总数校验）
-- 已做改动：
-  - tools/verify_release.py：拆成可复用检查，新增 `--preflight`、`--portable`、`--check-only` 三种只读用法；CI 原用法保留，先校验再移除两个上游脚本，最后只读复核
-  - tools/build_portable.py：测试版不生成安装包，打印校验摘要
-  - .github/workflows/release.yml：构建前 Preflight，发布前 Re-verify；未改触发条件、权限和发布目标，新步骤不用密钥
-  - tests/test_distribution.py：临时目录合成发布包的正反例；原有用例和断言未改
-  - docs/release-check.md：命令、检查内容和发布流程
+  - 随包图片白名单 `IMAGES` 只有 assets/ok-sp.png 和 docs/daily-ui.png；`python/` 根目录白名单按公开 v0.0.33 的内置解释器列出，PyAppify 换解释器布局时需同步
+  - AGENTS.md 和 docs/README.en.md 仍写 398 张模板，清单实际 414 张（本卡不改，也不用总数校验）
+- 已做改动：tools/verify_release.py、tools/build_portable.py、.github/workflows/release.yml、tests/test_distribution.py、docs/release-check.md（详见 PR 说明）
 - 已核实结论与证据：
-  - 公开 v0.0.33 正式版（下载到本机临时目录，只读）`--check-only --source-ref v0.0.33` 全部通过；包内 working/ 与标签树逐文件一致（392 个文本文件为 CRLF）
-  - 同一 ZIP 改名为 beta.4 后 `--portable` 失败，列出 pyappify-package.json、app.json、源码 VERSION 和显示版本
-  - Windows Python 3.11（WSL 互操作）读取 v0.0.33 原生启动器清单为 requireAdministrator；notepad.exe 被拒
-  - 公开 v0.0.33-beta.1 用当前检出核对：通道、索引、受管清单、源码一致均通过，模板和角色图因该版早于当前审核清单而失败，符合预期（旧版本须在对应标签检出中核对）
-- 跑过的检查与结果：
-  - venv：全量 1787 项通过，跳过 150；venv-ok（offscreen）：全量 1792 项通过，跳过 108
-  - 负对照：新测试在 origin/main 的工具上全部报错；main 的 check() 接受 12 种合成坏包
-  - 定向变异 61 个全部被测试发现
-  - preflight 在 Python 3.9 下可运行（CI 构建前的解释器版本未知）
-- 待验证的假设：Windows runner 的默认 python 能运行 preflight；`PYTHONUTF8` 与 stdout 重配置足以输出中文摘要
+  - 公开 v0.0.33 正式版（下载到本机临时目录，只读，不入库）在加严后的规则下包内各项仍全部通过，无误报；改名为 beta.4 后报出四处版本不符
+  - 真实内置解释器 python/ 根目录只有 DLLs、Lib、Scripts、tcl、python*.exe/dll、vcruntime*.dll、LICENSE.txt、__install__.json；图片只在 tcl/ 和 site-packages/ 深处；类密钥文件只有 certifi/cacert.pem；无目录条目、链接和压缩包
+  - Windows Python（WSL 互操作）读取 v0.0.33 原生启动器清单为 requireAdministrator
+- 跑过的检查与结果：见 PR 说明「实际结果」；测试只经 ~/ok-sp-dev/bin/oktest（限内存 Docker）运行
+- 未做（审查建议中跳过）：app.json 未知字段（如额外的 CDK）不拦截，PyAppify 升级会改字段，白名单容易误报；文件正文不扫描凭据（文档已写明）
+- 待验证的假设：Windows runner 的默认 python 能运行 preflight；新测试在 windows-2022 上的路径均合法（已加清理前检查，未在 Windows 实跑）
 - 等待的实机反馈：无，需要一次真实标签发布才能确认 CI 步骤

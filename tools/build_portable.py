@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 
-from verify_release import channel_of, check
+from verify_release import channel_of, check, utf8_output
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -21,6 +21,7 @@ def build():
                     "--version", "v2.0.1", "--app_version", VERSION,
                     "--add_version_name", "true", "--build_setup", str(channel == "stable").lower(),
                     "--package_zip", "false", "--package_update", "true"], cwd=ROOT, check=True)
+    utf8_output()
     print(check(ROOT / "pyappify_dist", VERSION, channel).text())
 
 

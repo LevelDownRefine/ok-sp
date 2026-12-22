@@ -227,6 +227,12 @@ class PackageFixture:
         app = 'data/apps/ok-sp/'
         out = {'ok-sp.exe': self.launcher, app + 'pyappify-launcher.exe': self.launcher,
                app + 'python/pythonw.exe': b'MZ-python'}
+        # 与真实内置解释器同类的文件，防止规则误伤（取自公开 v0.0.33 包的目录结构，内容为占位）。
+        out.update({app + p: b'\x89PNG\r\n\x1a\n' if p.endswith(('.png', '.gif')) else b'x' for p in (
+            'python/python312.dll', 'python/vcruntime140_1.dll', 'python/LICENSE.txt', 'python/__install__.json',
+            'python/DLLs/_ssl.pyd', 'python/Scripts/pip.exe', 'python/Lib/site-packages/certifi/cacert.pem',
+            'python/tcl/tk8.6/images/logo.png', 'python/Lib/site-packages/win32com/HTML/image/pycom.gif',
+            'python/Lib/site-packages/ok/gui/icons/settings.png', 'python/Lib/site-packages/mcp/server/auth/token.py')})
         for path, data in self.source.items():
             if self.crlf and path.endswith(('.md', '.py', '.yml')):
                 data = data.replace(b'\n', b'\r\n')
@@ -303,7 +309,6 @@ class ReleaseCheckTests(TestCase):
                if re.search(r'[<>:"|?*\x00-\x1f\\]', p.name) or p.name[-1] in '. ' or p.is_symlink()
                or re.fullmatch(r'(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?', p.name, re.I)]
         self.assertEqual(bad, [])
-
 
     def fixture(self, name='dist', **options):
         return PackageFixture(self.root/name, **options)
@@ -423,6 +428,28 @@ class ReleaseCheckTests(TestCase):
         self.assertEqual(self.verify.label_versions('ok-sp-win32-Windows-full-v0.0.33.zip'), ['v0.0.33'])
         self.assertEqual(self.verify.label_versions('ok-sp/ok-sp'), [])
         self.assertEqual(self.verify.label_versions('ok-sp-2026.12.22'), [])
+        parse = self.verify.parse_labels
+        for label, found in [('ok-sp测试版v0.0.40-beta.3', ['v0.0.40-beta.3']), ('v0.0.40-beta.3测试版', ['v0.0.40-beta.3']),
+                             ('ok_sp_v0.0.40-beta.3', ['v0.0.40-beta.3']), ('ok-sp-v0.0.40-beta3', ['v0.0.40-beta.3']),
+                             ('ok-sp-V0.0.40-Beta.3', ['v0.0.40-beta.3']), ('ok-sp-v0.0.40_beta_3', ['v0.0.40-beta.3']),
+                             ('ok-sp-beta.3', ['beta.3']), ('ok-sp-BETA3', ['beta.3']), ('ok-sp-0.0.33', ['v0.0.33']),
+                             ('ok-sp-2026-12-22-v0.0.40', ['v0.0.40'])]:
+            with self.subTest(label=label):
+                self.assertEqual(parse(label), (found, []))
+        self.assertEqual(parse('ok-sp-v0.0.33.1'), ([], ['v0.0.33.1']))
+        self.assertEqual(parse('ok-sp-v0.33'), ([], ['v0.33']))
+
+    def test_package_name_mismatch_fails_with_any_spelling(self):
+        fix = self.fixture(version='v0.0.40-beta.4')
+        for i, label in enumerate(['ok-sp测试版v0.0.40-beta.3', 'v0.0.40-beta.3测试版', 'ok_sp_v0.0.40-beta.3', 'ok-sp-beta.3',
+                                   'ok-sp-v0.0.40-beta3', 'ok-sp-V0.0.40-beta.3', 'ok-sp-0.0.33', 'ok-sp-v0.0.40_beta.3',
+                                   'ok-sp-v0.0.33.1']):
+            with self.subTest(label=label):
+                report = self.portable(fix, fix.write_zip(self.root/f'{label}.zip'))
+                self.assertOnlyFails(report, '版本一致', '包名')
+        for label in ('ok-sp测试版v0.0.40-beta.4', 'OK-SP-V0.0.40-BETA4', 'ok-sp-beta.4', 'ok-sp-2026.12.22'):
+            with self.subTest(label=label):
+                self.assertTrue(self.portable(fix, fix.write_zip(self.root/f'{label}.zip')).ok)
 
     # ---- 模板、角色图、受管清单、源码 ----
 
@@ -467,8 +494,8 @@ class ReleaseCheckTests(TestCase):
 
     def test_managed_manifest_matches_every_packaged_file(self):
         fix = self.fixture('unmanaged')
-        fix.add('data/apps/ok-sp/python/stale.pyd', b'old', managed=False)
-        self.assertOnlyFails(self.release(fix), '受管文件清单', '清单未登记 python/stale.pyd')
+        fix.add('data/apps/ok-sp/python/DLLs/stale.pyd', b'old', managed=False)
+        self.assertOnlyFails(self.release(fix), '受管文件清单', '清单未登记 python/DLLs/stale.pyd')
         fix = self.fixture('missing')
         fix.drop.add('data/apps/ok-sp/python/pythonw.exe')
         self.assertFails(self.release(fix), '包结构', 'pythonw.exe')
@@ -559,7 +586,7 @@ class ReleaseCheckTests(TestCase):
         self.assertOnlyFails(report, '包结构', 'ok-sp.cmd')
         fix = self.fixture('stray')
         fix.add('notes.txt', b'x')
-        self.assertOnlyFails(self.portable(fix), '包结构', '受管目录外有多余文件 ok-sp/notes.txt')
+        self.assertOnlyFails(self.portable(fix), '包结构', '未知位置的条目 ok-sp/notes.txt')
 
     # ---- 个人数据 ----
 
@@ -696,3 +723,240 @@ class ReleaseCheckTests(TestCase):
         (repo/'src/config.py').write_text("VERSION = 'v0.0.40'\nC = {'version': VERSION, 'mcp': {'enabled': True}}\n",
                                           encoding='utf8')
         self.assertFails(self.verify.preflight(repo, 'v0.0.40', 'stable'), 'MCP 关闭')
+
+
+class ReleaseCheckHardeningTests(TestCase):
+    """#150 独立审查后补的反例：路径别名、包根与解释器目录、损坏包、包名写法和清单细节。"""
+    setUp = ReleaseCheckTests.setUp
+    _created_paths_are_windows_safe = ReleaseCheckTests._created_paths_are_windows_safe
+    fixture = ReleaseCheckTests.fixture
+    release = ReleaseCheckTests.release
+    portable = ReleaseCheckTests.portable
+    assertFails = ReleaseCheckTests.assertFails
+    assertOnlyFails = ReleaseCheckTests.assertOnlyFails
+    _reinspect = ReleaseCheckTests._reinspect
+
+    def raw(self, fix, entries, name='raw'):
+        """写出测试包后直接追加 ZIP 条目：None 为目录条目，('link', 目标) 为符号链接。"""
+        import stat
+        from zipfile import ZipFile, ZipInfo
+        path = fix.write_zip(self.root/f'{name}-{fix.version}.zip')
+        with ZipFile(path, 'a') as bundle:
+            for entry, data in entries.items():
+                if isinstance(data, tuple):
+                    info = ZipInfo(entry)
+                    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                    bundle.writestr(info, data[1])
+                else:
+                    bundle.writestr(entry, b'' if data is None else data)
+        return path
+
+    def test_realistic_interpreter_files_pass(self):
+        self.assertTrue(self.release(self.fixture()).ok)
+
+    def test_private_files_outside_working_are_rejected(self):
+        base = 'data/apps/ok-sp/'
+        cases = ['configs/settings.json', 'screenshot.png', 'daily-pending-coffee.json', 'logs/run.txt', 'signing.pfx',
+                 'recordings/a.ts', '.update/state.json', 'update-settings.json', 'python/shot.png',
+                 'python/configs/user.json', 'python/.env.local', 'python/backup.zip',
+                 'python/Lib/site-packages/x/daily-pending.json', 'python/Lib/site-packages/x/run.log',
+                 'python/Lib/site-packages/x/server.key', 'python/Lib/site-packages/x/.env', 'python/Lib/x/clip.mp4']
+        for i, rel in enumerate(cases):
+            with self.subTest(rel=rel):
+                fix = self.fixture(f'case{i}')
+                fix.add(base + rel, b'uid=1', tracked=False)
+                report = self.release(fix)
+                self.assertFalse(report.ok, report.text())
+                self.assertIn(rel.rsplit('/', 1)[-1], report.text())
+        for rel, reason in [('python/Lib/site-packages/x/daily-pending.json', '待核验'),
+                            ('python/Lib/site-packages/x/run.log', '日志'), ('python/Lib/site-packages/x/server.key', '凭据'),
+                            ('python/.env.local', '凭据'), ('configs/settings.json', '个人配置'),
+                            ('python/shot.png', '截图'), ('screenshot.jpg', '截图'), ('python/backup.zip', '压缩包')]:
+            self.assertIn(reason, self.verify.private_reason('ok-sp/' + base + rel) or '', rel)
+
+    def test_path_aliases_and_symlinks_cannot_bypass_source_check(self):
+        top = 'ok-sp/data/apps/ok-sp/'
+        cases = {'Working/src/config.py': b'x', 'WORKING/uid-notes.txt': b'x', 'working./src/config.py': b'x',
+                 'working /src/config.py': b'x', './working/src/config.py': b'x', 'working//src/config.py': b'x',
+                 'working/src\\config.py': b'x', 'working/main.py:evil': b'x', 'working/con.txt': b'x',
+                 'working/Main.py': b'x', 'Working/': None,
+                 'python/link.dll': ('link', b'../../../../evil'), 'working/docs/link.md': ('link', b'/etc/passwd')}
+        reasons = {'working./src/config.py': '以点或空格结尾', 'working /src/config.py': '以点或空格结尾',
+                   './working/src/config.py': '. 或 ..', 'working//src/config.py': '. 或 ..',
+                   'working/src\\config.py': '反斜杠', 'working/main.py:evil': '不允许的字符',
+                   'working/con.txt': '保留名', 'working/Main.py': '大小写', 'python/link.dll': '符号链接',
+                   'Working/src/config.py': '未知位置'}
+        for i, (rel, data) in enumerate(cases.items()):
+            with self.subTest(rel=rel):
+                report = self.portable(self.fixture(f'a{i}'), self.raw(self.fixture(f'a{i}'), {top + rel: data}, f'a{i}'))
+                self.assertFails(report, '包结构', reasons.get(rel, ''))
+        fix = self.fixture('abs')
+        self.assertFails(self.portable(fix, self.raw(fix, {'/abs.txt': b'x'}, 'abs')), '包结构', '绝对路径')
+        fix = self.fixture('pyroot')
+        self.assertFails(self.portable(fix, self.raw(fix, {top + 'python/notes.txt': b'x'}, 'pyroot')),
+                             '包结构', '未知位置的条目 ' + top + 'python/notes.txt')
+        for i, entry in enumerate(['elsewhere/', 'C:/evil/', 'ok-sp/extra/', 'ok-sp/data/other/x.txt']):
+            with self.subTest(entry=entry):
+                fix = self.fixture(f'o{i}')
+                self.assertFails(self.portable(fix, self.raw(fix, {entry: None if entry.endswith('/') else b'x'}, f'o{i}')),
+                                 '包结构')
+        fix = self.fixture('privdir')
+        self.assertOnlyFails(self.portable(fix, self.raw(fix, {top + 'working/configs/': None}, 'privdir')),
+                             '拒绝个人数据', 'working/configs/')
+        fix = self.fixture('dirs')
+        ok = self.raw(fix, {'ok-sp/': None, 'ok-sp/data/': None, top: None, top + 'working/': None,
+                            top + 'working/src/': None, top + 'python/Lib/': None}, 'dirs')
+        self.assertTrue(self.portable(fix, ok).ok, self.portable(fix, ok).text())
+
+    def test_extracted_directory_reports_files_beside_the_package(self):
+        from zipfile import ZipFile
+        fix = self.fixture(version='v0.0.40-beta.4')
+        target = self.root/'ok-sp-v0.0.40-beta.4'
+        with ZipFile(fix.write_zip(self.root/'pkg.zip')) as bundle:
+            bundle.extractall(target)
+        (target/'configs').mkdir()
+        (target/'configs/settings.json').write_bytes(b'{}')
+        (target/'screenshot.png').write_bytes(b'x')
+        (target/'ok-sp.log').write_bytes(b'x')
+        report = self.portable(fix, target)
+        self.assertOnlyFails(report, '包结构', 'configs/', 'screenshot.png', 'ok-sp.log')
+        self.assertEqual((target/'configs/settings.json').read_bytes(), b'{}')
+
+    def test_symlink_inside_extracted_directory_is_reported(self):
+        import os
+        from zipfile import ZipFile
+        fix = self.fixture()
+        target = self.root/'pkg'
+        with ZipFile(fix.write_zip(self.root/'pkg.zip')) as bundle:
+            bundle.extractall(target)
+        link = target/'ok-sp/data/apps/ok-sp/working/docs/link.md'
+        try:
+            os.symlink(target/'ok-sp/data/apps/ok-sp/working/main.py', link)
+        except (OSError, NotImplementedError):
+            self.skipTest('当前系统不允许创建符号链接')
+        try:
+            self.assertFails(self.portable(fix, target), '包结构', '符号链接')
+        finally:
+            link.unlink()
+
+    def test_corrupt_packages_are_reported_not_crashed(self):
+        import io, json
+        from contextlib import redirect_stdout, redirect_stderr
+        from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+        fix = self.fixture()
+        path = fix.write_zip(self.root/'good.zip')
+        out = io.BytesIO()
+        with ZipFile(path) as src, ZipFile(out, 'w', ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                dst.writestr(info.filename, src.read(info.filename))
+            victim = [i for i in dst.infolist() if i.filename.endswith('working/main.py')][0]
+            offset = victim.header_offset + 30 + len(victim.filename.encode())
+        data = bytearray(out.getvalue())
+        data[offset:offset + 2] = b'\xff\xff'
+        broken = self.root/'broken.zip'
+        broken.write_bytes(bytes(data))
+        report = self.portable(fix, broken)
+        self.assertFalse(report.ok)
+        self.assertIn('拒绝个人数据', [row[0] for row in report.rows], report.text())
+        self.assertIn('main.py', report.text())
+        # zipfile 写入时会清掉加密标志，直接改本地头和中央目录里的标志位。
+        data = bytearray(path.read_bytes())
+        with ZipFile(path) as src:
+            victim = [i for i in src.infolist() if i.filename.endswith('working/main.py')][0]
+        data[victim.header_offset + 6] |= 1
+        central = data.index(b'PK\x01\x02')
+        while data[central + 46:central + 46 + len(victim.filename)] != victim.filename.encode():
+            central = data.index(b'PK\x01\x02', central + 4)
+        data[central + 8] |= 1
+        encrypted = self.root/'encrypted.zip'
+        encrypted.write_bytes(bytes(data))
+        with ZipFile(encrypted) as check, self.assertRaises(RuntimeError):
+            check.read(victim.filename)
+        report = self.portable(fix, encrypted)
+        self.assertFails(report, '包结构', '无法读取', 'main.py')
+        notzip = self.root/'ok-sp-v0.0.40.zip'
+        notzip.write_bytes(b'not a zip')
+        self.assertFalse(self.portable(fix, notzip).ok)
+        with patch.object(self.verify, 'source_tree', return_value=fix.source_tree()), \
+                patch.object(self.verify, 'TEMPLATE_MANIFEST', fix.manifest_digest), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            for target in (broken, encrypted, notzip):
+                self.assertEqual(self.verify.main(['--portable', str(target), '--version', 'v0.0.40']), 1)
+        folder = self.fixture('idx').write_release()
+        index = folder/'ok-sp-win32-Windows-update.json'
+        good = json.loads(index.read_text(encoding='utf8'))
+        for i, value in enumerate([[], dict(good, full=[]), dict(good, full=None), 'text']):
+            with self.subTest(index=value if i else 'list'):
+                index.write_text(json.dumps(value), encoding='utf8')
+                fixture = PackageFixture(folder, version='v0.0.40')
+                self.assertFails(self._reinspect(fixture), '更新索引与 ZIP', '不是 JSON 对象')
+        for key, value in (('update', None), ('update', {'sources': None}), ('files', [])):
+            with self.subTest(meta=key):
+                fix = self.fixture(f'meta-{key}-{value is None}')
+                fix.meta[key] = value
+                if key == 'files':
+                    class Listed(PackageFixture):
+                        def managed(self, files):
+                            return []
+                    fix = Listed(self.root/'listed')
+                report = self.release(fix)
+                self.assertFalse(report.ok)
+        report = self.verify.Report('x')
+        report.run('读取', lambda: (_ for _ in ()).throw(OSError('设备未就绪')))
+        report.run('后续', lambda: '仍会执行')
+        self.assertEqual([row[1] for row in report.rows], ['失败', '通过'])
+        self.assertIn('设备未就绪', report.rows[0][2])
+
+    def test_committed_raw_assets_are_rejected_by_content_and_extension(self):
+        working = 'data/apps/ok-sp/working/'
+        png = b'\x89PNG\r\n\x1a\n data'
+        for i, (rel, data) in enumerate([('docs/frame.dat', png), ('docs/note.txt', b'\xff\xd8\xff\xe0jpeg'),
+                                         ('docs/clip.bin', b'\0\0\0\x18ftypmp42'), ('docs/raw.zip', b'PK\x03\x04'),
+                                         ('docs/frame.heic', b'x'), ('docs/x.jfif', b'x'), ('docs/run.log.1', b'x'),
+                                         ('docs/clip.ts', b'x'), ('k.ppk', b'x'), ('docs/archive.7z', b'x')]):
+            with self.subTest(rel=rel):
+                fix = self.fixture(f'r{i}')
+                fix.add(working + rel, data)
+                self.assertOnlyFails(self.release(fix), '拒绝个人数据', rel.rsplit('/', 1)[-1])
+
+    def test_managed_record_needs_size_and_digest(self):
+        class NoSize(PackageFixture):
+            def managed(self, files):
+                out = super().managed(files)
+                out['working/main.py'].pop('size')
+                out['python/pythonw.exe'] = 'not a record'
+                return out
+        self.assertOnlyFails(self.release(NoSize(self.root/'nosize')), '受管文件清单', 'working/main.py',
+                             'python/pythonw.exe')
+
+    def test_launcher_update_method_must_be_known(self):
+        for i, method in enumerate(['auto_update_pre_release', 'NIGHTLY', 3]):
+            with self.subTest(method=method):
+                fix = self.fixture(f'm{i}')
+                fix.app['update_method'] = method
+                self.assertOnlyFails(self.release(fix), '版本一致', 'update_method')
+        fix = self.fixture('beta', version='v0.0.40-beta.1')
+        fix.app['update_method'] = 'AUTO_UPDATE_PRE_RELEASE'
+        self.assertTrue(self.release(fix).ok)
+
+    def test_ci_check_default_channel_follows_version_like_the_docs(self):
+        fix = self.fixture(version='v0.0.40-beta.1')
+        folder = fix.write_release(sums=False)
+        with patch.object(self.verify, 'TEMPLATE_MANIFEST', fix.manifest_digest), \
+                patch.object(self.verify, 'verify_admin_launcher'), patch.dict('os.environ', {'RELEASE_CHANNEL': ''}):
+            self.assertTrue(self.verify.check(folder, fix.version, source=fix.source_tree()).ok)
+
+    def test_build_portable_prints_chinese_summary_on_a_legacy_console(self):
+        import io, sys
+        sys.path.insert(0, str(ROOT/'tools'))
+        self.addCleanup(sys.path.remove, str(ROOT/'tools'))
+        import build_portable
+        console = io.TextIOWrapper(io.BytesIO(), encoding='cp1252')
+        report = self.verify.Report('正式发布目录 v0.0.33（stable）')
+        with patch.object(build_portable.sys, 'platform', 'win32'), patch.object(build_portable.shutil, 'which',
+                                                                                return_value='npx'), \
+                patch.object(build_portable.subprocess, 'run'), patch.object(build_portable, 'check', return_value=report), \
+                patch.object(sys, 'stdout', console):
+            build_portable.build()
+            console.flush()
+        self.assertIn('正式发布目录'.encode('utf8'), console.buffer.getvalue())

@@ -15,8 +15,10 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import zlib
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
@@ -41,16 +43,31 @@ UNMANAGED = {'app.json', 'pyappify-package.json'}
 PROTECTED = ('app.json', 'update-settings.json', '.update/', 'repo/', 'working/configs/',
              'working/logs/', 'working/screenshots/', 'working/reports/')
 VERSION_RE = re.compile(r'v\d+\.\d+\.\d+(?:-beta\.\d+)?')
-# 包名里的版本须带 v 前缀或 -beta.N 后缀，避免把日期等数字当成版本。
-LABEL_RE = re.compile(r'(?<![\w.])(?:v(\d+\.\d+\.\d+(?:-beta\.\d+)?)|(\d+\.\d+\.\d+-beta\.\d+))(?!\w|\.\d|-beta)')
+# 包名里的版本标记：只用 ASCII 字母数字判断边界（中文、下划线都算分隔），不分大小写，
+# beta 与序号之间可用 . _ - 或不分隔。不带 v 的数字须有三段，ISO 日期先剔除。
+LABEL_RE = re.compile(r'''(?<![A-Za-z0-9.])(?:
+      (?:v(?P<tagged>\d+(?:\.\d+)+)|(?P<bare>\d+(?:\.\d+){2,}))(?:[._-]?beta[._-]?(?P<beta>\d+))?
+    | beta[._-]?(?P<lone>\d+)
+    )(?![A-Za-z0-9]|\.\d)''', re.I | re.X)
+DATE_RE = re.compile(r'(?<![0-9])(?:19|20)\d\d([._-])\d{1,2}\1\d{1,2}(?![0-9])')
 # 通用模板和旅馆角色图另按清单核对；其余随包图片只允许下列已审核文件。
 IMAGES = {'assets/ok-sp.png', 'docs/daily-ui.png'}
-IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.gif', '.tif', '.tiff')
-MEDIA_EXT = ('.log', '.mp4', '.mkv', '.avi', '.mov', '.webm', '.flv', '.dmp')
+IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.jfif', '.bmp', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif', '.avif')
+ARCHIVE_EXT = ('.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.bz2', '.xz')
+MEDIA_EXT = ('.mp4', '.mkv', '.avi', '.mov', '.webm', '.flv', '.dmp')
+LOG_RE = re.compile(r'\.log(\.\d+)?$')
 SECRET_NAMES = {'.env', 'id_rsa', 'id_ed25519', '.git-credentials', '.netrc', '.pypirc',
                 'update-settings.json', 'official_launcher.txt'}
-SECRET_EXT = ('.pem', '.key', '.pfx', '.p12', '.kdbx')
-PRIVATE_DIRS = ('configs/', 'logs/', 'reports/', 'screenshots/', 'cache/')
+SECRET_EXT = ('.pem', '.key', '.pfx', '.p12', '.kdbx', '.ppk')
+PRIVATE_NAMES = {'configs', 'logs', 'reports', 'screenshots', 'cache', 'recordings'}
+# 包内只允许这些位置。python/ 根目录按公开 v0.0.33 包中 PyAppify 内置解释器的实际内容列出。
+TOP_DIRS = {TOP, TOP + 'data/', TOP + 'data/apps/', BASE}
+BASE_FILES = {'app.json', 'pyappify-package.json', 'pyappify-launcher.exe'}
+PYTHON_ROOT = re.compile(r'(DLLs|Lib|Scripts|tcl|libs|include)/|python[0-9w]*\.(exe|dll)|vcruntime\d+(_\d+)?\.dll'
+                         r'|LICENSE\.txt|__install__\.json|python\d+\._pth|python\d+\.zip')
+RESERVED = re.compile(r'(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?', re.I)
+MAGIC = (('未授权原始素材或截图', (b'\x89PNG', b'\xff\xd8\xff', b'GIF87a', b'GIF89a', b'II*\0', b'MM\0*')),
+         ('压缩包', (b'PK\x03\x04', b'7z\xbc\xaf', b'Rar!', b'\x1f\x8b')))
 
 
 def verify_admin_launcher(data):
@@ -192,9 +209,27 @@ def check_channel(version, channel):
     return channel
 
 
+def parse_labels(label):
+    """包名或目录名中的版本标记：(规范化后的版本或 beta.N, 无法解析的标记)。"""
+    found, unreadable = [], []
+    for match in LABEL_RE.finditer(DATE_RE.sub(' ', label)):
+        if match['lone']:
+            found.append(f'beta.{match["lone"]}')
+            continue
+        numbers = match['tagged'] or match['bare']
+        if numbers.count('.') != 2:
+            unreadable.append(match[0])
+            continue
+        found.append('v' + numbers + (f'-beta.{match["beta"]}' if match['beta'] else ''))
+    return found, unreadable
+
+
 def label_versions(label):
-    """包名或目录名中显式标出的版本，统一加 v 前缀。"""
-    return ['v' + (tagged or beta) for tagged, beta in LABEL_RE.findall(label)]
+    return parse_labels(label)[0]
+
+
+def label_matches(found, version):
+    return found == version if found.startswith('v') else version.endswith('-' + found)
 
 
 def config_facts(text):
@@ -245,13 +280,52 @@ def check_admin_yaml(text, where):
     return []
 
 
+def path_problem(name):
+    """Windows 上会改名、合并或越界的路径。目录条目以 / 结尾。"""
+    if '\\' in name:
+        return '含反斜杠'
+    if name.startswith('/'):
+        return '绝对路径'
+    for part in (name[:-1] if name.endswith('/') else name).split('/'):
+        if part in ('', '.', '..'):
+            return '含空、. 或 .. 路径段'
+        if part[-1] in '. ':
+            return '路径段以点或空格结尾'
+        if re.search(r'[:<>"|?*\x00-\x1f]', part):
+            return '含 Windows 不允许的字符'
+        if RESERVED.fullmatch(part):
+            return '含 Windows 保留名'
+    return None
+
+
+def allowed_entry(name, allow_scripts):
+    """包内条目只能是启动器、受管应用目录下的已知根条目，大小写须完全一致。"""
+    if name in TOP_DIRS or name == LAUNCHER or (allow_scripts and name in SCRIPTS):
+        return True
+    if not name.startswith(BASE):
+        return False
+    rel = name[len(BASE):]
+    if rel in BASE_FILES or rel in ('working/', 'python/') or rel.startswith('working/'):
+        return True
+    if rel.startswith('python/'):
+        sub = rel[len('python/'):]
+        return bool(PYTHON_ROOT.fullmatch(sub.split('/')[0] + ('/' if '/' in sub else '')))
+    return False
+
+
 class ZipBundle:
     def __init__(self, path):
         self.zip = ZipFile(path)
         self.label = Path(path).name
+        self.siblings = []
 
     def namelist(self):
         return self.zip.namelist()
+
+    def entries(self):
+        """[(名称, file|dir|link)]。"""
+        return [(i.filename, 'link' if stat.S_ISLNK(i.external_attr >> 16) else 'dir' if i.filename.endswith('/')
+                 else 'file') for i in self.zip.infolist()]
 
     def read(self, name):
         return self.zip.read(name)
@@ -261,11 +335,21 @@ class ZipBundle:
 
     def integrity(self):
         names = self.zip.namelist()
-        if len(names) != len(set(names)):
-            raise ValueError('压缩包含重复条目')
-        bad = self.zip.testzip()
-        if bad:
-            raise ValueError(f'压缩包校验失败 {bad}')
+        errors = ['压缩包含重复条目'] if len(names) != len(set(names)) else []
+        broken = {}
+        for info in self.zip.infolist():
+            if info.filename.endswith('/'):
+                continue
+            try:
+                with self.zip.open(info) as stream:
+                    while stream.read(1 << 20):
+                        pass
+            except Exception as error:  # 损坏、加密或不支持的压缩方式都按失败报告
+                broken[info.filename] = f'{type(error).__name__}: {error}'
+        if broken:
+            first = min(broken)
+            errors.append(f'条目无法读取 {_few(broken)}（{first}：{broken[first]}）')
+        return errors
 
     def close(self):
         self.zip.close()
@@ -278,11 +362,25 @@ class DirBundle:
         path = Path(path)
         nested = not (path/'ok-sp.exe').is_file() and (path/'ok-sp').is_dir()
         self.root = path/'ok-sp' if nested else path
-        # 解压目录常为「包名/ok-sp」，此时取上一级目录名作为包名。
+        # 解压目录常为「包名/ok-sp」，此时取上一级目录名作为包名，并报告与 ok-sp/ 并列的其他文件。
         self.label = path.name if nested or path.name != 'ok-sp' else f'{path.parent.name}/{path.name}'
+        self.siblings = sorted(p.name + ('/' if p.is_dir() and not p.is_symlink() else '')
+                               for p in path.iterdir() if p.name != 'ok-sp') if nested else []
+
+    def entries(self):
+        out = []
+        for folder, dirs, files in os.walk(self.root, followlinks=False):
+            base = Path(folder)
+            for name in sorted(dirs):
+                rel = TOP + (base/name).relative_to(self.root).as_posix()
+                out.append((rel, 'link') if (base/name).is_symlink() else (rel + '/', 'dir'))
+            for name in sorted(files):
+                rel = TOP + (base/name).relative_to(self.root).as_posix()
+                out.append((rel, 'link' if (base/name).is_symlink() else 'file'))
+        return out
 
     def namelist(self):
-        return [TOP + p.relative_to(self.root).as_posix() for p in sorted(self.root.rglob('*')) if p.is_file()]
+        return [name for name, kind in self.entries() if kind == 'file']
 
     def _path(self, name):
         if not name.startswith(TOP) or '..' in name.split('/'):
@@ -296,7 +394,7 @@ class DirBundle:
         return self._path(name).stat().st_size
 
     def integrity(self):
-        pass
+        return []
 
     def close(self):
         pass
@@ -311,8 +409,11 @@ class Report:
     def run(self, name, fn, *args):
         try:
             detail = fn(*args)
-        except (ValueError, KeyError, json.JSONDecodeError, SyntaxError, UnicodeDecodeError) as error:
+        except ValueError as error:
             self.rows.append((name, '失败', str(error) or type(error).__name__))
+            return None
+        except Exception as error:  # 损坏的包（zlib、加密、读写错误、结构不符）也只记为本项失败
+            self.rows.append((name, '失败', f'{type(error).__name__}: {error}'))
             return None
         if isinstance(detail, list):
             if detail:
@@ -344,24 +445,42 @@ class Report:
             raise ValueError('；'.join(f'{name}：{detail}' for name, _, detail in self.failures))
 
 
+def _object(value, what):
+    if not isinstance(value, dict):
+        raise ValueError(f'{what} 不是 JSON 对象')
+    return value
+
+
 def _json(bundle, name):
-    return json.loads(bundle.read(name).decode('utf-8-sig'))
+    return _object(json.loads(bundle.read(name).decode('utf-8-sig')), name.rsplit('/', 1)[-1])
 
 
 def check_layout(bundle, allow_scripts):
-    names = bundle.namelist()
-    bundle.integrity()
-    missing = [p for p in REQUIRED if p not in names]
+    """路径必须唯一、合法且位于已知位置，否则 Working/、working./ 等别名会绕过源码比对。"""
+    errors = bundle.integrity()
+    entries = bundle.entries()
+    problems = {}
+    for name, kind in entries:
+        reason = path_problem(name) or ('符号链接' if kind == 'link' else None)
+        if reason:
+            problems.setdefault(reason, []).append(name)
+    errors += [f'{reason} {_few(names)}' for reason, names in problems.items()]
+    folded = {}
+    for name, _ in entries:
+        folded.setdefault(name.rstrip('/').casefold(), []).append(name)
+    clashes = [name for names in folded.values() if len(names) > 1 for name in names]
+    if clashes:
+        errors.append(f'大小写不同或重复的同名条目 {_few(set(clashes))}')
+    files = {name for name, kind in entries if kind == 'file'}
+    missing = [p for p in REQUIRED if p not in files]
     if missing:
-        raise ValueError(f'缺少 {_few(missing)}')
-    allowed_top = {LAUNCHER} | (SCRIPTS if allow_scripts else set())
-    stray = [n for n in names if not n.endswith('/') and not n.startswith(BASE) and n not in allowed_top]
+        errors.append(f'缺少 {_few(missing)}')
+    stray = [name for name, _ in entries if not allowed_entry(name, allow_scripts)]
     if stray:
-        raise ValueError(f'受管目录外有多余文件 {_few(stray)}')
-    unsafe = [n for n in names if n.startswith('/') or '..' in n.replace(chr(92), '/').split('/')]
-    if unsafe:
-        raise ValueError(f'含越界路径 {_few(unsafe)}')
-    return f'{len(names)} 个条目'
+        errors.append(f'未知位置的条目 {_few(stray)}')
+    if bundle.siblings:
+        errors.append(f'测试包目录中 ok-sp/ 以外还有 {_few(bundle.siblings)}')
+    return errors or f'{len(entries)} 个条目'
 
 
 def check_versions(bundle, version, label, channel):
@@ -377,11 +496,17 @@ def check_versions(bundle, version, label, channel):
         if app.get(key) not in (None, version):
             errors.append(f'启动器 app.json {key} 为 {app.get(key)}')
     errors += config_version_errors(bundle.read(WORKING + 'src/config.py').decode('utf8'), version, '打包源码')
-    for found in label_versions(label):
-        if found != version:
-            errors.append(f'包名 {label} 标为 {found}')
-    if channel == 'stable' and app.get('update_method') == 'AUTO_UPDATE_PRE_RELEASE':
+    found, unreadable = parse_labels(label)
+    for item in found:
+        if not label_matches(item, version):
+            errors.append(f'包名 {label} 标为 {item}')
+    if unreadable:
+        errors.append(f'包名 {label} 含无法识别的版本 {"、".join(unreadable)}')
+    method = app.get('update_method', 'AUTO_UPDATE')
+    if channel == 'stable' and method == 'AUTO_UPDATE_PRE_RELEASE':
         errors.append('正式包的启动器默认跟随测试版更新')
+    elif method not in ('MANUAL_UPDATE', 'AUTO_UPDATE', 'AUTO_UPDATE_PRE_RELEASE'):
+        errors.append(f'启动器 app.json update_method 为 {method!r}，PyAppify 无法识别')
     if errors:
         return [f'目标 {version}，但 ' + '；'.join(errors)]
     return f'{version}（{channel}）'
@@ -393,7 +518,8 @@ def check_identity(bundle):
     for key, value in (('app', APP), ('platform', 'win32'), ('profile', 'Windows'), ('index_name', INDEX_NAME)):
         if meta.get(key) != value:
             errors.append(f'pyappify-package.json {key} 为 {meta.get(key)}')
-    if {'type': 'github', 'repo': 'Xicheng-Z/ok-sp'} not in meta.get('update', {}).get('sources', []):
+    sources = _object(meta.get('update'), 'pyappify-package.json update').get('sources')
+    if not isinstance(sources, list) or {'type': 'github', 'repo': 'Xicheng-Z/ok-sp'} not in sources:
         errors.append('未启用项目 GitHub 源')
     return errors
 
@@ -418,14 +544,17 @@ def check_managed(bundle):
         errors.append(f'清单有、包内缺 {_few(missing)}')
     if extra:
         errors.append(f'包内有、清单未登记 {_few(extra)}')
-    changed = []
+    changed, incomplete = [], []
     for path in sorted(set(managed) & present):
         record = managed[path]
         name = BASE + path
-        if record.get('size') is not None and record['size'] != bundle.size(name):
+        if (not isinstance(record, dict) or not isinstance(record.get('size'), int)
+                or not isinstance(record.get('sha256'), str)):
+            incomplete.append(path)
+        elif record['size'] != bundle.size(name) or record['sha256'] != hashlib.sha256(bundle.read(name)).hexdigest():
             changed.append(path)
-        elif record.get('sha256') != hashlib.sha256(bundle.read(name)).hexdigest():
-            changed.append(path)
+    if incomplete:
+        errors.append(f'清单记录缺少大小或摘要 {_few(incomplete)}')
     if changed:
         errors.append(f'大小或摘要与清单不符 {_few(changed)}')
     return errors or f'{len(managed)} 个受管文件'
@@ -462,7 +591,7 @@ def check_characters(bundle, source):
         raise ValueError('发布提交缺少旅馆角色识别图')
     present = {n[len(WORKING):] for n in bundle.namelist()
                if n.startswith(WORKING + prefix) and not n.endswith('/')}
-    managed = _json(bundle, BASE + 'pyappify-package.json').get('files', {})
+    managed = _object(_json(bundle, BASE + 'pyappify-package.json').get('files'), 'pyappify-package.json files')
     errors = []
     if present - expected:
         errors.append(f'混入未登记的角色图 {_few(present - expected)}')
@@ -472,7 +601,7 @@ def check_characters(bundle, source):
     for path in sorted(expected & present):
         data = bundle.read(WORKING + path)
         if (git_blob(data) != source[path]
-                or managed.get('working/' + path, {}).get('sha256') != hashlib.sha256(data).hexdigest()):
+                or (managed.get('working/' + path) or {}).get('sha256') != hashlib.sha256(data).hexdigest()):
             wrong.append(path)
     if wrong:
         errors.append(f'旅馆角色图或更新清单不符 {_few(wrong)}')
@@ -480,40 +609,74 @@ def check_characters(bundle, source):
 
 
 def private_reason(name):
-    """分发包不能带的文件，返回原因；None 表示允许。"""
+    """分发包不能带的文件或目录，返回原因；None 表示允许。目录条目以 / 结尾。"""
     path = name.replace(chr(92), '/')
-    low = path.lower()
-    leaf = low.rsplit('/', 1)[-1]
-    if '/.git/' in '/' + low:
+    is_dir = path.endswith('/')
+    low = path.lower().rstrip('/')
+    parts = low.split('/')
+    leaf = parts[-1]
+    python = (BASE + 'python/').lower()
+    in_python = low.startswith(python)
+    if '.git' in parts:
         return '仓库元数据'
-    if leaf.endswith(MEDIA_EXT):
-        return '日志或录像'
-    if leaf in SECRET_NAMES:
+    if 'pending-archive' in parts or re.fullmatch(r'daily-pending[^/]*\.json|estate-pending[^/]*\.txt', leaf):
+        return '待核验或归档记录'
+    if leaf in SECRET_NAMES or leaf.startswith('.env.'):
         return '凭据或本机设置'
+    if not is_dir and leaf.endswith(SECRET_EXT) and not (in_python and leaf == 'cacert.pem'):
+        return '凭据'
+    if not is_dir and (LOG_RE.search(leaf) or leaf.endswith(MEDIA_EXT) or (not in_python and leaf.endswith('.ts'))):
+        return '日志或录像'
+    # 包根、应用根、解释器根和 working 根下的个人目录；解释器更深处是第三方包，不按目录名判断。
+    for prefix in (TOP, BASE, BASE + 'python/', WORKING):
+        prefix = prefix.lower()
+        if low.startswith(prefix) and low[len(prefix):].split('/')[0] in PRIVATE_NAMES:
+            return '个人配置、日志、截图或报告'
+    if is_dir:
+        return None
+    parent = low.rsplit('/', 1)[0] + '/'
+    if parent in {p.lower() for p in (TOP, BASE, BASE + 'python/')}:
+        if leaf.endswith(IMAGE_EXT):
+            return '未授权原始素材或截图'
+        if leaf.endswith(ARCHIVE_EXT) and not re.fullmatch(r'python\d+\.zip', leaf):
+            return '压缩包'
     if not low.startswith(WORKING.lower()):
         return None
-    rel = low[len(WORKING):]
-    if rel.startswith(PRIVATE_DIRS):
-        return '个人配置、日志、截图或报告'
-    if re.search(r'(^|/)(daily-pending[^/]*\.json|estate-pending[^/]*\.txt)$', rel) or '/pending-archive/' in '/' + rel:
-        return '待核验或归档记录'
-    if re.match(r'tasks/[^/]+/(log\.md$|local/)', rel):
+    rel = path[len(WORKING):]
+    if re.match(r'tasks/[^/]+/(log\.md$|local/)', rel.lower()):
         return '本地任务日志或私人素材'
-    if leaf.endswith(SECRET_EXT):
-        return '凭据'
-    if leaf.endswith(IMAGE_EXT) and not rel.startswith(('assets/templates/', 'assets/chars/')) \
-            and path[len(WORKING):] not in IMAGES:
+    if leaf.endswith(ARCHIVE_EXT):
+        return '压缩包'
+    if leaf.endswith(IMAGE_EXT) and not exempt_image(rel):
         return '未授权原始素材或截图'
     return None
 
 
+def exempt_image(rel):
+    return rel.startswith(('assets/templates/', 'assets/chars/')) or rel in IMAGES
+
+
+def magic_reason(data):
+    """按文件头识别图片、录像和压缩包，扩展名改了也能发现。"""
+    for reason, heads in MAGIC:
+        if data.startswith(heads):
+            return reason
+    if data[:4] == b'RIFF' and data[8:12] in (b'WEBP', b'AVI '):
+        return '未授权原始素材或截图'
+    if data[4:8] == b'ftyp':
+        return '日志或录像'
+    return None
+
+
 def check_private(bundle):
+    """按路径检查所有条目，并按文件头检查 working/ 中除已审核图片以外的文件。不扫描文件正文中的凭据。"""
     found = {}
-    for name in bundle.namelist():
-        if not name.endswith('/'):
-            reason = private_reason(name)
-            if reason:
-                found.setdefault(reason, []).append(name)
+    for name, kind in bundle.entries():
+        reason = private_reason(name)
+        if not reason and kind == 'file' and name.startswith(WORKING) and not exempt_image(name[len(WORKING):]):
+            reason = magic_reason(bundle.read(name)[:16])
+        if reason:
+            found.setdefault(reason, []).append(name)
     return [f'{reason}：{_few(names)}' for reason, names in found.items()]
 
 
@@ -526,9 +689,9 @@ def check_runtime(bundle, exe_manifest):
     if len(profile) != 1 or profile[0].get('admin') is not True:
         errors.append('启动器 app.json 当前配置未以管理员运行')
     launcher = bundle.read(LAUNCHER)
-    managed = _json(bundle, BASE + 'pyappify-package.json').get('files', {})
+    managed = _object(_json(bundle, BASE + 'pyappify-package.json').get('files'), 'pyappify-package.json files')
     if (not launcher.startswith(b'MZ') or launcher != bundle.read(BASE + 'pyappify-launcher.exe')
-            or hashlib.sha256(launcher).hexdigest() != managed.get('pyappify-launcher.exe', {}).get('sha256')):
+            or hashlib.sha256(launcher).hexdigest() != (managed.get('pyappify-launcher.exe') or {}).get('sha256')):
         errors.append('原生启动器和受管副本不匹配')
     if errors:
         return errors
@@ -539,8 +702,7 @@ def check_runtime(bundle, exe_manifest):
 
 
 def inspect_bundle(report, bundle, version, channel, source, *, allow_scripts, exe_manifest):
-    if report.run('包结构', check_layout, bundle, allow_scripts) is None:
-        return
+    report.run('包结构', check_layout, bundle, allow_scripts)
     report.run('版本一致', check_versions, bundle, version, bundle.label, channel)
     report.run('包标识与更新源', check_identity, bundle)
     report.run('受管文件清单', check_managed, bundle)
@@ -568,12 +730,12 @@ def check_index(folder, version):
     index_path, archive = folder/INDEX_NAME, folder/f'ok-sp-win32-Windows-full-{version}.zip'
     if not index_path.is_file() or not archive.is_file():
         raise ValueError(f'缺少 {INDEX_NAME} 或 {archive.name}')
-    index = json.loads(index_path.read_text(encoding='utf8'))
+    index = _object(json.loads(index_path.read_text(encoding='utf8')), INDEX_NAME)
     errors = []
     for key, value in (('app', APP), ('platform', 'win32'), ('profile', 'Windows'), ('version', version)):
         if index.get(key) != value:
             errors.append(f'更新索引 {key} 为 {index.get(key)}，应为 {value}')
-    full = index.get('full', {})
+    full = _object(index.get('full'), f'{INDEX_NAME} full')
     if full.get('file') != archive.name:
         errors.append(f'更新索引指向 {full.get("file")}，应为 {archive.name}')
     if full.get('size') != archive.stat().st_size:
@@ -639,15 +801,15 @@ def inspect_release(folder, version, channel=None, *, source=None, exe_manifest=
         return report
     source = source_tree() if source is None else source
     exe_manifest = sys.platform == 'win32' if exe_manifest is None else exe_manifest
-    if report.run('更新索引与 ZIP', check_index, folder, version) is None:
-        return report
+    report.run('更新索引与 ZIP', check_index, folder, version)
     report.run('安装包', check_installers, folder, version, channel)
     if not allow_scripts:
         report.run('校验和文件', check_sums, folder, version, channel)
+    archive = folder/f'ok-sp-win32-Windows-full-{version}.zip'
     try:
-        bundle = ZipBundle(folder/f'ok-sp-win32-Windows-full-{version}.zip')
-    except BadZipFile:
-        report.rows.append(('包结构', '失败', '完整 ZIP 无法打开'))
+        bundle = ZipBundle(archive)
+    except (BadZipFile, OSError) as error:
+        report.rows.append(('包结构', '失败', f'{archive.name} 无法打开（{type(error).__name__}）'))
         return report
     try:
         inspect_bundle(report, bundle, version, channel, source, allow_scripts=allow_scripts, exe_manifest=exe_manifest)
@@ -668,8 +830,8 @@ def inspect_portable(path, version, *, source=None, exe_manifest=None):
         return report
     try:
         bundle = DirBundle(path) if path.is_dir() else ZipBundle(path)
-    except BadZipFile:
-        report.rows.append(('包结构', '失败', '测试包 ZIP 无法打开'))
+    except (BadZipFile, OSError) as error:
+        report.rows.append(('包结构', '失败', f'测试包无法打开（{type(error).__name__}）'))
         return report
     try:
         inspect_bundle(report, bundle, version, channel, source, allow_scripts=True, exe_manifest=exe_manifest)
@@ -716,7 +878,7 @@ def preflight(root, version, channel=None):
 def check(folder, version, channel=None, *, source=None):
     """CI 与 build_portable 用：校验后移除上游多生成的两个脚本，重写索引与校验和，再只读复核。"""
     folder = Path(folder)
-    channel = check_channel(version, channel or os.getenv('RELEASE_CHANNEL') or 'stable')
+    channel = check_channel(version, channel or os.getenv('RELEASE_CHANNEL') or channel_of(version))
     source = source_tree() if source is None else source
     exe_manifest = True  # 正式发布必须在 Windows 读取 EXE 清单；非 Windows 会以失败告终
     inspect_release(folder, version, channel, source=source, exe_manifest=exe_manifest,
@@ -745,6 +907,13 @@ def check(folder, version, channel=None, *, source=None):
     return report
 
 
+def utf8_output():
+    """Windows 控制台默认代码页无法输出中文摘要。"""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def publish_summary(report):
     target = os.getenv('GITHUB_STEP_SUMMARY')
     if target:
@@ -763,9 +932,7 @@ def main(argv=None):
     parser.add_argument('--channel', choices=('stable', 'beta'), help='发布通道，默认取 RELEASE_CHANNEL 或按版本判断')
     parser.add_argument('--source-ref', default='HEAD', help='与包内源码比对的提交，默认 HEAD')
     args = parser.parse_args(argv)
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, 'reconfigure'):  # Windows 控制台默认代码页无法输出中文摘要
-            stream.reconfigure(encoding='utf-8', errors='replace')
+    utf8_output()
     version = args.version or os.getenv('GITHUB_REF_NAME')
     if not version:
         version, _, _ = config_facts((ROOT/'src/config.py').read_text(encoding='utf8'))
@@ -783,8 +950,8 @@ def main(argv=None):
     except RuntimeError as error:
         print(f'无法校验：{error}', file=sys.stderr)
         return 2
-    except ValueError as error:
-        print(f'校验失败：{error}', file=sys.stderr)
+    except (ValueError, OSError, BadZipFile, zlib.error) as error:
+        print(f'校验失败：{type(error).__name__}: {error}', file=sys.stderr)
         return 1
     print(report.text())
     publish_summary(report)
