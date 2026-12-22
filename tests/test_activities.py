@@ -83,7 +83,24 @@ class ActivityCases(unittest.TestCase):
                                info_set=Mock(), sleep=Mock(), vine_retry=options or {})
         if clock is not None:
             task.sleep.side_effect = lambda seconds: setattr(clock, 'now', clock.now+seconds)
-        player = SimpleNamespace(step=Mock(side_effect=views), chapter=(1,8) if mode == 'vine' else None)
+        player = SimpleNamespace(chapter=(1,8) if mode == 'vine' else None, receipts=0)
+        script = iter(views) if not callable(views) else None
+        awaiting = []
+
+        def submitted(key, point, *args):
+            # 记录出牌或弃牌提交（按钮 y=692），不记录画面。
+            if key == 'activity_hand' and point[1] == 692:
+                awaiting.append(True)
+        native.click_client.side_effect = submitted
+
+        def step(*args):
+            state = views(*args) if script is None else next(script)
+            if awaiting and state.get('page') == 'hand':
+                # 与真实 vine.Player 一致：提交后能给出手牌页，表示本手回执已确认，每手只加一次（#146）。
+                awaiting.clear()
+                player.receipts += 1
+            return state
+        player.step = step
         with acquire_window_lease() as lease:
             result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
                                   mode, lambda: player, ())
