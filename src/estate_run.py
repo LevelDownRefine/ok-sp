@@ -23,13 +23,7 @@ ENTRY_SECONDS, EXTRA_ROUNDS, ROUND_SECONDS = 10, 3, 5.0
 ENTRY_TOTAL = ENTRY_SECONDS + EXTRA_ROUNDS * ROUND_SECONDS
 # 互斥标志连续两帧以上（稳定冲突）时不追加复核：到 10 秒即停止输入。单帧过渡不算。
 STOP_REASONS = frozenset({MARKER, CONFLICT})
-# 当前页 -> (只发送一次的动作, 下一帧开始等待的页面)。返回时沿原路逐级 Esc。
-NAVIGATION = {
-    HOME: (ESC, MENU),
-    MENU: (CITY, CITY),
-    CITY: ('地产', ESTATE),
-}
-NEXT_PAGE = {target: source for source, (_, target) in NAVIGATION.items()}
+NEXT_PAGE = {ESTATE: CITY, CITY: MENU, MENU: HOME}
 TAKEOVER = '接手提示：请手动关闭弹窗或等待加载结束，返回主界面后再运行。'
 
 # 只接受指定区域内唯一的模板按钮。坐标来自归一化的客户区。
@@ -184,6 +178,21 @@ class EstateRun:
         self.returning = True
         return self._send(ESC, NEXT_PAGE[ESTATE], now)
 
+    def enter_estate(self, page, now):
+        """每次只推进一步，等下一页稳定后再点击。"""
+        if page == HOME:
+            return self._send(ESC, MENU, now)
+        if page == MENU:
+            return self._send(CITY, CITY, now)
+        if page == CITY:
+            return self._send('地产', ESTATE, now)
+
+    def ensure_home(self, page, now):
+        if page == HOME:
+            self.home = self.finished = True
+            return
+        return self._send(ESC, NEXT_PAGE[page], now)
+
     def tick(self, view, now):
         if self.finished:
             return
@@ -191,46 +200,59 @@ class EstateRun:
         previous_time = self.session.last_time
         stable = self.session.feed(view, now).page
         self._count(view, now, self._stage())
-        while (now >= self.deadline and self._entry() and self.rounds < EXTRA_ROUNDS
+        if self._entry():
+            self._extend_entry_wait(view, stable, now)
+        if now >= self.deadline:
+            return self._timeout(view, stable, now)
+        if self.returning:
+            if stable == self.expected:
+                return self.ensure_home(stable, now)
+            return
+        if self.expected == ESTATE:
+            if self.rounds and stable in (HOME, MENU):
+                return self._entry_stop(stable, now)
+            return self.collect_income(view, stable, previous, previous_time, now)
+        if stable == self.expected or (self.expected == HOME and stable == MENU):
+            return self.enter_estate(stable, now)
+
+    def _extend_entry_wait(self, view, stable, now):
+        while (now >= self.deadline and self.rounds < EXTRA_ROUNDS
                 and now < self.entry_end and stable not in (HOME, MENU)
                 and not (view.page == UNKNOWN and self.reason in STOP_REASONS and self.same >= 2)):
             # 只读追加复核：不重置总期限，不再点地产；本帧若已稳定则照常处理。帧间隔超过一轮时连续顺延。
             self.rounds += 1
             self.deadline = min(self.deadline + ROUND_SECONDS, self.entry_end)
-        if now >= self.deadline:
-            if self._entry():
-                # 时限那一帧才稳定的完整地产页同样不领取：按已确认页面返回，说明如实区分。
-                return self._entry_stop(stable, now, '已到城市地产但读数不全' if view == PARTIAL else '')
-            if self.pending:
-                self.notes.append(self.pending + '结果不明，停止领取，不再提交。')
-                if self.stop_uncertain:
-                    self.finished = True
-                    return
-                if stable == ESTATE and not self.returning:
-                    return self._leave(now)
-            self.finished = True
-            if self.pending:
-                self.notes.append('未确认' + self.expected + '，已停止。')
-            else:
-                # 只引用本阶段的拒绝记录，不把入页阶段的诊断写进返回阶段的说明。
-                current = self.last_reject is not None and self.last_reject[0] == self._stage()
-                diag = self.diagnosis() if current else ''
-                self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
-                                  + f'，已停止输入。{TAKEOVER}')
-            return
+
+    def _timeout(self, view, stable, now):
+        if self._entry():
+            # 时限那一帧才稳定的完整地产页同样不领取：按已确认页面返回，说明如实区分。
+            return self._entry_stop(stable, now, '已到城市地产但读数不全' if view == PARTIAL else '')
+        if self.pending:
+            self.notes.append(self.pending + '结果不明，停止领取，不再提交。')
+            if self.stop_uncertain:
+                self.finished = True
+                return
+            if stable == ESTATE and not self.returning:
+                return self._leave(now)
+        self.finished = True
+        if self.pending:
+            self.notes.append('未确认' + self.expected + '，已停止。')
+        else:
+            # 只引用本阶段的拒绝记录，不把入页阶段的诊断写进返回阶段的说明。
+            current = self.last_reject is not None and self.last_reject[0] == self._stage()
+            diag = self.diagnosis() if current else ''
+            self.notes.append(f'未确认{self.expected}' + (f'（{diag}）' if diag else '')
+                              + f'，已停止输入。{TAKEOVER}')
+
+    def collect_income(self, view, stable, previous, previous_time, now):
         if (self.pending == INCOME and self.pending_since is not None and self.settled_at is None
                 and view.page == ESTATE and view.amount == (0, 0)
                 and not view.available and view.cooldown is not None and view.cooldown > 0):
             self.settled_at = now
-        if self._entry() and self.rounds and stable in (HOME, MENU):
-            # 追加复核中已稳定回到主界面或主菜单：立即处理，不等本轮结束。
-            return self._entry_stop(stable, now)
-        if self.expected == HOME and not self.returning and stable == MENU:
-            self.expected = MENU
         if self.income_status_only and self.pending == INCOME:
             old = self.before
             if (old is not None and old.ready and old.stage is not None and previous is not None
-                    and previous_time is not None and self.expected == ESTATE
+                    and previous_time is not None
                     and all(v.page == ESTATE and v.stage == old.stage and not v.available
                             and v.amount == (0, 0) and v.cooldown is not None and v.cooldown > 0
                             for v in (previous, view))
@@ -239,16 +261,8 @@ class EstateRun:
                 self.pending = self.pending_since = self.settled_at = None
                 return self._leave(now)
             return
-        if stable == UNKNOWN or stable != self.expected:
+        if stable != ESTATE:
             return
-        if self.returning:
-            if stable == HOME:
-                self.home = self.finished = True
-                return
-            return self._send(ESC, NEXT_PAGE.get(stable, HOME), now)
-        if stable in NAVIGATION:
-            return self._send(*NAVIGATION[stable], now)
-
         if view == PARTIAL and not self.pending:
             # 已确认地产页但读数不全：只读复核有限新帧，不领取、不重复点入口。
             if self.partial_since is None:

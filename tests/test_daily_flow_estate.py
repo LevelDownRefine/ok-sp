@@ -105,6 +105,8 @@ class FakeEstateRun:
 
     def __init__(self, now, stop_uncertain=False, allow_single_column_extra=None, *, income_status_only=False):
         FakeEstateRun.last_income_status_only = income_status_only
+        self.returning = False
+        self.session = SimpleNamespace(last=None)
         self.finished = False
         self.home = False
         self.pending = None

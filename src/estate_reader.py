@@ -8,7 +8,7 @@ from ok.feature.FeatureSet import TemplateFormatError
 
 from src.daily_flow.modules.pc_ui import home_markers
 from src.estate import View, CITY, ESTATE, HOME, MENU, EMPTY
-from src.estate_run import NAVIGATION, BONUS, INCOME, REJECT, TITLE_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, RATE, FRAME
+from src.estate_run import BONUS, INCOME, REJECT, TITLE_MISSING, MARKER, DIM, INCOME_STATE, CONFLICT, RATE, FRAME
 
 # 内置图标的搜索区按客户区宽高归一化，顺序为左、上、右、下。
 PAGE_ICONS = {
@@ -102,10 +102,10 @@ def inspect(frame, features, read, recognize=None):
         if not pages:
             return reject(TITLE_MISSING)
         page, icon = next(iter(pages.items()))
-        if page in NAVIGATION:
-            action, _ = NAVIGATION[page]
-            target = icon.copy(name=action, y_offset=.046*h if page == CITY else 0)
-            return View(page), [target], logs
+        if page == MENU:
+            return View(MENU), [icon.copy(name=CITY)], logs
+        if page == CITY:
+            return View(CITY), [icon.copy(name='地产', y_offset=.046*h)], logs
 
         # 仅在确认地产页后，用同一帧判断收益和奖励状态。
         icons = match(ICONS)

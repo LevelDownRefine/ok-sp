@@ -859,8 +859,8 @@ class InitialPageTests(ModuleHarness):
 
         def advance(action):
             if self.started_after is None:
-                # 去掉共享循环确认稳定的 2 帧和发送前复读 1 帧
-                self.started_after = screen.reads - 3
+                # 起点确认与共享循环使用同两帧，仅扣除发送前复读
+                self.started_after = screen.reads - 1
             original(action)
         screen.advance = advance
         result = self.run_module(task)

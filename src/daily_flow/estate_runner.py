@@ -5,7 +5,7 @@ from typing import Any, Callable, Iterable
 
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
-from src.estate import ESTATE, pair
+from src.estate import CITY, ESTATE, HOME, MENU, UNKNOWN, pair
 from src.estate_run import BONUS, ESC, INCOME, PARTIAL, button
 
 
@@ -50,9 +50,35 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, read_page: Callable[[Any
     error = ''
 
     view, boxes = None, []
+    start_frames, previous_start = 0, None
+
+    def ensure_start():
+        """复用首组稳定帧。中断恢复只允许返回，正常启动必须在大世界或主菜单。"""
+        nonlocal start_frames, previous_start
+        start_frames += 1
+        page = view.page
+        previous, previous_start = previous_start, None
+        if page == UNKNOWN:
+            gap = '起始页未知'
+        elif not flow.returning and page not in (HOME, MENU):
+            gap = f'当前为{page}，不是主界面或主菜单'
+        elif not flow.returning and page == MENU and button(CITY, boxes) is None:
+            gap = '主菜单未读到唯一城中动向入口'
+        elif previous and previous.page == page:
+            flow.session.last = previous
+            if flow.returning:
+                flow.resume_return(page, monotonic())
+            return True
+        else:
+            previous_start = view
+            gap = '主界面与主菜单切换中' if previous else '仅一帧确认起始页'
+        if start_frames >= 8:
+            raise RuntimeError(f'未确认稳定起点（{gap}；读取 8 帧，只读复核 3 轮），未发送输入。')
+        return False
 
     def decide():
         nonlocal verified_actions, view, boxes
+        lease.assert_valid()
         check_task_runtime(task)
         expired = getattr(gateway, 'expired', None)
         if callable(expired) and expired():
@@ -60,6 +86,8 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, read_page: Callable[[Any
         view, boxes, _ = observe_frame(task.frame)
         check_task_runtime(task)
         task.info_set('识别页面', view.page)
+        if not action_count and not ensure_start():
+            return None
         if view == PARTIAL:
             # 已确认地产页但读数不全（#79），不显示 '? / ?' 或 None。
             for name in ('普通收益', '余额', '里程碑可领', '冷却秒数'):
