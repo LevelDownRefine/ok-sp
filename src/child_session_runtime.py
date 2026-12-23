@@ -15,7 +15,8 @@ import os
 import threading
 import time
 
-from src.config import GAME_CLASS, GAME_EXE
+from src.config import GAME_CLASS, GAME_EXE, child_selected
+from src.daily_flow.actions import default_lease_manager, refused
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
@@ -36,6 +37,12 @@ REWARD_AREAS = {
     "pass_tasks_tab": (850, 27, 931, 103), "pass_track_tab": (760, 25, 836, 102),
     "pass_track_claim": (1314, 950, 1498, 1025), "pass_tasks_claim": (1314, 950, 1498, 1025),
 }
+
+# 标题点击每个游戏进程只有一次。这里列出阻止重复点击的字段：先后各个适配器读写同一份字典，不做复制，
+# 所以点击还在等应答时断开或切换，旧任务稍后写入的结果也不会丢。读写都在执行器线程，下一个任务总在写入之后。
+# 会放行任务的 _ok_title_entered_pid 不能放进来：关闭后的适配器才写入的「已进入」不可信。
+TITLE_RECORD = ("_ok_title_clicked_pid", "_ok_title_clicked_hwnd")
+CHILD_SESSION = "ChildSession"  # OK 中截图方式和输入方式共用的名字
 
 F10_VK = 0x79
 _KEY_VK = {"space": 32, "w": 87, "a": 65, "d": 68, "s": 83, "q": 81, "e": 69, "f": 70,
@@ -80,6 +87,10 @@ def _key_vks(key):
 
 class InputNotSent(RuntimeError):
     """确定没有产生输入：发送前失败，或 agent 以 ``not sent:`` 拒绝。"""
+
+
+class DriverRetired(InputNotSent):
+    """截图方式已切换或断开，这个驱动不再有效。"""
 
 
 class InputUnclear(RuntimeError):
@@ -185,6 +196,7 @@ class ChildInputBase:
     is_child_session = True
 
     def __init__(self, adapter, *, estate=False):
+        self._switch_seq = _switch_seq()  # 之后只要切换过，即使切回来，这个驱动也不再发送
         self.adapter = adapter
         self.capture = adapter.capture
         self.hwnd_window = adapter.capture.hwnd_window
@@ -236,16 +248,21 @@ class ChildInputBase:
         with self._lock:
             try:
                 yield
-            except BaseException:
+            except BaseException as exc:
                 if self._held_keys or self._held_buttons:
                     self.release_all(suppress=True)
+                if isinstance(exc, DriverRetired):
+                    raise refused(str(exc), DriverRetired) from exc
                 raise
 
     # ---- agent access ----
     def _call(self, cmd, **kwargs):
-        # 关闭后只允许释放：销毁可能发生在另一线程的核验与按下之间。
-        if self._closed and cmd not in ("key_up", "mouse_up"):
-            raise InputNotSent("子会话输入驱动已关闭。")
+        # 关闭或切换后只允许释放：销毁可能发生在另一线程的核验与按下之间。
+        if cmd not in ("key_up", "mouse_up"):
+            if self._closed:
+                raise DriverRetired("子会话输入驱动已关闭。")
+            if self._switch_seq != _switch_seq() or not _ok_active_child_adapter(self.adapter):
+                raise DriverRetired("截图方式已切换或尚未就绪，这个子会话驱动不再发送输入。")
         if cmd in ("ok_probe", "key_up", "mouse_up"):  # 只读核验和松开可以安全重复
             try:
                 if cmd == "ok_probe":
@@ -374,7 +391,7 @@ class ChildInputBase:
     def check(self):
         with self._guarded():
             if self._closed:
-                raise RuntimeError("子会话输入驱动已关闭。")
+                raise DriverRetired("子会话输入驱动已关闭。")
             probe = self._probe()
             self._require_front(probe)
             if self._needs_pointer():
@@ -903,20 +920,50 @@ class ChildEstateInput(ChildInputBase):
         self.pending = None
 
 
+def _switch_seq():
+    from ok import og
+    return getattr(getattr(og, "device_manager", None), "_ok_switch_seq", 0)
+
+
+def _ok_active_child_adapter(adapter):
+    """只有已经生效的 ChildSession 截图所配的适配器可以发送输入；切换排队、进行中或失败时都不行。"""
+    from ok import og
+    dm = getattr(og, "device_manager", None)
+    if dm is None:  # 没有设备管理器也就没有可切换的对象
+        return True
+    # 切换失败时 dm.interaction 是 _Disconnected，同样不成立。
+    return (dm.interaction is adapter and adapter.capture is dm.capture_method is not None
+            and child_selected(dm) and dm._ok_switch_seq == dm._ok_switch_applied_seq)
+
+
+def _child_applied(dm):
+    """选中的是子会话，而且切换已经生效：没有失败，也没有切换在排队。"""
+    return (child_selected(dm) and getattr(dm, "_ok_switch_failed", False) is not True
+            and getattr(dm, "_ok_switch_seq", 0) == getattr(dm, "_ok_switch_applied_seq", 0))
+
+
+def _child_probe_frame(capture, timeout):
+    """沿用 OK get_frame 的退出、占用、尺寸和 BGRA 处理；读不到时返回 None。"""
+    try:
+        return capture.get_frame(busy_wait=timeout)
+    except Exception:
+        return None
+
+
 class ChildSessionAdapter:
     """The object installed as the win interaction for ChildSession."""
 
     def __init__(self, capture, hwnd_window=None, client=None):
         self._client = client
         self.hwnd_window = hwnd_window if hwnd_window is not None else getattr(capture, "hwnd_window", None)
-        self._capture = capture
+        self.capture = capture
         self._fresh_task = False
         self._drivers = []
         self._lock = threading.RLock()
         # A title click is one-shot per game process: record it when sent, not
         # only when the following transition has been observed. Otherwise a
         # timeout would allow a second click on the same PID.
-        self._ok_title_clicked_pid = None
+        self._title_record = {}
         self._ok_title_entered_pid = None
 
     @property
@@ -927,6 +974,11 @@ class ChildSessionAdapter:
     def capture(self, value):
         self._capture = value
         window = getattr(value, "hwnd_window", None)
+        if window is not None and not hasattr(window, "visible_monitors"):
+            window.visible_monitors = []
+        if callable(getattr(value, "get_frame", None)) and not hasattr(value, "get_frame_for_probe"):
+            from types import MethodType
+            value.get_frame_for_probe = MethodType(_child_probe_frame, value)
         if window is not None:
             self.hwnd_window = window
 
@@ -958,6 +1010,8 @@ class ChildSessionAdapter:
             pass
 
     def _new(self, estate=False):
+        if not _ok_active_child_adapter(self):
+            raise refused("当前未使用子会话截图，或切换尚未完成，未发送子会话输入。")
         self._fresh_task = False
         self.hwnd_window = getattr(self.capture, "hwnd_window", self.hwnd_window)
         monitors = getattr(self.hwnd_window, "visible_monitors", ())
@@ -981,6 +1035,8 @@ class ChildSessionAdapter:
         try:
             driver = ChildEstateInput(self, estate=True) if estate else ChildInput(self)
         except RuntimeError as exc:
+            if isinstance(exc, DriverRetired):
+                raise refused(str(exc), DriverRetired) from exc
             if replaced and str(exc) == MANUAL_INPUT:
                 names = "、".join(sorted({name for item in replaced for name in item.held_names()}))
                 raise RuntimeError(f"{MANUAL_INPUT}。子会话 agent 已更换，上次按住的 {names} 可能没有松开；"
@@ -998,12 +1054,11 @@ class ChildSessionAdapter:
         return self._new(True)
 
     def should_capture(self):
-        return True
+        return _ok_active_child_adapter(self)
 
     def on_destroy(self):
         with self._lock:
             drivers = list(self._drivers)
-            self._drivers.clear()
         for driver in drivers:
             try:
                 driver.on_destroy()
@@ -1015,6 +1070,9 @@ class ChildSessionAdapter:
                     monitors.remove(driver)
                 except Exception:
                     pass
+        with self._lock:
+            # 没能松开的保留记录：切换后由下一个适配器接着处理。
+            self._drivers = [item for item in self._drivers if item.held_names()]
         if hasattr(self, "_client") and self._client is not None:
             try:
                 self._client.close()
@@ -1024,6 +1082,15 @@ class ChildSessionAdapter:
     def bring_to_front(self):
         # Never silently reactivate. The upstream tab/start controller may call this on its own.
         return bool(self.hwnd_window and self.hwnd_window.is_foreground())
+
+
+def _shared_title_field(name):
+    return property(lambda self: self._title_record.get(name),
+                    lambda self, value: self._title_record.__setitem__(name, value))
+
+
+for _name in TITLE_RECORD:
+    setattr(ChildSessionAdapter, _name, _shared_title_field(_name))
 
 
 _INSTALLED = False
@@ -1126,7 +1193,16 @@ def start_game_via_launcher(controller, client, device):
     from ok.util.logger import Logger
     logger = Logger.get_logger(__name__)
     exit_event = getattr(controller, "exit_event", None) or threading.Event()
-    if exit_event.is_set() or controller._cancelled():
+
+    def stopped():
+        # 启动器命令不经过输入驱动。读取启动器期间可能断开或切换失败，每次发送前都要核对。
+        if controller._cancelled():
+            return True
+        if _child_applied(og.device_manager):
+            return False
+        _emit_start_error(controller, '截图和输入没有连接，已停止启动游戏。' + RECONNECT)
+        return True
+    if exit_event.is_set() or stopped():
         return False
     timeout = _finite_float(getattr(controller, "start_timeout", CHILD_START_TIMEOUT),
                             CHILD_START_TIMEOUT)
@@ -1146,6 +1222,8 @@ def start_game_via_launcher(controller, client, device):
         _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
         return False
     if not info.get("launcher_found"):
+        if stopped():
+            return False
         logger.info(f"starting official launcher in child session: {launcher}")
         try:
             client.call("launch", path=launcher, args="", cwd=os.path.dirname(launcher))
@@ -1153,7 +1231,7 @@ def start_game_via_launcher(controller, client, device):
             logger.error(f"child session launcher launch failed: {exc}")
             _emit_start_error(controller, f"启动白银之城启动器失败：{exc}")
             return False
-        info = _wait_for_launcher(client, deadline, exit_event, controller._cancelled)
+        info = _wait_for_launcher(client, deadline, exit_event, stopped)
         if info and info.get("ambiguous"):
             _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
             return False
@@ -1164,7 +1242,7 @@ def start_game_via_launcher(controller, client, device):
     if info.get("launcher_found") and not info.get("startable"):
         status = info.get("status") or ""
         if "运行中" not in status and "running" not in status.casefold():
-            info = _wait_for_launcher(client, deadline, exit_event, controller._cancelled)
+            info = _wait_for_launcher(client, deadline, exit_event, stopped)
             if info and info.get("ambiguous"):
                 _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
                 return False
@@ -1176,6 +1254,8 @@ def start_game_via_launcher(controller, client, device):
         _emit_start_error(controller, f"检测到多个白银之城启动器窗口，请先只保留一个：{info.get('reason') or '启动器目标不唯一'}")
         return False
     if info and info.get("startable"):
+        if stopped():
+            return False
         try:
             started = client.call("launcher_start") or {}
         except Exception as exc:
@@ -1297,6 +1377,9 @@ def maybe_auto_start_child_game(tab, status):
                           and user_generation == getattr(tab, "_launch_generation", None))
     if not manual_consent and not task_consent:
         return False
+    device_manager = getattr(tab, "device_manager", None) or getattr(og, "device_manager", None)
+    if device_manager is None or not _child_applied(device_manager):
+        return False  # 正在使用宿主窗口、切换失败或排队时不向子会话发送启动操作；切换生效后下一次状态刷新再启动
     tab._ok_explicit_task_start = False
     session_id = status.get("session")
     info = status.get("agent")
@@ -1308,9 +1391,6 @@ def maybe_auto_start_child_game(tab, status):
         return False
     controller = getattr(getattr(og, "app", None), "start_controller", None)
     if controller is not None and getattr(controller, "starting", False):
-        return False
-    device_manager = getattr(tab, "device_manager", None) or getattr(og, "device_manager", None)
-    if device_manager is None:
         return False
     try:
         device = device_manager.get_preferred_device()
@@ -1625,6 +1705,18 @@ def _wrap_start_child_session(original):
     return start_child_session
 
 
+def prepare_child_app(app):
+    """Bind before OK.start(), after OK has created this app’s executor and controller."""
+    from types import MethodType
+    controller, executor = app.app.start_controller, app.task_executor
+    start = _wrap_start_child_session(controller._start_child_session.__func__)
+    controller._start_child_session = MethodType(start, controller)
+    # on_run also fires on enqueue and inside HotelTask.run. Only this seam
+    # runs once on the executor before the first frame of a one-time task.
+    prepare = _wrap_prepare_task_for_run(executor._prepare_task_for_run.__func__)
+    executor._prepare_task_for_run = MethodType(prepare, executor)
+
+
 def agent_script():
     return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "child_session_agent.py"))
 
@@ -1636,155 +1728,309 @@ def install():
         return
     from ok.child_session import host
     from ok.device import DeviceManager as device_manager_module
-    from ok.device.capture_methods import child_session as capture_module
 
     host.agent_script = agent_script
     from ok.child_session.host import project_dir as child_project_dir
     from src.child_session_paths import configure as configure_child_state
     configure_child_state(child_project_dir())
 
-    original_info = capture_module.ChildSessionWindow.info
+    # MainWindow imports this factory lazily. Keep the native QWidget, signals,
+    # login and status handling; never overwrite methods on the framework class.
+    from ok.ui.qt.child_session import child_session_tab
+    NativeTab = child_session_tab.ChildSessionTab
 
-    def info(self, refresh=False):
-        result = original_info(self, refresh)
-        if not hasattr(self, "visible_monitors"):
-            self.visible_monitors = []
-        return result
+    class ProjectChildSessionTab(NativeTab):
+        def _maybe_auto_start(self):
+            # Opening or refreshing the page must not log in to Windows.
+            self._auto_start_checked = True
 
-    capture_module.ChildSessionWindow.info = info
-    original_window_init = capture_module.ChildSessionWindow.__init__
-
-    def window_init(self, *args, **kwargs):
-        self.visible_monitors = []
-        original_window_init(self, *args, **kwargs)
-
-    capture_module.ChildSessionWindow.__init__ = window_init
-
-    def get_frame_for_probe(self, timeout):
-        """Read one fresh frame for a held-key release check; errors/timeouts return None."""
-        try:
-            # The RPC uses the agent socket timeout (15s). Returning the newest frame
-            # is safer than a short host-side deadline that would always expire first.
-            frame = self.client.frame()
-        except Exception:
-            return None
-        if frame is None or getattr(frame, "shape", (0, 0))[0] <= 10 or getattr(frame, "shape", (0, 0))[1] <= 10:
-            return None
-        return frame[:, :, :3] if getattr(frame, "ndim", 0) == 3 and frame.shape[2] == 4 else frame
-
-    capture_module.ChildSessionCaptureMethod.get_frame_for_probe = get_frame_for_probe
-    # get_frame() canonicalizes dimensions on the base class; keep probe frames consistent.
-    original_get = capture_module.ChildSessionCaptureMethod.get_frame
-    def get_frame(self, busy_wait=0):
-        frame = original_get(self, busy_wait)
-        if frame is not None:
-            self._size = (frame.shape[1], frame.shape[0])
-        return frame
-
-    capture_module.ChildSessionCaptureMethod.get_frame = get_frame
-
-    from ok.core.start_controller import StartController
-    StartController._start_child_session = _wrap_start_child_session(
-        StartController._start_child_session)
-
-    try:
-        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
-    except Exception:
-        ChildSessionTab = None
-    if ChildSessionTab is not None:
-        original_apply_status = ChildSessionTab._apply_status
-        original_start_session = ChildSessionTab.start_session
-        original_toggle_session = ChildSessionTab.toggle_session
-        original_maybe_auto_start = getattr(ChildSessionTab, "_maybe_auto_start", None)
-        original_on_start_requested = ChildSessionTab._on_start_requested
-        original_start_requested = getattr(original_start_session, "__wrapped__", None)
-
-        def start_session_manual(self, *args, **kwargs):
-            # Explicit Start/retry-password click (or an explicit task-start signal
-            # which asks this page to connect) is user intent; the game may then
-            # start once the agent is ready. Record the new launch generation after
-            # upstream increments it, so stale consent cannot outlive a disconnect.
+        def start_session(self, ask_password=False):
             self._ok_user_connect = True
             try:
-                result = original_start_session(self, *args, **kwargs)
+                result = NativeTab.start_session(self, ask_password)
             except BaseException:
                 self._ok_user_connect = False
                 self._ok_consent_generation = None
                 raise
-            self._ok_consent_generation = getattr(self, "_launch_generation", None)
+            self._ok_consent_generation = self._launch_generation
             return result
 
-        def maybe_auto_start_disabled(self, *args, **kwargs):
-            # Opening ok-sp with --child-session must not sign in a Windows child
-            # session. Upstream called this from refresh/timer/parent-change; the
-            # explicit Start button and task-start signal call start_session directly.
-            self._auto_start_checked = True
-            return None
-
-        def on_start_requested_wrapper(self, *args, **kwargs):
-            # Starting a foreground task is explicit user intent; note it before
-            # the page connects. This signal is not emitted by startup or refresh.
+        def _on_start_requested(self):
             self._ok_explicit_task_start = True
             try:
-                return original_on_start_requested(self, *args, **kwargs)
+                return NativeTab._on_start_requested(self)
             except BaseException:
                 self._ok_explicit_task_start = False
                 raise
 
-        def apply_status_and_auto_start(self, status):
-            result = original_apply_status(self, status)
+        def _apply_status(self, status):
+            self.device_manager._ok_child_tab = self  # 连接或启动游戏期间拒绝切换
+            result = NativeTab._apply_status(self, status)
             try:
                 maybe_auto_start_child_game(self, status)
             except Exception as exc:
                 from ok.util.logger import Logger
-                Logger.get_logger(__name__).warning(
-                    f"child session auto game start hook failed: {exc}")
+                Logger.get_logger(__name__).warning(f"child session auto game start hook failed: {exc}")
             return result
 
-        def toggle_session_manual(self, *args, **kwargs):
-            # Stop through upstream as before; clear consent because the session
-            # generation changes. Starting delegates back to start_session_manual
-            # through self.start_session(), which records fresh consent.
-            if getattr(self, "view", None) is not None and (getattr(self.view, "is_connected", False) or getattr(self, "_starting", False)):
-                self._ok_user_connect = False
-                self._ok_explicit_task_start = False
-                self._ok_consent_generation = None
-            return original_toggle_session(self, *args, **kwargs)
+        def toggle_session(self):
+            if self.view.is_connected or self._starting:
+                clear_consent(self)
+            return NativeTab.toggle_session(self)
 
-        def on_disconnected_reset(self, *args, **kwargs):
-            # A failed manual login must be retried only if the user asks; do not
-            # auto-enter a new Windows session unprompted.
-            self._ok_user_connect = False
-            self._ok_explicit_task_start = False
-            self._ok_consent_generation = None
-            return original_on_disconnected(self, *args, **kwargs)
+        def _on_disconnected(self, reason):
+            clear_consent(self)
+            return NativeTab._on_disconnected(self, reason)
 
-        original_on_disconnected = ChildSessionTab._on_disconnected
-        ChildSessionTab.start_session = start_session_manual
-        ChildSessionTab.toggle_session = toggle_session_manual
-        if original_maybe_auto_start is not None:
-            ChildSessionTab._maybe_auto_start = maybe_auto_start_disabled
-        ChildSessionTab._on_start_requested = on_start_requested_wrapper
-        ChildSessionTab._apply_status = apply_status_and_auto_start
-        ChildSessionTab._on_disconnected = on_disconnected_reset
+    def clear_consent(tab):
+        tab._ok_user_connect = False
+        tab._ok_explicit_task_start = False
+        tab._ok_consent_generation = None
 
-    from ok.task.TaskExecutor import TaskExecutor
-    TaskExecutor._prepare_task_for_run = _wrap_prepare_task_for_run(
-        TaskExecutor._prepare_task_for_run)
+    child_session_tab.ChildSessionTab = ProjectChildSessionTab
     device_manager_module.ChildSessionInteraction = ChildSessionAdapter
     _INSTALLED = True
 
 
+def _onetime_tasks(executor):
+    """正在运行或排队的普通任务。排队中、已取出但还没设为 current_task 的都是 enabled。
+
+    常驻任务（TriggerTask）不算：模糊保持、实时辅助会一直轮转，current_task 几乎总是它们。
+    """
+    current = getattr(executor, 'current_task', None)
+    return [task for task in getattr(executor, 'onetime_tasks', ()) if task.enabled or task is current]
+
+
+class _Disconnected:
+    """切换失败后代替输入适配器。interaction 为 None 时 OK 的 sleep 会一直等待，正在操作的常驻任务无法结束。"""
+    capture = None
+
+    def should_capture(self):
+        # OK 在取帧和 sleep 时调用。正在操作的任务就此结束，常驻任务的开关不变；只看画面的继续等待重连。
+        if default_lease_manager().held:
+            from ok.task.exceptions import TaskDisabledException
+            raise TaskDisabledException()
+        return True
+
+    def foreground_input(self):
+        raise refused('截图和输入没有连接，未发送输入。' + RECONNECT)
+
+    estate_input = foreground_input
+
+    def on_run(self):
+        pass
+
+    on_destroy = on_run
+
+
+RECONNECT = '请在连接面板点刷新重试，或换一种截图方式。'
+
+
+def _ok_switch_busy(dm):
+    """当前截图或输入可能仍在使用时返回原因，此时不能切换。"""
+    from ok import og
+    if getattr(getattr(getattr(og, 'app', None), 'start_controller', None), 'starting', False):
+        return '任务正在启动'
+    executor = getattr(og, 'executor', None)
+    if _onetime_tasks(executor):
+        return '任务运行中或正在排队'
+    if default_lease_manager().held:
+        return '正在操作游戏'  # 常驻任务只在真正接手时持有窗口租约，等待画面时没有
+    if executor is not None:
+        if (getattr(executor, 'current_job', None) is not None
+                or getattr(executor, '_exclusive_owner', None) is not None):
+            return '执行器正被占用'
+    tab = getattr(dm, '_ok_child_tab', None)
+    if getattr(tab, '_starting', False) or getattr(tab, '_ok_autostart_running', False):
+        return '子会话正在连接或启动游戏'
+    return None
+
+
+def _title_owner(adapter):
+    """(会话, agent PID)，读不到时为 None。只读 agent 的状态文件，不发送命令。"""
+    info = adapter.client.agent_info() or {}
+    owner = info.get('session'), info.get('pid')
+    return owner if all(owner) else None
+
+
+def _switch_user_message(message):
+    """写日志并在 OK 界面提示；不向 Qt 槽函数抛出异常。"""
+    from ok.util.logger import Logger
+    Logger.get_logger(__name__).warning(message)
+    try:
+        from ok.core.notifications import alert_error
+        alert_error(message)
+    except Exception:
+        pass
+
+
+def _switch_rejected(message):
+    """拒绝切换：提示用户，并让连接面板重新读取当前方式，恢复原来的选项。"""
+    _switch_user_message(message)
+    try:
+        from ok.core.events import communicate
+        communicate.adb_devices.emit(True)
+    except Exception:
+        pass
+
+
+def _install_switch_guards(dm):
+    """包装设备管理器的切换入口和 do_start。
+
+    切换请求增加 _ok_switch_seq 并排队；do_start 逐个执行，成功后把开始时的序号记为 _ok_switch_applied_seq。
+    两者不等，或切换失败（_ok_switch_failed）时，没有驱动可以发送输入（松开除外）。
+    """
+    # request 只保护请求，界面线程不会等待正在执行的 do_start；applying 让切换和刷新逐个执行。
+    request, applying = threading.RLock(), threading.RLock()
+    original_do_start = dm.do_start
+    # 随适配器重建传递：共用的标题记录、「已进入」的（游戏 PID，agent），仍有键没松开的旧驱动。
+    title, entered, unreleased = {}, (None, None), []
+    nested = False
+    dm._ok_switch_seq = dm._ok_switch_applied_seq = 0
+    dm._ok_switch_failed = False
+
+    def guard(setter, label):
+        def guarded(target):
+            nonlocal nested
+            with request:
+                if nested:  # 框架的 set_capture 会再调用 set_interaction，属于同一次请求
+                    setter(target)
+                    return
+                reason = _ok_switch_busy(dm)
+                if reason is None:
+                    before = dm._active_capture(), dm._active_interaction()
+                    nested = True
+                    try:
+                        setter(target)
+                    finally:
+                        nested = False
+                        if before != (dm._active_capture(), dm._active_interaction()):
+                            dm._ok_switch_seq += 1
+                            # 框架自己的 start() 在 do_start 执行期间会丢弃请求，这里保证之后再执行一次。
+                            dm.handler.post(dm.do_start, remove_existing=True)
+                    return
+            # 从 Qt 槽函数调用，槽里没有 try/except：只提示，不抛出。
+            _switch_rejected(f'{reason}，不能切换{label}。请等它结束，或先停止再切换。')
+        return guarded
+
+    def retire(adapter):
+        """松开旧驱动按住的键并关闭它。on_destroy 会等正在发送的命令结束，此后旧驱动只能松开。"""
+        nonlocal entered
+        entered = adapter._ok_title_entered_pid, _title_owner(adapter)
+        close(adapter)
+
+    def close(adapter):
+        adapter.on_destroy()
+        with adapter._lock:
+            stuck, adapter._drivers = adapter._drivers, []
+        # 子会话已更换时按键随它消失，不必提示；记录留给下一个适配器的 _new 按同样的规则清除。
+        unreleased.extend(stuck)
+        names = sorted({name for item in stuck for name in item.held_names()
+                        if not (item._replaced and item._replaced.session_changed)})
+        if names:
+            _switch_user_message(f'切换截图方式时没能松开子会话中按住的 {"、".join(names)}。切回子会话后，'
+                                 '下一个任务开始前会再次松开；也可以在子会话内按一下再松开。')
+
+    def restore_entered(adapter):
+        # 「已进入」会放行任务，只在同一会话的同一 agent 内有效：agent 重启后，新游戏进程可能恰好用了相同的 PID。
+        pid, owner = entered
+        if owner is not None and owner == _title_owner(adapter):
+            adapter._ok_title_entered_pid = pid
+
+    def stop_tasks(message):
+        """截图和输入连接失败：结束普通任务，后面排队的也没有截图可用。返回是否打断了操作。
+
+        不停用常驻任务，它们的开关会被保存；正在操作的由 _Disconnected 和失效的驱动结束这一次。
+        """
+        from ok import og
+        executor = getattr(og, 'executor', None)
+        tasks = _onetime_tasks(executor)
+        operating = default_lease_manager().held
+        for task in tasks:
+            if task is executor.current_task:
+                task.info_set('错误', message)
+            task.disable()
+            if task.paused:
+                task.unpause()  # 与 OK 停止当前任务的做法相同，否则暂停标记会留到下次
+        return bool(tasks) or operating
+
+    def fail(seq, leaving, cause):
+        stopped = '截图和输入连接失败，已停止正在进行的操作，不会再发送任何输入。' + RECONNECT
+        interrupted = stop_tasks(stopped)  # 先看谁在操作：断开后常驻任务会立刻结束并放开租约
+        dm._ok_switch_failed = True
+        current, capture, dm.capture_method, dm.interaction = (
+            dm.interaction, dm.capture_method, None, _Disconnected())
+        from ok.util.logger import Logger
+        Logger.get_logger(__name__).error(f'capture switch failed, target={dm._active_capture()}: {cause!r}')
+        if interrupted:
+            _switch_user_message(stopped)
+        elif dm._ok_switch_applied_seq != seq == dm._ok_switch_seq:  # 空闲时刷新失败或已有更新的请求时不弹提示
+            _switch_user_message('切换截图方式失败，当前没有连接，不会发送任何输入。' + RECONNECT)
+        if leaving is not None:
+            retire(leaving)
+        if current is not leaving and isinstance(current, ChildSessionAdapter):
+            close(current)
+        if capture is not None:
+            try:
+                capture.close()
+            except Exception:
+                pass
+
+    def guarded_do_start(*args, **kwargs):
+        with applying:
+            with request:
+                seq = dm._ok_switch_seq
+            leaving = dm.interaction if isinstance(dm.interaction, ChildSessionAdapter) else None
+            if leaving is not None and not child_selected(dm):
+                retire(leaving)  # 先松开旧驱动，再连接宿主窗口
+            ready = dm.get_preferred_device() is not None
+            try:
+                result = original_do_start(*args, **kwargs)
+            except BaseException as exc:
+                fail(seq, leaving, exc)
+                raise
+            current = dm.interaction
+            if leaving is not None and current is not leaving:
+                retire(leaving)
+            if isinstance(current, ChildSessionAdapter):
+                current._title_record = title
+                if current is not leaving:
+                    restore_entered(current)
+                # 松键卡住时用户又选回子会话，框架会沿用刚关闭的适配器：同样要交还没松开的驱动。
+                with current._lock:
+                    current._drivers.extend(unreleased)
+                unreleased.clear()
+            if not ready:  # 设备尚未刷新，或游戏窗口刚变化：框架只选定了设备，没有连接
+                if dm.get_preferred_device() is not None:
+                    dm.handler.post(dm.do_start, remove_existing=True)
+                return result
+            if seq != dm._ok_switch_seq:
+                return result  # 执行期间又有新请求，已经排在后面
+            if child_selected(dm) and not (isinstance(current, ChildSessionAdapter)
+                                            and current.capture is dm.capture_method is not None):
+                fail(seq, leaving, 'no ChildSession capture')
+                return result
+            # 宿主截图为空只表示还没找到游戏窗口，与默认启动相同，由刷新或「开始」继续连接。
+            dm._ok_switch_failed = False
+            dm._ok_switch_applied_seq = seq
+            return result
+
+    dm.set_capture = guard(dm.set_capture, '截图方式')
+    dm.set_interaction = guard(dm.set_interaction, '输入方式')
+    dm.do_start = guarded_do_start
+
+
+def activate_initial_capture(device_manager):
+    """--child-session 启动时选中 ChildSession，与用户在界面上选择相同，之后可以切换。"""
+    if device_manager.get_preferred_capture() != CHILD_SESSION:
+        device_manager.set_capture(CHILD_SESSION)
+
+
 def prepare_device_manager(device_manager):
-    """Force this opt-in app run onto ChildSession capture + project adapter."""
+    """Install the switch guards on this app's device manager and the game path fallback."""
     install()
     dm = device_manager
-    dm.win_interaction_class = ChildSessionAdapter
-    # Keep these temporary so opening the app normally later does not inherit the mode.
-    dm._temp_capture = "ChildSession"
-    dm._temp_interaction = "ChildSession"
-    if getattr(dm, "interaction", None) is not None and not isinstance(dm.interaction, ChildSessionAdapter):
-        dm.interaction = ChildSessionAdapter(dm.capture_method or dm.hwnd_window, dm.hwnd_window)
+    _install_switch_guards(dm)
     configured = dm.child_session_config or {}
     game_path = configured.get("game_path") or os.getenv("OK_SP_CHILD_GAME_PATH", "").strip()
     if game_path:

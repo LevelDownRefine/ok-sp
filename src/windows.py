@@ -45,6 +45,10 @@ class 地产前台键鼠(只读):
     def _new_input(self, driver):
         from ok import og
         initial, self._fresh_task = self._fresh_task, False
+        from src.config import host_input_ready
+        if not host_input_ready(getattr(og, 'device_manager', None)):
+            from src.daily_flow.actions import refused
+            raise refused('当前使用子会话，或切换截图方式尚未完成，未发送宿主输入。')
         capture = self.capture
         if (initial and not _capture_ready(capture, self.hwnd_window)
                 and (capture is None or getattr(og, 'device_manager', None) is not None)):
@@ -103,8 +107,6 @@ def configure(config):
     if config.get('child_session'):
         from src.child_session_runtime import install as install_child_session
         install_child_session()
-        config['windows']['interaction'] = [只读]
-        config['windows']['capture_method'] = ['ChildSession']
     win32_window.get_exe_by_hwnd = image_path
     config['windows'].setdefault('interaction', [只读])
     if config.get('oksp_start_from_ui') and not config.get('child_session'):
@@ -114,12 +116,11 @@ def configure(config):
 
 
 def connect_child_session():
-    """Build the opt-in configuration without touching any host game window."""
-    from src.config import build_config, child_session_config, GAME_CLASS, GAME_EXE
-    config = build_config(GAME_EXE, GAME_CLASS, 'SilverPalace', child_session=child_session_config())
+    """--child-session：与普通入口相同的配置，另加子会话。OK 会把 ChildSession 列在 WGC 之后供切换。"""
+    from src.config import child_session_config
+    config = game_config()
+    config['child_session'] = child_session_config()
     config['windows']['start_exe'] = True
-    config['windows']['capture_method'] = ['ChildSession']
-    config['windows']['interaction'] = [只读]
     return config
 
 
@@ -226,13 +227,20 @@ def _clear_stale_selected(dm):
         config['selected_hwnd'] = 0
 
 
+def _use_child_backend(dm):
+    from src.config import child_selected
+    if getattr(dm, '_ok_switch_failed', False) is True:
+        raise RuntimeError('切换截图方式失败。请在连接面板点刷新重试，或换一种截图方式。')
+    return child_selected(dm)
+
+
 def _maybe_auto_connect():
     from ok import og
     exit_event = getattr(og, 'exit_event', None)
     if exit_event is not None and exit_event.is_set():
         return
     dm = getattr(og, 'device_manager', None)
-    if dm is None:
+    if dm is None or _use_child_backend(dm):
         return
     hwnd_window = getattr(dm, 'hwnd_window', None)
     if (hwnd_window is None or not getattr(hwnd_window, 'exists', False)
@@ -555,7 +563,18 @@ def install_game_start(app):
     controller = app.start_controller
     if getattr(controller, '_oksp_ui_start', False):
         return
-    controller.start_device = partial(_start_game_device, controller)
+    if app.config.get('child_session'):
+        native_start = controller.start_device
+
+        def start_device(initial_refresh_done=False):
+            from ok import og
+            if _use_child_backend(og.device_manager):
+                return native_start(initial_refresh_done=initial_refresh_done)
+            return _start_game_device(controller, initial_refresh_done=initial_refresh_done)
+
+        controller.start_device = start_device
+    else:
+        controller.start_device = partial(_start_game_device, controller)
     controller.start_exe = True  # 保留 OK 的等待/排队分支，不启用原生直接启动 EXE。
     controller._oksp_ui_start = True
 
