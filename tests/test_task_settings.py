@@ -2,6 +2,7 @@
 
 离屏界面测试用 OK 原生的 ConfigForm（需 PySide6 与 ok-script），不连接游戏、不发输入。
 """
+import importlib
 import importlib.util
 import json
 import os
@@ -334,6 +335,65 @@ class SavedConfigTests(unittest.TestCase):
                 task = self.load(name)
                 self.assertEqual(dict(task.config), task.default_config)
                 self.assertTrue(self.path(name).exists())
+
+    def test_vine_total_limit_default_and_saved_values(self):
+        """#178：只有红藤新配置用 7200 秒；OK 保留文件里类型相符的旧值，900 秒不会被改写。"""
+        key = '总超时（秒）'
+        self.assertEqual(self.load('VineTask').config[key], 7200)
+        self.assertEqual(self.load('CoffeeTask').config[key], 1800)
+        self.assertEqual(json.loads(self.path('VineTask').read_text(encoding='utf-8'))[key], 7200)
+        old = {k: v for k, v in make('VineTask').default_config.items() if k != ADVANCED}
+        for saved, expected in ((900, 900), (1200, 1200), (60, 60), (None, 7200)):
+            with self.subTest(saved=saved):
+                self.write('VineTask', {**{k: v for k, v in old.items() if k != key},
+                                        **({} if saved is None else {key: saved})})
+                for _ in range(2):  # 再次启动仍不变
+                    self.assertEqual(self.load('VineTask').config[key], expected)
+                    self.assertEqual(json.loads(self.path('VineTask').read_text(encoding='utf-8'))[key], expected)
+        self.write('VineTask', {**old, key: 900})
+        task = self.load('VineTask')
+        self.assertIn('7200', task.config_description[key])
+        self.assertIn('旧版默认是 900 秒', task.config_tooltip[key])
+        self.assertIn(f"可调大到 {task.config_type[key]['max']} 秒", task.config_tooltip[key])
+        task.config.reset_to_default()  # 用户主动重置才换成新默认
+        self.assertEqual(self.load('VineTask').config[key], 7200)
+
+    def test_real_ok_executor_keeps_the_game_open_after_an_early_stop(self):
+        """#178：用 OK 真实的 TaskExecutor.execute 跑一次任务，看它是否按「完成后退出」关闭游戏。"""
+        from unittest.mock import MagicMock
+        import ok.task.TaskExecutor as module
+        # 从实例取父类再替换：别的测试会重新导入任务模块，按模块名替换可能换到旧的那份。
+        executor_class = getattr(module, 'TaskExecutor', module)
+        module = importlib.import_module(executor_class.__module__)
+        for cut_short, closed in ((True, 0), (False, 1)):
+            with self.subTest(cut_short=cut_short):
+                task = self.load('VineTask')
+                task.exit_after_task, task.disable = True, lambda: None
+                fake = MagicMock(paused=False, _exclusive_owner=None, _last_frame_time=float('inf'))
+                fake.exit_event.is_set.side_effect = [False, True]
+                fake._pop_job.return_value = None
+                fake.next_task.return_value = (task, False, False)
+                with patch('ok.og', SimpleNamespace(global_config=SimpleNamespace(get_config=lambda name: {}))), \
+                        patch.object(type(task).__bases__[0], 'run', lambda self: setattr(self, 'vine_cut_short', cut_short)), \
+                        patch.object(module, 'communicate', MagicMock()), patch.object(module, 'alert_info', MagicMock()), \
+                        patch.object(module, 'prevent_sleeping', MagicMock()), \
+                        patch.object(module, 'time', SimpleNamespace(time=lambda: 0., sleep=lambda seconds: None)):
+                    executor_class.execute(fake)
+                self.assertEqual(fake.device_manager.stop_hwnd.call_count, closed)
+
+    def test_vine_run_hints_at_a_saved_old_limit_without_changing_it(self):
+        for saved, hinted in ((900, True), (1200, False), (7200, False)):
+            with self.subTest(saved):
+                self.write('VineTask', {'总超时（秒）': saved})
+                task = self.load('VineTask')
+                shown = {}
+                task.info_set = shown.__setitem__
+                with patch('ok.og', SimpleNamespace(global_config=SimpleNamespace(get_config=lambda name: {}))), \
+                        patch.object(type(task).__bases__[0], 'run', lambda self: None):
+                    task.run()
+                self.assertEqual('高级设置 → 总超时（秒）' in shown.get('总超时提示', ''), hinted)
+                self.assertEqual(task.config['总超时（秒）'], saved)
+                self.assertEqual(json.loads(self.path('VineTask').read_text(encoding='utf-8'))['总超时（秒）'], saved)
 
     def test_old_daily_config_migrates_once_and_keeps_switches_off(self):
         saved = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,
