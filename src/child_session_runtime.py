@@ -9,7 +9,7 @@ with a not-sent error rather than reactivating a window.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import os
 import threading
@@ -18,6 +18,7 @@ import time
 from src.config import GAME_CLASS, GAME_EXE
 from src.daily_flow.camera_turn import hotel_turn_delta
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
+from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
 from src.resolution import client_point, supported_size, unsupported_reason
 
@@ -77,6 +78,96 @@ def _key_vks(key):
     return {_KEY_VK[key]}
 
 
+class InputNotSent(RuntimeError):
+    """确定没有产生输入：发送前失败，或 agent 以 ``not sent:`` 拒绝。"""
+
+
+class InputUnclear(RuntimeError):
+    """命令已发出，但不知道是否生效。不得重发。"""
+
+
+class AgentChanged(RuntimeError):
+    """当前 agent 不是驱动创建时核验的那一个。session_changed 表示连子会话也换了。"""
+
+    def __init__(self, session_changed):
+        super().__init__("子会话已更换，不再操作原来的子会话。" if session_changed
+                         else "子会话 agent 已更换，不再操作。")
+        self.session_changed = session_changed
+
+
+_CLIENT_MEMBERS = ("_lock", "_connect", "_sock", "_reader", "_agent", "agent_info", "close")
+MANUAL_INPUT = "检测到手动按键或鼠标操作，停止子会话输入"
+
+
+def _connect_same_agent(client, identity):
+    """连接并确认对端仍是 identity 中的 agent 和子会话。须持有 client._lock，随后在同一连接上发送。"""
+    client._connect()
+    info = client.agent_info() or {}
+    pid, session = info.get("pid"), info.get("session")
+    if pid is None or session is None or client._agent != (pid, info.get("port")):
+        raise RuntimeError("无法确认子会话 agent 身份。")
+    if (pid, session) != (identity.agent_pid, identity.session):
+        raise AgentChanged(session != identity.session)
+
+
+def _exchange(client, cmd, kwargs):
+    from ok.child_session import protocol
+    protocol.send_message(client._sock, dict(kwargs, cmd=cmd))
+    return protocol.read_message(client._reader)[0]
+
+
+def _disconnect(client):
+    # 必须断开：迟到的应答不能被当成下一条命令的应答。
+    # 先关读取端，否则异常引用着它，套接字要等异常释放后才真正关闭。
+    if client._reader is not None:
+        client._reader.close()
+    client.close()
+
+
+def _send_once(client, identity, cmd, kwargs):
+    """向 identity 对应的 agent 发送一次输入命令并返回应答。
+
+    AgentClient.call 在断线或 15 秒超时后会重发同一命令，而 agent 可能已经执行过；重连时也可能换成另一个
+    agent。ok-script 3.0.26 没有不重发的公开接口，这里直接用它的连接；成员缺失时拒绝发送。
+    """
+    if not all(hasattr(client, name) for name in _CLIENT_MEMBERS):
+        raise InputNotSent(f"子会话命令 {cmd} 未发送：当前 ok-script 版本的连接接口不兼容。")
+    with client._lock:
+        try:
+            _connect_same_agent(client, identity)
+        except Exception as exc:
+            _disconnect(client)
+            raise InputNotSent(f"子会话命令 {cmd} 未发送，无法连接 agent: {exc}") from exc
+        try:
+            return _exchange(client, cmd, kwargs)
+        except BaseException as exc:
+            _disconnect(client)
+            if not isinstance(exc, Exception):
+                raise
+            raise InputUnclear(f"子会话命令 {cmd} 结果不明，未重发，已停止: {exc}") from exc
+
+
+def _send_release(client, identity, cmd, kwargs):
+    """松开可以重复发送，断线后重试一次；每次重连都重新确认仍是按下时的 agent。"""
+    with client._lock:
+        for attempt in (1, 2):
+            try:
+                _connect_same_agent(client, identity)
+                return _exchange(client, cmd, kwargs)
+            except BaseException as exc:
+                _disconnect(client)
+                if attempt == 2 or not isinstance(exc, (OSError, ValueError)):
+                    raise
+
+
+def _timed_out(exc):
+    while exc is not None:
+        if isinstance(exc, TimeoutError):
+            return True
+        exc = exc.__cause__
+    return False
+
+
 @dataclass(frozen=True)
 class WindowIdentity:
     hwnd: int
@@ -103,6 +194,9 @@ class ChildInputBase:
         self._lock = threading.RLock()
         self._held_keys = set()
         self._held_buttons = set()
+        self._stalled = set()  # 松开时 agent 超时未应答的键，恢复应答前不反复等待
+        self._replaced = None  # 松开时发现 agent 已更换的 AgentChanged；记录保留给适配器处理
+        self._unclear = None  # 结果不明的命令名；之后本驱动不再发送输入
         self._closed = False
         self._training_scrolled = False
         self.point = None
@@ -133,18 +227,79 @@ class ChildInputBase:
             self.release_all(suppress=True)
             raise
 
+    @contextmanager
+    def _guarded(self):
+        """持锁执行一次输入或核验；异常退出时先松开本驱动按住的键和按钮。
+
+        嵌套时外层不会重复等待：已松开的不再登记，超时未应答的记在 _stalled。
+        """
+        with self._lock:
+            try:
+                yield
+            except BaseException:
+                if self._held_keys or self._held_buttons:
+                    self.release_all(suppress=True)
+                raise
+
     # ---- agent access ----
     def _call(self, cmd, **kwargs):
-        try:
-            reply = self.adapter.client.call(cmd, **kwargs)
-        except Exception as exc:
-            raise RuntimeError(f"子会话命令 {cmd} 失败: {exc}") from exc
-        if not isinstance(reply, dict) or reply.get("error"):
-            raise RuntimeError(f"子会话命令 {cmd} 被拒绝: {reply}")
+        # 关闭后只允许释放：销毁可能发生在另一线程的核验与按下之间。
+        if self._closed and cmd not in ("key_up", "mouse_up"):
+            raise InputNotSent("子会话输入驱动已关闭。")
+        if cmd in ("ok_probe", "key_up", "mouse_up"):  # 只读核验和松开可以安全重复
+            try:
+                if cmd == "ok_probe":
+                    reply = self.adapter.client.call(cmd, **kwargs)
+                else:
+                    reply = _send_release(self.adapter.client, self.identity, cmd, kwargs)
+            except AgentChanged:
+                raise
+            except Exception as exc:
+                raise RuntimeError(f"子会话命令 {cmd} 失败: {exc}") from exc
+            if not isinstance(reply, dict) or reply.get("error"):
+                raise RuntimeError(f"子会话命令 {cmd} 被拒绝: {reply}")
+        else:
+            if self._unclear:
+                raise InputNotSent("上一次子会话输入结果不明，本驱动不再发送输入。")
+            try:
+                reply = _send_once(self.adapter.client, self.identity, cmd, kwargs)
+                if not isinstance(reply, dict):
+                    raise InputUnclear(f"子会话命令 {cmd} 结果不明: {reply}")
+                error = reply.get("error")
+                if error and str(error).startswith("not sent:"):
+                    raise InputNotSent(f"子会话命令 {cmd} 被拒绝: {error}")
+                if error:
+                    raise InputUnclear(f"子会话命令 {cmd} 执行出错，结果不明: {error}")
+            except InputUnclear:
+                self._unclear = cmd
+                hard_stop(UNCLEAR_INPUT)  # 迟到的操作可能落在后面的画面上，整轮不再继续
+                raise
+        self._stalled.clear()
         return reply
+
+    def _own_call(self, held, name, cmd, **kwargs):
+        """按下前先登记。确定未按下时撤销登记，不去松开用户正按着的同一个键。"""
+        held.add(name)
+        try:
+            self._call(cmd, **kwargs)
+        except InputNotSent:
+            held.discard(name)
+            raise
+
+    def _press_call(self, cmd, button, **kwargs):
+        """agent 在一次命令内按下并松开；失败或回执丢失时视为仍按住，由 _guarded 释放。"""
+        if button in self._held_buttons:
+            raise RuntimeError(f"鼠标按钮 {button} 已按住，拒绝重复按下")
+        self._own_call(self._held_buttons, button, cmd, **kwargs)
+        self._held_buttons.discard(button)
 
     def _probe(self, x=None, y=None):
         kwargs = {}
+        if x is None and y is None and self.point is not None:
+            # clickable()/check() re-probe after move() while self.point holds the
+            # destination. The agent only returns point_clear/cursor_at_point when
+            # given a target, so without this the destination is never checked.
+            x, y = self.point
         if x is not None and y is not None:
             kwargs = {"x": int(x), "y": int(y)}
         return self._call("ok_probe", **kwargs)
@@ -183,7 +338,7 @@ class ChildInputBase:
         allowed = set(allowed_vk)
         for vk in probe.get("down") or []:
             if vk not in allowed:
-                raise RuntimeError("检测到手动按键或鼠标操作，停止子会话输入")
+                raise RuntimeError(MANUAL_INPUT)
 
     def _require_front(self, probe, *, check_blocked=True, held=None):
         self._validate_probe(probe)
@@ -213,9 +368,11 @@ class ChildInputBase:
             raise RuntimeError("子会话鼠标不在游戏客户区或位置被遮挡，停止输入。")
         if self.point is not None and not probe.get("cursor_at_point"):
             raise RuntimeError("子会话光标偏移或目标被遮挡，停止点击。")
+        if self._held_buttons and self.point is not None and not probe.get("point_clear"):
+            raise RuntimeError("子会话拖拽目标被遮挡，停止输入。")
 
     def check(self):
-        with self._lock:
+        with self._guarded():
             if self._closed:
                 raise RuntimeError("子会话输入驱动已关闭。")
             probe = self._probe()
@@ -225,85 +382,84 @@ class ChildInputBase:
             return True
 
     def clickable(self):
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("子会话输入驱动已关闭。")
-            probe = self._probe()
-            self._require_front(probe)
-            if self._needs_pointer():
-                self._require_pointer(probe)
-            return True
+        return self.check()
 
-    def release_all(self, suppress=False):
+    def _release_one(self, held, name, cmd):
+        try:
+            self._call(cmd, key=name)
+        except Exception as exc:
+            if _timed_out(exc):
+                self._stalled.add(name)
+            self._replaced = exc if isinstance(exc, AgentChanged) else None
+            raise
+        held.discard(name)
+
+    def held_names(self):
+        return sorted(self._held_keys | self._held_buttons)
+
+    def release_all(self, suppress=False, *, retry_stalled=False):
         errors = []
         with self._lock:
-            for key in sorted(self._held_keys):
-                try:
-                    self.adapter.client.call("key_up", key=key)
-                except Exception as exc:
-                    errors.append(exc)
-                else:
-                    self._held_keys.discard(key)
-            for button in sorted(self._held_buttons):
-                try:
-                    self.adapter.client.call("mouse_up", key=button)
-                except Exception as exc:
-                    errors.append(exc)
-                else:
-                    self._held_buttons.discard(button)
+            for held, cmd in ((self._held_keys, "key_up"), (self._held_buttons, "mouse_up")):
+                for name in sorted(held):
+                    if name in self._stalled and not retry_stalled:
+                        errors.append(RuntimeError(f"agent 未应答，{name} 可能仍按住"))
+                        continue
+                    try:
+                        self._release_one(held, name, cmd)
+                    except Exception as exc:
+                        errors.append(exc)
+            if not self._held_buttons:
+                self.point = None
         if errors and not suppress:
             raise RuntimeError(f"子会话按键释放失败: {errors[0]}")
         return not errors
 
     def on_destroy(self):
         self._closed = True
-        self.release_all(suppress=True)
+        try:
+            # 之后没有任务再持有这个驱动，失败时再试一次；agent 超时未应答的键不再等第二遍。
+            if not self.release_all(suppress=True, retry_stalled=True):
+                self.release_all(suppress=True)
+        finally:
+            self.point = None
 
     def _send_key_hold(self, key, done):
         key = _norm_key(key)
         if key in _BUTTON_VK:
             raise RuntimeError("鼠标按钮必须通过 mouse_down/mouse_up 发送")
-        if key in self._held_keys:
-            raise RuntimeError(f"按键 {key} 已按住，拒绝重复按下")
-        with self._lock:
+        with self._guarded():
             self.check()
-            self._held_keys.add(key)
-            primary = None
-            try:
-                self._call("key_down", key=key)
-                done()
-            except BaseException as exc:
-                primary = exc
-                raise
-            finally:
-                try:
-                    self._release_key_locked(key)
-                except BaseException:
-                    if primary is None:
-                        raise
+            if key in self._held_keys:
+                raise RuntimeError(f"按键 {key} 已按住，拒绝重复按下")
+            self._own_call(self._held_keys, key, "key_down", key=key)
+            done()
+            self._release_key_locked(key)
 
     def _release_key_locked(self, key):
-        with self._lock:
-            self._call("key_up", key=key)
-            self._held_keys.discard(key)
+        self._release_locked(self._held_keys, key, "key_up")
+
+    def _release_button_locked(self, button):
+        self._release_locked(self._held_buttons, button, "mouse_up")
+
+    def _release_locked(self, held, name, cmd):
+        with self._guarded():
+            if name in held:
+                if name in self._stalled:
+                    raise RuntimeError(f"子会话按键释放失败: agent 未应答，{name} 可能仍按住")
+                self._release_one(held, name, cmd)
+            if not self._held_buttons:
+                self.point = None
 
     def send_key_down(self, key):
         key = _norm_key(key)
         if key in _BUTTON_VK:
             raise RuntimeError("鼠标按钮必须通过 mouse_down/mouse_up 发送")
-        with self._lock:
+        with self._guarded():
             self.check()
             if key in self._held_keys:
                 raise RuntimeError(f"按键 {key} 已按住，拒绝重复按下")
-            self._held_keys.add(key)
-            try:
-                self._call("key_down", key=key)
-            except BaseException:
-                try:
-                    self._release_key_locked(key)
-                except Exception:
-                    pass
-                raise
+            self._own_call(self._held_keys, key, "key_down", key=key)
 
     def send_key_up(self, key):
         key = _norm_key(key)
@@ -326,87 +482,119 @@ class ChildInputBase:
             raise RuntimeError(f"不支持的鼠标按钮: {key}")
         return {"xbutton1": "mouse4", "xbutton2": "mouse5"}.get(key, key)
 
-    def _press_button(self, key, done, *, x=-1, y=-1):
-        key = self._button(key)
-        if key in self._held_buttons:
-            raise RuntimeError(f"鼠标按钮 {key} 已按住，拒绝重复按下")
-        with self._lock:
-            self.check()
-            if key in self._held_buttons:
-                raise RuntimeError(f"鼠标按钮 {key} 已按住，拒绝重复按下")
-            self._held_buttons.add(key)
-            primary = None
-            try:
-                self._call("mouse_down", key=key, x=int(x), y=int(y))
-                done()
-            except BaseException as exc:
-                primary = exc
-                raise
-            finally:
-                try:
-                    self._call("mouse_up", key=key)
-                    self._held_buttons.discard(key)
-                except BaseException:
-                    if primary is None:
-                        raise
-
     def _click_at(self, x, y, name=None, down_time=.06, key="left"):
         key = self._button(key)
-        with self._lock:
-            self.check()
-            self._call("move", x=int(x), y=int(y))
-            self.point = (int(x), int(y))
-            time.sleep(.09)
-            probe = self._probe(x, y)
-            self._require_front(probe)
-            if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
-                raise RuntimeError("子会话点击目标未确认或已被遮挡，停止点击。")
-            self._call("click", x=int(x), y=int(y), key=key, down_time=float(down_time))
+        with self._guarded():
+            if self._held_buttons:
+                raise RuntimeError("鼠标按钮已按住，拒绝同时点击")
+            self.point = None
+            try:
+                self.check()
+                self._call("move", x=int(x), y=int(y))
+                self.point = (int(x), int(y))
+                time.sleep(.09)
+                probe = self._probe(x, y)
+                self._require_front(probe)
+                if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                    raise RuntimeError("子会话点击目标未确认或已被遮挡，停止点击。")
+                self._press_call("click", key, x=int(x), y=int(y), key=key, down_time=float(down_time))
+            finally:
+                if not self._held_buttons:
+                    self.point = None
         return True
 
     def move(self, x, y):
-        with self._lock:
+        with self._guarded():
+            if not self._held_buttons:
+                # A new absolute move replaces a completed old target without
+                # validating that stale coordinate. During a held drag the anchor
+                # stays validated.
+                self.point = None
             self.check()
             self._call("move", x=int(x), y=int(y))
             self.point = (int(x), int(y))
+            if self._held_buttons:
+                # 拖拽中移动被忽略或落点被遮挡时，在这里就停止并松开。
+                self.check()
+
+    def _move_for_action(self, x, y):
+        w, h = self.size
+        if not (0 <= x < w and 0 <= y < h):
+            raise RuntimeError("鼠标目标超出子会话客户区")
+        self._call("move", x=x, y=y)
+        time.sleep(.09)
+        probe = self._probe(x, y)
+        self._require_front(probe)
+        return probe
 
     def scroll(self, x, y, scroll_amount):
-        with self._lock:
-            self.check()
-            self._call("scroll", x=int(x), y=int(y), amount=int(scroll_amount))
+        with self._guarded():
+            if not self._held_buttons:
+                self.point = None
+            try:
+                self.check()
+                x, y = int(x), int(y)
+                probe = self._move_for_action(x, y)
+                self.point = (x, y)
+                if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                    raise RuntimeError("子会话滚动目标未确认或已被遮挡，停止滚动。")
+                self._call("scroll", x=x, y=y, amount=int(scroll_amount))
+            finally:
+                if not self._held_buttons:
+                    self.point = None
 
     def swipe(self, from_x, from_y, to_x, to_y, duration, settle_time=0):
-        with self._lock:
+        with self._guarded():
+            if self._held_buttons:
+                raise RuntimeError("鼠标按钮已按住，拒绝重复拖拽")
+            self.point = None
             self.check()
-            self._call("swipe", from_x=int(from_x), from_y=int(from_y), to_x=int(to_x), to_y=int(to_y),
-                       duration=float(duration) / 1000, settle_time=float(settle_time or 0))
+            w, h = self.size
+            src = (int(from_x), int(from_y))
+            dst = (int(to_x), int(to_y))
+            if not (0 <= src[0] < w and 0 <= src[1] < h and 0 <= dst[0] < w and 0 <= dst[1] < h):
+                raise RuntimeError("拖拽目标超出子会话客户区")
+            probe = self._move_for_action(*src)
+            if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                raise RuntimeError("子会话拖拽起点未确认或已被遮挡")
+            self.point = src
+            try:
+                self._press_call("swipe", "left", from_x=src[0], from_y=src[1], to_x=dst[0], to_y=dst[1],
+                                 duration=float(duration) / 1000, settle_time=float(settle_time or 0))
+            finally:
+                self.point = None
 
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
         key = self._button(key)
-        with self._lock:
-            self.check()
-            if key in self._held_buttons:
-                raise RuntimeError(f"鼠标按钮 {key} 已按住，拒绝重复按下")
-            self._held_buttons.add(key)
+        with self._guarded():
             try:
-                self._call("mouse_down", key=key, x=int(x), y=int(y))
-            except BaseException:
-                try:
-                    self._call("mouse_up", key=key)
-                    self._held_buttons.discard(key)
-                except Exception:
-                    pass
-                raise
+                if key in self._held_buttons:
+                    raise RuntimeError(f"鼠标按钮 {key} 已按住，拒绝重复按下")
+                ix, iy = int(x), int(y)
+                if (ix, iy) != (-1, -1):
+                    if not self._held_buttons:
+                        self.point = None
+                    self.check()
+                    probe = self._move_for_action(ix, iy)
+                    if not probe.get("cursor_at_point") or not probe.get("point_clear") or not probe.get("cursor_on_game"):
+                        raise RuntimeError("子会话鼠标按下目标未确认或已被遮挡")
+                    self.point = (ix, iy)
+                else:
+                    # 在当前位置按下：光标必须在游戏内且未被遮挡。
+                    self.check()
+                    probe = self._probe()
+                    self._require_front(probe)
+                    self._require_pointer(probe)
+                self._own_call(self._held_buttons, key, "mouse_down", key=key, x=ix, y=iy)
+            finally:
+                if not self._held_buttons:
+                    self.point = None
 
     def mouse_up(self, key="left"):
-        key = self._button(key)
-        with self._lock:
-            if key in self._held_buttons:
-                self._call("mouse_up", key=key)
-                self._held_buttons.discard(key)
+        self._release_button_locked(self._button(key))
 
     def input_text(self, text):
-        with self._lock:
+        with self._guarded():
             self.check()
             self._call("input_text", text=str(text))
 
@@ -440,14 +628,25 @@ class ChildInputBase:
         x, y = point
         if not (0 <= x < 1920 and 0 <= y < 1080):
             raise RuntimeError("目标超出客户区")
+        if self._held_buttons:
+            raise RuntimeError("鼠标按钮已按住，拒绝同时点击")
         self.point = None
+        try:
+            return self._click_client_locked(action, x, y, guard)
+        finally:
+            if not self._held_buttons:
+                # Completed/aborted absolute click no longer owns a pending target;
+                # idle guards/screenshots may see the cursor drift during animations.
+                self.point = None
+
+    def _click_client_locked(self, action, x, y, guard):
         guard()
         self.clickable()
         w, h = self.size
         client = round(x * w / 1920), round(y * h / 1080)
         if not (0 <= client[0] < w and 0 <= client[1] < h):
             raise RuntimeError("目标超出实际客户区")
-        with self._lock:
+        with self._guarded():
             self.check()
             self._call("move", x=client[0], y=client[1])
             self.point = client
@@ -458,7 +657,7 @@ class ChildInputBase:
             self._require_front(probe)
             if not (probe.get("cursor_at_point") and probe.get("point_clear") and probe.get("cursor_on_game")):
                 raise RuntimeError("子会话点击目标未确认或被遮挡，停止点击。")
-            self._call("click", x=client[0], y=client[1], key="left", down_time=.06)
+            self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
         return True
 
     def _turn_relative(self, step, guard):
@@ -467,7 +666,7 @@ class ChildInputBase:
         w, h = self.size
         step = round(step * w / 1920)
         self.point = None
-        with self._lock:
+        with self._guarded():
             guard()
             self.clickable()
             probe = self._probe()
@@ -514,7 +713,7 @@ class ChildInputBase:
 
     def _scroll_once(self, point, guard, *, training=False, ticks=1, still_list=None):
         point = client_point(point, self.size)
-        with self._lock:
+        with self._guarded():
             def check():
                 guard()
                 self.clickable()
@@ -563,7 +762,7 @@ class ChildInputBase:
 
         class _Device:
             def press(self, code):
-                with driver._lock:
+                with driver._guarded():
                     driver.clickable()
                     if mouse:
                         probe = driver._probe()
@@ -571,36 +770,18 @@ class ChildInputBase:
                         driver._require_pointer(probe)
                         if button in driver._held_buttons:
                             raise RuntimeError(f"鼠标按钮 {button} 已按住，拒绝重复按下")
-                        driver._held_buttons.add(button)
-                        try:
-                            driver._call("mouse_down", key=button, x=-1, y=-1)
-                        except BaseException:
-                            try:
-                                driver._call("mouse_up", key=button)
-                            except Exception:
-                                pass
-                            raise
+                        # 普攻等按住不依赖具体坐标，不设锚点；按住期间仍要求光标在游戏内。
+                        driver._own_call(driver._held_buttons, button, "mouse_down", key=button, x=-1, y=-1)
                     else:
                         if key in driver._held_keys:
                             raise RuntimeError(f"按键 {key} 已按住，拒绝重复按下")
-                        driver._held_keys.add(key)
-                        try:
-                            driver._call("key_down", key=key)
-                        except BaseException:
-                            try:
-                                driver._release_key_locked(key)
-                            except Exception:
-                                pass
-                            raise
+                        driver._own_call(driver._held_keys, key, "key_down", key=key)
 
             def release(self, code):
-                with driver._lock:
-                    if mouse:
-                        if button in driver._held_buttons:
-                            driver._call("mouse_up", key=button)
-                            driver._held_buttons.discard(button)
-                    elif key in driver._held_keys:
-                        driver._release_key_locked(key)
+                if mouse:
+                    driver._release_button_locked(button)
+                else:
+                    driver._release_key_locked(key)
 
         return _Device(), key
 
@@ -611,7 +792,7 @@ class ChildInputBase:
         return self._button(key)
 
     def manual_keys_pressed(self):
-        with self._lock:
+        with self._guarded():
             probe = self._probe()
             self._require_front(probe, check_blocked=True)
             return set(probe.get("down") or [])
@@ -645,18 +826,17 @@ class ChildInputBase:
         with ExitStack() as held:
             for key in keys:
                 guard()
-                probe = self._probe()
-                self._require_front(probe)
-                with self._lock:
+                with self._guarded():
+                    probe = self._probe()
+                    self._require_front(probe)
                     if key in self._held_keys:
                         raise RuntimeError(f"按键 {key} 已按住")
-                    self._held_keys.add(key)
                     held.callback(self._release_key_locked, key)
-                    self._call("key_down", key=key)
+                    self._own_call(self._held_keys, key, "key_down", key=key)
             end = monotonic() + float(seconds)
             while monotonic() < end:
                 guard()
-                with self._lock:
+                with self._guarded():
                     probe = self._probe()
                     self._require_front(probe)
                     if not probe.get("cursor_inside") or not probe.get("cursor_on_game"):
@@ -674,44 +854,45 @@ class ChildEstateInput(ChildInputBase):
     """Estate-only driver: same journal/lock contract as src.estate_input.EstateInput."""
 
     def send(self, action, boxes):
-        with self._lock:
-            self.check()
+        with self._guarded():
+            if self._held_buttons:
+                raise RuntimeError("鼠标按钮已按住，拒绝同时点击")
             self.point = None
-            if action == ESC:
-                self._press_key("esc", .06)
-                return
-            point = button(action, boxes)
-            if point is None:
-                raise RuntimeError("缺少唯一的目标按钮，未点击。")
-            x, y = point
-            w, h = self.size
-            client = round(x * w / 1920), round(y * h / 1080)
-            self.check()
-            self._call("move", x=client[0], y=client[1])
-            self.point = client
-            time.sleep(.09)
-            self.clickable()
-            probe = self._probe(client[0], client[1])
-            self._require_front(probe)
-            if not (probe.get("cursor_at_point") and probe.get("point_clear") and probe.get("cursor_on_game")):
-                raise RuntimeError("子会话地产目标被遮挡或位置变化，未点击。")
-            if action in (BONUS, INCOME):
-                if self.pending is not None:
-                    raise RuntimeError('上一笔提交尚未核验，未点击。')
-                # Must be on disk before the press. Any failure leaves the pending marker.
-                LOCK.parent.mkdir(exist_ok=True)
-                with LOCK.open("x", encoding="utf8") as f:
-                    self.pending = action
-                    f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + action)
-                    f.flush()
-                    os.fsync(f.fileno())
             try:
-                self._call("click", x=client[0], y=client[1], key="left", down_time=.06)
-            except Exception:
-                if action not in (BONUS, INCOME):
+                self.check()
+                if action == ESC:
+                    self._press_key("esc", .06)
+                    return
+                point = button(action, boxes)
+                if point is None:
+                    raise RuntimeError("缺少唯一的目标按钮，未点击。")
+                x, y = point
+                w, h = self.size
+                client = round(x * w / 1920), round(y * h / 1080)
+                self.check()
+                self._call("move", x=client[0], y=client[1])
+                self.point = client
+                time.sleep(.09)
+                self.clickable()
+                probe = self._probe(client[0], client[1])
+                self._require_front(probe)
+                if not (probe.get("cursor_at_point") and probe.get("point_clear") and probe.get("cursor_on_game")):
+                    raise RuntimeError("子会话地产目标被遮挡或位置变化，未点击。")
+                if action in (BONUS, INCOME):
+                    if self.pending is not None:
+                        raise RuntimeError('上一笔提交尚未核验，未点击。')
+                    # Must be on disk before the press. Any failure leaves the pending marker.
+                    LOCK.parent.mkdir(exist_ok=True)
+                    with LOCK.open("x", encoding="utf8") as f:
+                        self.pending = action
+                        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + action)
+                        f.flush()
+                        os.fsync(f.fileno())
+                self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
+                return True
+            finally:
+                if not self._held_buttons:
                     self.point = None
-                raise
-            return True
 
     def confirmed(self, action):
         if self.pending != action:
@@ -763,6 +944,8 @@ class ChildSessionAdapter:
         try:
             if og.executor is not None and og.executor.is_executor_thread():
                 self._fresh_task = True
+                if INTERRUPTIONS.hard_stop == UNCLEAR_INPUT:
+                    INTERRUPTIONS.clear()  # 用户重新启动了任务，上一轮的停止到此为止
                 # Clear the previous task's F10/lost-focus latch; if F10 is still
                 # down, the fresh driver check rejects it immediately.
                 try:
@@ -775,10 +958,34 @@ class ChildSessionAdapter:
     def _new(self, estate=False):
         self._fresh_task = False
         self.hwnd_window = getattr(self.capture, "hwnd_window", self.hwnd_window)
-        driver = ChildEstateInput(self, estate=True) if estate else ChildInput(self)
+        monitors = getattr(self.hwnd_window, "visible_monitors", ())
+        # 上一任务若有松键失败，先补松再新建驱动，否则会被当成人工按键一直拒绝。
+        # 释放要拿驱动锁，不在适配器锁内进行。
         with self._lock:
-            monitors = getattr(self.hwnd_window, "visible_monitors", ())
-            self._drivers = [item for item in self._drivers if item in monitors]
+            finished = [item for item in self._drivers if item not in monitors]
+        settled, replaced = [], []
+        for item in finished:
+            if item.release_all(suppress=True, retry_stalled=True):
+                settled.append(item)
+            elif item._replaced is not None:
+                # 现在按着的键可能是用户的，不发送松开。原子会话已不在：按键随它消失，直接放弃。
+                # 只换了 agent：键可能仍按着，保留到新驱动确认没有按键为止。
+                (settled if item._replaced.session_changed else replaced).append(item)
+                from ok.util.logger import Logger
+                Logger.get_logger(__name__).warning(
+                    f'{item._replaced} 未松开上次记录的 {"、".join(item.held_names())}')
+        with self._lock:
+            self._drivers = [item for item in self._drivers if item not in settled]
+        try:
+            driver = ChildEstateInput(self, estate=True) if estate else ChildInput(self)
+        except RuntimeError as exc:
+            if replaced and str(exc) == MANUAL_INPUT:
+                names = "、".join(sorted({name for item in replaced for name in item.held_names()}))
+                raise RuntimeError(f"{MANUAL_INPUT}。子会话 agent 已更换，上次按住的 {names} 可能没有松开；"
+                                   "请在子会话内按一下再松开，然后重新启动任务。") from exc
+            raise
+        with self._lock:
+            self._drivers = [item for item in self._drivers if item not in replaced]
             self._drivers.append(driver)
         return driver
 
@@ -1341,6 +1548,11 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
             adapter._ok_title_clicked_hwnd = driver.target
         logger.info('child session title screen entered with guarded center click')
     except Exception as exc:
+        if isinstance(exc, InputUnclear) and driver._unclear == "click" and driver.identity.pid > 0:
+            # 可能已经点到：同样记为已点击，下一个任务只等待，不再点第二次。
+            adapter._ok_title_clicked_pid = driver.identity.pid
+            adapter._ok_title_clicked_hwnd = driver.target
+            adapter._ok_title_entered_pid = None
         if driver is not None:
             try:
                 driver.release_all(suppress=True)
@@ -1357,7 +1569,8 @@ def ensure_title_entered(adapter, task=None, *, wait=True):
             if driver in monitors:
                 monitors.remove(driver)
             with adapter._lock:
-                if driver in adapter._drivers:
+                # 仍有未松开的键时留着，下一个驱动创建前再处理。
+                if driver in adapter._drivers and not driver.held_names():
                     adapter._drivers.remove(driver)
     adapter._ok_title_entered_pid = None
     if wait:
