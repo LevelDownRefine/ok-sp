@@ -4,7 +4,6 @@ from dataclasses import replace
 from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
-from src.vision import private_screenshot
 from src.daily_flow.failure import ResultView
 from src.daily_flow.journal import is_pending_block
 from src.overview import (PENDING_PAGE_TITLE, Overview, PendingPage, PendingWatch, attach_pending_entry,
@@ -83,7 +82,6 @@ class Preview(QObject):
         dialog.finished.connect(lambda _: setattr(self, 'dialog', None))
         layout = QVBoxLayout(dialog)
         if frame is not None:
-            frame = private_screenshot(frame)
             h, w = frame.shape[:2]
             view = ScreenshotView()
             fmt = QImage.Format.Format_BGR888 if frame.shape[2] == 3 else QImage.Format.Format_RGB32

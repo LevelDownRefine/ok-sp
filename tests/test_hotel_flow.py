@@ -113,7 +113,7 @@ class HotelFlowTests(unittest.TestCase):
         self.assertEqual(actions,['left_small'])
 
     def test_stop_hands_raw_frame_to_task_screenshot(self):
-        """ok-script 保存时会经 screenshot_processor 遮挡；这里预先遮挡会遮两次。"""
+        """ok-script 保存时会经 blur_area 模糊；这里交原始帧，不做预处理。"""
         paid = scene('paid')
         shot = Mock()
         msg, _ = self.simulate([paid], screenshot=shot)

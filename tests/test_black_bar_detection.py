@@ -360,16 +360,5 @@ class TrackerTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, '尚未验证'):
                     FrameGate().accept(frame, viewport=view)
 
-    def test_privacy_mask_applies_to_normalized_view(self):
-        from src.vision import private_screenshot
-        tracker = ContentAreaTracker()
-        for i in range(3):
-            view = tracker.observe(self.bars(i))
-        normalized = view.normalize(self.bars(2))
-        masked = private_screenshot(normalized)
-        self.assertTrue(np.array_equal(masked[:336], normalized[:336]))
-        self.assertEqual(int(masked[995:, :530].max()), 0)
-
-
 if __name__ == '__main__':
     unittest.main()

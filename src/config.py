@@ -2,7 +2,6 @@
 import os
 import re
 
-from src.vision import private_screenshot
 
 VERSION = 'v0.0.34'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
@@ -12,6 +11,16 @@ MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 GAME_EXE = 'SilverPalaceClient-Win64-Shipping.exe'
 GAME_CLASS = 'UnrealWindow'
 GAME_TITLE_RE = re.compile(r'^\s*SilverPalace\s*\Z')
+
+
+def blur_area(width, height):
+    """屏幕左下 UID 区域的模糊遮挡，供「设置 → 基础选项 → 启用模糊」使用。
+
+    区域取自左下 UID 框，按参考分辨率 1920x1080 等比换算。
+    """
+    from ok import Box  # 延迟导入，保持 config 可跨平台加载
+    return Box(width * 30 / 1920, height * 1045 / 1080,
+                to_x=width * 240 / 1920, to_y=height * 1078 / 1080)
 
 
 # 普通手动任务，按首屏顺序排列。顺序不代表命令行编号，旧编号由 main.resolve_task_args 换成类名。
@@ -67,7 +76,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
         'mcp': {'enabled': False},
         'config_folder': 'configs',
         'screenshots_folder': 'screenshots',
-        'screenshot_processor': private_screenshot,
+        'blur_area': blur_area,  # 设置 → 基础选项 → 启用模糊（防 OLED 烧屏）
         'windows': windows,
         'my_app': ['src.preview', 'Preview'],
         'locale': 'zh_CN',
@@ -85,7 +94,7 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
                           ['src.tasks.TrainingReadTask', 'TrainingReadTask'],
                           ['src.tasks.DailyInspectionTask', 'DailyInspectionTask'],
                           ['src.tasks.EstateTask', 'EstateTask']],
-        'trigger_tasks': [],
+        'trigger_tasks': [['src.tasks.FramePumpTask', 'FramePumpTask']],
         **({'child_session': child_session} if child_session is not None else {}),
     }
 
