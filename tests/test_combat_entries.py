@@ -538,6 +538,30 @@ class SameSequenceTests(unittest.TestCase):
                 self.assertEqual(state['page'], page)
                 self.assertEqual(any('objective' in n for n in names), not swords)
 
+    def test_hotel_clock_hidden_for_a_moment_is_the_same_fight(self):
+        # 倒计时常被火光、闪光或伤害数字盖住：本场认过一次以后，交叉剑还在、数字没到齐就照常打，化解提示也照常认。
+        from src.daily_flow.modules import fight_icon
+        task = SimpleNamespace(config=dict.fromkeys(combat.OPTIONAL.values(), True))
+        for name, begun, swords, cleared, page in (
+                ('盖住一下', True, True, False, 'combat'), ('还没认过倒计时', False, True, False, 'unknown'),
+                ('交叉剑也没了', True, False, False, 'unknown'), ('数字到齐了', True, True, True, 'unknown')):
+            with self.subTest(name), patch.object(fight_icon, 'visible', side_effect=lambda frame: icon[0]), \
+                    patch.object(fight_icon, 'cleared', return_value=cleared):
+                scene, icon, player = dict(SCENES['P']), [True], combat.Player(timed_only=True)
+
+                def hit(name, x, y, r, b, threshold=.90, scale=1.0):
+                    point = scene.get(name) if scale == 1.0 else None
+                    return point[:2] if point and x <= point[0] < r and y <= point[1] < b else None
+                hit.scaled = True
+                frame = np.zeros((1080, 1920, 3), np.uint8)
+                before = player.step(frame, task, hit, 1.) if begun else None
+                del scene['combat_clock']
+                icon[0] = swords
+                state = player.step(frame, task, hit, 1.+combat.SECOND_LOOK+.01)
+                self.assertEqual(state['page'], page)
+                if page == 'combat':
+                    self.assertEqual(state, before)
+
     def test_second_look_expires(self):
         player, names = combat.Player(), []
         task = SimpleNamespace(config=dict.fromkeys(combat.OPTIONAL.values(), True))

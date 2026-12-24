@@ -246,6 +246,7 @@ class Player:
         self.last_step = None
         self.bridging = False
         self.single = False  # 本场曾在目标行清楚时读到 0/1
+        self.begun = False  # 本场曾同时看到倒计时和目标行的交叉剑
         self.prompted = None  # 上一眼完整确认且只有一种中央提示时的 (时间, 结果)
 
     def _switches(self, task):
@@ -359,6 +360,12 @@ class Player:
 
         # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
         timed = self.clock = bool(find('clock', 870, 140, 999, 214, .74))
+        if timed:
+            self.begun = self.begun or fighting
+        elif self.timed_only and self.begun and fighting and not fight_icon.cleared(frame):
+            # 旅馆：倒计时常被火光、闪光或伤害数字盖住一下。这一场已经认过倒计时，
+            # 目标行的交叉剑还在、数字也没到齐，就仍在打，下面照常核对 E 键和右侧按键。
+            timed = self.clock = True
         bridged = False
         if timed:
             if not (fighting or _timed_objective(frame, hit)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
