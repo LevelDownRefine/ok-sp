@@ -91,6 +91,60 @@ class FrameworkEscTest(unittest.TestCase):
             self.task.send_key('esc')
         self.post.assert_called_once()
 
+    def test_background_combat_uses_window_messages_and_releases_after_stop(self):
+        import win32con as wm
+        from concurrent.futures import ThreadPoolExecutor
+        from src.daily_flow.modules.combat import _controller
+
+        with (acquire_window_lease() as lease, patch('win32gui.GetForegroundWindow', return_value=999),
+              patch('win32gui.GetCursorPos') as cursor, patch('pynput.mouse.Controller') as mouse,
+              patch('win32gui.ClientToScreen', return_value=(960, 540)),
+              patch('win32gui.ScreenToClient', return_value=(960, 540)),
+              patch('win32gui.IsWindow', return_value=True), ThreadPoolExecutor(1) as timer):
+            native = self.host.background_input(lease)
+            for button in ('left', 'e'):
+                self.key_state.return_value = 0
+                device, code = _controller(native, native.check)(button)
+                device.press(code)
+                self.key_state.return_value = 0x8000
+                with self.assertRaisesRegex(RuntimeError, 'F10'):
+                    native.check()
+                timer.submit(device.release, code).result()
+            cursor.assert_not_called()
+            mouse.assert_not_called()
+            self.assertEqual(self.window.visible_monitors, [self.host])
+        messages = (wm.WM_ACTIVATE, wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP,
+                    wm.WM_ACTIVATE, wm.WM_KEYDOWN, wm.WM_KEYUP)
+        self.assertEqual([c.args[:2] for c in self.post.call_args_list], [(123, m) for m in messages])
+
+    def test_background_qte_releases_f(self):
+        import win32con as wm
+        with acquire_window_lease() as lease, patch('win32gui.GetForegroundWindow', return_value=999):
+            native = self.host.background_input(lease)
+            native.activity_keys(('f',), 2.2, native.check, lambda: True)
+        self.assertEqual([c.args[1] for c in self.post.call_args_list],
+                         [wm.WM_ACTIVATE, wm.WM_KEYDOWN, wm.WM_KEYUP])
+
+    def test_background_window_and_manual_input_guards(self):
+        with acquire_window_lease() as lease:
+            native = self.host.background_input(lease)
+            self.key_state.side_effect = lambda key: 0 if key == 0x79 else 0x8000
+            with patch('win32gui.GetForegroundWindow', return_value=999):
+                self.assertFalse(native._wait_keys_clear(retries=0))
+            with patch('win32gui.GetForegroundWindow', return_value=123):
+                with self.assertRaisesRegex(RuntimeError, '按键或鼠标持续按下'):
+                    native._wait_keys_clear(retries=0)
+            self.capture.capture_hwnd = 456
+            with self.assertRaisesRegex(RuntimeError, 'WGC'):
+                native.press('e')
+            self.capture.capture_hwnd = 123
+            with patch('src.estate_live.Window.identify', return_value=None):
+                with self.assertRaisesRegex(RuntimeError, '发生变化'):
+                    native.press('left')
+        with self.assertRaises(RuntimeError):
+            native.press('e')
+        self.post.assert_not_called()
+
     def test_child_uses_agent_only(self):
         from src.child_session_runtime import ChildSessionAdapter
         child = self.executor.interaction = object.__new__(ChildSessionAdapter)

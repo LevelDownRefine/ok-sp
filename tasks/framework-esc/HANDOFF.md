@@ -5,3 +5,4 @@
 旧任务仍按需创建 LiveInput 或 EstateInput，保留原有悬停、复核与战斗输入。
 测试见 tests/test_framework_esc.py，模拟窗口与系统消息，未实机发送按键。
 合并后在 #349 替换 return_to_world_step，并将任务层输入检查的例外限制在基类的 Esc 调用。
+移除 LiveInput 的后台分支，后台战斗复用 SPInteraction。388 项测试中 387 通过，1 跳过。管理员 GUI 已启动，后台战斗未实机验证。

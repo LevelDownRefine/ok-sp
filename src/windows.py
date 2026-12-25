@@ -8,7 +8,7 @@ import psutil
 import win32process
 import win32gui
 import pywintypes
-from src.daily_flow.key_runtime import input_guard
+from src.daily_flow.key_runtime import input_check, input_guard
 from src.wgc_compat import install as install_wgc_compat
 
 install_wgc_compat()
@@ -53,11 +53,17 @@ class SPInteraction(PostMessageInteraction):
         from src.estate_live import WindowBinding
         with input_guard(self) as check:
             binding = self._new_input(WindowBinding)
-            self._operation.active = check, binding
-            try:
+            with self.dispatch(check, binding):
                 yield binding
-            finally:
-                del self._operation.active
+
+    @contextmanager
+    def dispatch(self, check, binding):
+        """战斗沿用整场租约，计时线程也能向原窗口松键。"""
+        self._operation.active = check, binding
+        try:
+            yield
+        finally:
+            del self._operation.active
 
     def post(self, message, wParam, lParam, hwnd=None):
         active = getattr(self._operation, 'active', None)
@@ -118,9 +124,10 @@ class SPInteraction(PostMessageInteraction):
         from src.estate_live import LiveInput
         return self._new_input(LiveInput)
 
-    def background_input(self):
-        from src.estate_live import LiveInput
-        return self._new_input(lambda capture, refresh=False: LiveInput(capture, refresh=refresh, background=True))
+    def background_input(self, lease):
+        from functools import partial
+        from src.estate_live import BackgroundCombatInput
+        return self._new_input(partial(BackgroundCombatInput, self, input_check(self, lease)))
 
     def estate_input(self):
         from src.estate_input import EstateInput

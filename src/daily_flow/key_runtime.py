@@ -30,21 +30,28 @@ def check_key_runtime(task):
     executor.check_enabled(check_pause=False)
 
 
-@contextmanager
-def input_guard(interaction):
-    """在当前任务的执行线程独占窗口，派发前复核任务与会话。"""
+def input_check(interaction, lease):
+    """绑定当前任务，派发前复核执行线程、窗口租约和会话。"""
     from ok import og
-    from src.daily_flow.actions import acquire_window_lease, refused
+    from src.daily_flow.actions import refused
 
     executor = og.executor
     task = executor.current_task
-    with acquire_window_lease() as lease:
-        def check():
-            lease.assert_valid()
-            if (task is None or not executor.is_executor_thread() or executor.current_task is not task
-                    or executor.interaction is not interaction):
-                raise refused('任务或会话已切换，停止输入')
-            check_key_runtime(task)
 
-        check()
-        yield check
+    def check():
+        lease.assert_valid()
+        if (task is None or not executor.is_executor_thread() or executor.current_task is not task
+                or executor.interaction is not interaction):
+            raise refused('任务或会话已切换，停止输入')
+        check_key_runtime(task)
+
+    check()
+    return check
+
+
+@contextmanager
+def input_guard(interaction):
+    from src.daily_flow.actions import acquire_window_lease
+
+    with acquire_window_lease() as lease:
+        yield input_check(interaction, lease)
