@@ -320,7 +320,7 @@ class GiftRun:
         for _ in range(6):
             after = self.wait(result, 40)
             if after is None:
-                raise RuntimeError('点了「赠送」后回到大世界，没看到剩余次数' if self.place(self.frame()) == HOME
+                raise RuntimeError('点了「赠送」后回到大世界，没看到剩余次数' if self.task.in_world(self.frame(), 'detective')
                                    else '没看到剩余次数减少')
             if after != 'received':
                 return after

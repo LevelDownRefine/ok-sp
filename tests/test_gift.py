@@ -512,7 +512,7 @@ class GiveTests(unittest.TestCase):
             scene -= bool(sent and pages)
             return bool(sent and pages and scene <= 0)
         run.frame, run.click = Mock(), Mock(side_effect=click)
-        run.place = lambda frame: gift.HOME if home and sent and not pages else None
+        run.task.in_world = lambda frame, mode: bool(home and sent and not pages)
         before = ui.GiftPage(*self.PAGE, cards)
         with patch.object(ui, 'picked', picked), patch.object(ui, 'read', read), \
                 patch.object(ui, 'gift_page', lambda *_: before if not sent else None if pages else after), \

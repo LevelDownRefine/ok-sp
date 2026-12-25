@@ -228,7 +228,8 @@ class GachaRun:
         if here == BOX:     # 可能停在后面几页，退出去重开就是第一页
             here = self.act(self.back, self.at(BOX), self.at(STAGE), '没有退回破幕页')
         if here == HOME:
-            here = self.act(self.back, self.at(HOME), self.at(MENU, SECOND), '没有打开主菜单')
+            here = self.act(self.back, lambda frame: task.in_world(frame, 'detective'),
+                            self.at(MENU, SECOND), '没有打开主菜单')
         if here == SECOND:
             here = self.act(lambda: self.click('menu', ui.MENU_FIRST), self.at(SECOND), self.at(MENU), '主菜单没有翻回第一页')
         if here == MENU:
