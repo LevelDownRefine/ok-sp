@@ -47,9 +47,14 @@ class CombatEntryTests(unittest.TestCase):
         with patch.object(pc_ui, 'read_pc', return_value=Snapshot(MENU)) as read:
             self.assertEqual(task.main_page(frame, 'detective'), MENU)
             read.assert_called_once_with(frame, task, task.executor.feature_set, 'detective')
-            self.assertTrue(task.in_menu(frame))
+            task.frame = object()
+            self.assertTrue(task.in_menu())
+            read.assert_called_with(task.frame, task, task.executor.feature_set, 'roam')
             read.return_value = Snapshot(HOME)
             self.assertTrue(task.in_world(frame))
+            read.assert_called_with(frame, task, task.executor.feature_set, 'roam')
+            task.frame = None
+            self.assertFalse(task.in_world())
             for view in (Snapshot(OVERLAY), Snapshot()):
                 read.return_value = view
                 self.assertIsNone(task.main_page(frame))
