@@ -47,6 +47,7 @@ class CombatEntryTests(unittest.TestCase):
         task.frame = None
         self.assertFalse(task.is_main())
         task.frame = object()
+        task.check_login = Mock(return_value=False)
         with patch.object(pc_ui, 'read_pc') as read:
             read.return_value = Snapshot(HOME)
             self.assertTrue(task.is_main())
@@ -57,10 +58,11 @@ class CombatEntryTests(unittest.TestCase):
                 task.send_key.assert_called_once_with('esc', interval=2)
                 task.send_key.reset_mock()
 
-    def test_ensure_main_wait_only_times_out_without_esc(self):
+    def test_ensure_main_times_out_without_esc(self):
         task = load_entry().BaseSPTask()
         task.frame = object()
-        task.in_world = Mock(return_value=False)
+        task.main_page = Mock(return_value=None)
+        task.check_login = Mock(return_value=False)
         task.send_key = Mock()
         task.wait_until = Mock(side_effect=lambda condition, **kwargs: condition())
         with self.assertRaisesRegex(RuntimeError, '大世界超时'):

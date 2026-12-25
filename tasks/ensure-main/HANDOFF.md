@@ -1,4 +1,6 @@
 # 交接
 
-复用 OK 的 wait_until 和 send_key 限频，空帧不发键。沿用 in_world 的默认识别模式。
-现有业务未切换到新方法。标题页登录留给 #317，验证使用离线测试。
+ensure_main 复用 wait_until。主菜单和未知画面按 Esc，标题页优先处理，esc=False 只禁用返回键。
+普通桌面复用 launcher 的新帧复核和点击保护。每次等待最多两次点击，间隔至少 10 秒。
+子会话保留 TitleEntry 的独立输入与计次。现有业务未改用 ensure_main，#317 需同步后再接入。
+验证使用 Windows 离线测试，未操作游戏。
