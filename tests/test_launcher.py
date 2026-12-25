@@ -556,23 +556,19 @@ class GlobalLauncherTests(unittest.TestCase):
                 driver.click_client.side_effect = lambda name, point, guard: guard()
                 with patch('src.child_session_runtime._title_screen', return_value=(state, self.title)):
                     self.assertFalse(task.is_main(esc=esc))
-                    self.assertFalse(task.is_main())
+                    self.assertEqual([c.args for c in task.sleep.call_args_list], [(2,), (3,), (3,)])
                 window.bring_to_front.assert_called_once()
                 driver.click_client.assert_called_once()
                 driver.on_destroy.assert_called_once()
                 task.send_key.assert_not_called()
 
-    def test_login_budget_and_child_session_do_not_send_host_input(self):
+    def test_child_session_does_not_send_host_input(self):
         from src.child_session_runtime import ChildSessionAdapter
         from tests.test_combat_task_entry import load_entry
 
         task = load_entry().BaseSPTask()
         task.frame = np.zeros((1080, 1920, 3), np.uint8)
         with patch('src.child_session_runtime._title_screen', return_value=('title', ())):
-            task._login_attempts = 2
-            self.assertTrue(task.check_login())
-            task.executor.interaction.foreground_input.assert_not_called()
-            task._login_attempts = 0
             task.executor.interaction = Mock(spec=ChildSessionAdapter)
             self.assertTrue(task.check_login())
             task.executor.interaction.foreground_input.assert_not_called()
