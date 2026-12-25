@@ -203,13 +203,10 @@ def window_ready():
     return None
 
 
-class LiveInput(PynputInteraction):
-    is_background = False
-    _no_steal_focus = False
-    _post = None
-    _post_lock = None
+class WindowBinding:
+    """前台输入和窗口消息共用的游戏窗口身份检查。"""
 
-    def __init__(self, capture, *, refresh=False, no_steal_focus=False, background=False):
+    def __init__(self, capture, *, refresh=False):
         if _selected is None and not refresh:
             raise RuntimeError('游戏尚未绑定，未发送输入。请打开游戏窗口后重新运行任务，助手会自动识别并绑定。')
         if LOCK.exists():
@@ -221,15 +218,9 @@ class LiveInput(PynputInteraction):
         self.identity = _selected
         self.target = _selected.hwnd
         self.size = _selected.size
-        self.is_background = bool(background)
-        self._no_steal_focus = bool(no_steal_focus)
-        self._post = None
-        self._post_lock = threading.RLock()
         reason = unsupported_reason(self.size)
         if reason:
             raise RuntimeError(f'{reason}。未发送输入，也未改变分辨率。')
-        self._training_scrolled = False
-        self.pending = None
         self.check_window(capture.hwnd_window)
         try:
             if integrity(self.identity.pid) > integrity(os.getpid()):
@@ -238,6 +229,40 @@ class LiveInput(PynputInteraction):
             if error.winerror == 87:
                 raise RuntimeError('游戏已重启，请等窗口重新连接后再启动任务') from error
             raise
+        self.capture = capture
+        self.hwnd_window = capture.hwnd_window
+
+    def check_window(self, window):
+        if (window.hwnd != self.target or (window.top_hwnd or window.hwnd) != self.target
+                or window.top_offset_x or window.top_offset_y or Window.identify(self.target) != self.identity):
+            raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
+
+    def _check_binding(self):
+        if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
+            raise hard_stop('按下 F10，停止本次前台操作')
+        self.check_window(self.hwnd_window)
+        from ok import og
+        if not host_input_ready(getattr(og, 'device_manager', None)):
+            from src.daily_flow.actions import refused
+            raise refused('WGC 截图目标已切换，停止本次前台操作')
+        if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
+            raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
+
+
+class LiveInput(PynputInteraction, WindowBinding):
+    is_background = False
+    _no_steal_focus = False
+    _post = None
+    _post_lock = None
+
+    def __init__(self, capture, *, refresh=False, no_steal_focus=False, background=False):
+        WindowBinding.__init__(self, capture, refresh=refresh)
+        self.is_background = bool(background)
+        self._no_steal_focus = bool(no_steal_focus)
+        self._post = None
+        self._post_lock = threading.RLock()
+        self._training_scrolled = False
+        self.pending = None
         window = capture.hwnd_window
         try:
             super().__init__(capture, window, keep_on_top=False)
@@ -399,22 +424,6 @@ class LiveInput(PynputInteraction):
             elif now - since >= .1:
                 return
             time.sleep(min(.025, deadline-now))
-
-    def check_window(self, window):
-        if (window.hwnd != self.target or (window.top_hwnd or window.hwnd) != self.target
-                or window.top_offset_x or window.top_offset_y or Window.identify(self.target) != self.identity):
-            raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
-
-    def _check_binding(self):
-        if win32api.GetAsyncKeyState(0x79) & 0x8000:  # F10
-            raise hard_stop('按下 F10，停止本次前台操作')
-        self.check_window(self.hwnd_window)
-        from ok import og
-        if not host_input_ready(getattr(og, 'device_manager', None)):
-            from src.daily_flow.actions import refused
-            raise refused('WGC 截图目标已切换，停止本次前台操作')
-        if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
-            raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
 
     def check(self):
         self._check_binding()

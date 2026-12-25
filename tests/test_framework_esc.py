@@ -11,58 +11,96 @@ class FrameworkEscTest(unittest.TestCase):
     def setUp(self):
         from ok import og
         from src.tasks.BaseSPTask import BaseSPTask
-        from src.windows import 地产前台键鼠
+        from src.windows import SPInteraction
+        from src import estate_live as live
 
         self.executor = SimpleNamespace(scene=None, paused=False, check_enabled=Mock(),
                                         reset_scene=Mock(), is_executor_thread=lambda: True)
         self.task = self.executor.current_task = BaseSPTask(executor=self.executor, app=None)
         self.enterContext(patch.object(og, 'executor', self.executor))
-        self.executor.interaction = 地产前台键鼠(None)
+        self.window = SimpleNamespace(hwnd=123, top_hwnd=123, visible_monitors=[],
+                                      get_top_window_cords=lambda x, y: (x, y))
+        self.window.top_offset_x = self.window.top_offset_y = 0
+        self.capture = Mock(spec=live.WindowsGraphicsCaptureMethod, hwnd_window=self.window, capture_hwnd=123)
+        self.host = self.executor.interaction = SPInteraction(self.capture, self.window)
+        self.post = self.enterContext(patch('win32gui.PostMessage'))
+        self.key_state = self.enterContext(patch('win32api.GetAsyncKeyState', return_value=0))
+        identity = live.Window(123, 1, 1., 'game.exe', 'game', live.GAME_CLASS, (1920, 1080))
+        self.enterContext(patch.object(live, '_selected', identity))
+        self.enterContext(patch.object(live.Window, 'identify', return_value=identity))
+        self.enterContext(patch.object(live, 'integrity', return_value=1))
+        self.enterContext(patch.object(live, 'LOCK')).exists.return_value = False
 
-    def test_framework_interval_on_both_sessions(self):
-        from src.child_session_runtime import ChildSessionAdapter
+    def test_stop_and_stale_capture_block_messages(self):
+        self.key_state.return_value = 0x8000
+        with self.assertRaisesRegex(RuntimeError, 'F10'):
+            self.task.send_key('esc')
+        self.key_state.return_value = 0
+        self.capture.capture_hwnd = 456
+        with self.assertRaisesRegex(RuntimeError, 'WGC'):
+            self.task.click(50, 60)
+        self.post.assert_not_called()
 
-        for adapter in (self.executor.interaction, object.__new__(ChildSessionAdapter)):
-            with self.subTest(adapter=type(adapter)):
-                self.task.last_click_time = 0
-                self.executor.interaction = adapter
-                driver = Mock()
-                driver.hwnd_window.visible_monitors = [driver]
-                driver.send_reward_esc.side_effect = lambda guard: guard()
-                adapter.foreground_input = Mock(return_value=driver)
-                self.assertTrue(self.task.send_key('esc', interval=2))
-                self.assertFalse(self.task.send_key('esc', interval=2))
-                driver.check.assert_called_once()
-                driver.on_destroy.assert_called_once()
-                self.assertEqual(driver.hwnd_window.visible_monitors, [])
+    def test_framework_key_click_and_scroll(self):
+        import win32con as wm
+        self.assertTrue(self.task.send_key('esc', interval=2))
+        self.assertFalse(self.task.send_key('esc', interval=2))
+        with (patch('win32gui.ClientToScreen', return_value=(50, 60)),
+              patch('win32gui.ScreenToClient', return_value=(50, 60)),
+              patch('win32gui.IsWindow', return_value=True)):
+            self.task.click(50, 60)
+            self.host.scroll(50, 60, 1)
+        messages = (wm.WM_ACTIVATE, wm.WM_KEYDOWN, wm.WM_KEYUP, wm.WM_MOUSEMOVE,
+                    wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP, wm.WM_MOUSEWHEEL)
+        self.assertEqual([c.args[:2] for c in self.post.call_args_list], [(123, m) for m in messages])
 
-    def test_reject_before_opening_driver(self):
-        adapter = self.executor.interaction
-        adapter.foreground_input = Mock()
-        with self.assertRaises(ValueError):
-            adapter.send_key('f10')
+    def test_release_stays_on_original_window(self):
+        import win32con
+
+        def pause(hwnd, message, *args):
+            if message == win32con.WM_KEYDOWN:
+                self.executor.paused = True
+                self.window.top_hwnd = 456
+
+        self.post.side_effect = pause
+        self.task.send_key('esc')
+        self.assertEqual(self.post.call_args.args[:2], (123, win32con.WM_KEYUP))
+
+    def test_reject_before_dispatch(self):
+        with self.assertRaises(RuntimeError):
+            self.host.send_key_down('esc')
         with acquire_window_lease(), self.assertRaises(LeaseBusy):
-            adapter.send_key('esc')
+            self.host.send_key('esc')
+        with self.assertRaises(ValueError):
+            self.host.click(1920, 100)
         self.executor.paused = True
         with self.assertRaises(RuntimeError):
-            adapter.send_key('esc')
+            self.host.send_key('esc')
         self.executor.paused = False
         self.executor.is_executor_thread = lambda: False
         with self.assertRaises(RuntimeError):
-            adapter.send_key('esc')
-        adapter.foreground_input.assert_not_called()
+            self.host.send_key('esc')
+        self.post.assert_not_called()
 
-    def test_session_switch_cancels_and_releases_driver(self):
-        driver = Mock()
-        driver.hwnd_window.visible_monitors = [driver]
-
-        def switch(guard):
+    def test_switch_before_press(self):
+        def switch(*args):
             self.executor.interaction = None
-            guard()
 
-        driver.send_reward_esc.side_effect = switch
-        self.executor.interaction.foreground_input = Mock(return_value=driver)
+        self.post.side_effect = switch
         with self.assertRaisesRegex(RuntimeError, '会话已切换'):
             self.task.send_key('esc')
+        self.post.assert_called_once()
+
+    def test_child_uses_agent_only(self):
+        from src.child_session_runtime import ChildSessionAdapter
+        child = self.executor.interaction = object.__new__(ChildSessionAdapter)
+        driver = Mock()
+        driver.hwnd_window.visible_monitors = [driver]
+        driver.send_reward_esc.side_effect = lambda guard: guard()
+        child.foreground_input = Mock(return_value=driver)
+        self.assertTrue(self.task.send_key('esc', interval=2))
+        self.assertFalse(self.task.send_key('esc', interval=2))
+        driver.send_reward_esc.assert_called_once()
         driver.on_destroy.assert_called_once()
         self.assertEqual(driver.hwnd_window.visible_monitors, [])
+        self.post.assert_not_called()
