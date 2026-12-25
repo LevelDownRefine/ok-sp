@@ -549,17 +549,19 @@ class GlobalLauncherTests(unittest.TestCase):
                 task.sleep, task.log_info = Mock(), Mock()
                 task.next_frame = task.frame.copy
                 interaction = task.executor.interaction
-                window = interaction.capture.hwnd_window
-                window.is_foreground.return_value = False
+                task.hwnd, task.ensure_in_front = Mock(), Mock()
+                task.hwnd.is_foreground.return_value = False
                 driver = interaction.foreground_input.return_value
                 driver.identity.path, driver.size = path, (1280, 720)
+                driver.hwnd_window.visible_monitors = [driver]
                 driver.click_client.side_effect = lambda name, point, guard: guard()
                 with patch('src.child_session_runtime._title_screen', return_value=(state, self.title)):
                     self.assertFalse(task.is_main(esc=esc))
                     self.assertEqual([c.args for c in task.sleep.call_args_list], [(2,), (3,), (3,)])
-                window.bring_to_front.assert_called_once()
+                task.ensure_in_front.assert_called_once()
                 driver.click_client.assert_called_once()
                 driver.on_destroy.assert_called_once()
+                self.assertEqual(driver.hwnd_window.visible_monitors, [])
                 driver.send_reward_esc.assert_not_called()
 
     def test_child_session_does_not_send_host_input(self):

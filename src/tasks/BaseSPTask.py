@@ -47,42 +47,23 @@ class BaseSPTask(BaseTask):
 
     def check_login(self, frame=None):
         """识别并处理标题页。返回 True 表示本轮不要再按 Esc。"""
-        from src import game_start, launcher
-        from src.child_session_runtime import ChildSessionAdapter, TITLE_ENTRY_CENTER, _title_screen
+        from src.child_session_runtime import ChildSessionAdapter
         from src.daily_flow.frame_gate import FrameGate
+        from src.launcher import click_login, login_target
 
-        if frame is None:
-            frame = self.frame
+        frame = self.frame if frame is None else frame
         if frame is None:
             return False
         gate = FrameGate()
-        state, boxes = _title_screen(gate.accept(frame, self.executor), self)
-        if state == 'title':
-            point = TITLE_ENTRY_CENTER
-        elif state == 'other':
-            point = launcher._global_title_point(boxes)
-        else:
+        target = login_target(self, gate.accept(frame, self.executor))
+        if not target:
             return False
-        if not point:
-            return False
-
-        interaction = self.executor.interaction
-        # 子会话的标题点击由 TitleEntry 统一计次，不在这里发宿主输入。
-        if isinstance(interaction, ChildSessionAdapter):
+        # 子会话由 TitleEntry 处理，不能激活宿主窗口。
+        if isinstance(self.executor.interaction, ChildSessionAdapter):
             return True
-        window = interaction.capture.hwnd_window
-        if not window.is_foreground():
-            window.bring_to_front()
+        if not self.hwnd.is_foreground():
+            self.ensure_in_front()
             self.sleep(2)
-        driver = interaction.foreground_input()
-        try:
-            international = game_start._global_install(driver.identity.path)
-            if international != (state == 'other'):
-                return True
-            if frame.shape[:2][::-1] != driver.size:
-                raise RuntimeError("登录时客户区尺寸变化，取消点击")
-            if launcher._click_title(self, driver, gate, point, international):
-                self.sleep(3)
-        finally:
-            driver.on_destroy()
+        if click_login(self, target, gate, frame.shape[:2][::-1]):
+            self.sleep(3)
         return True

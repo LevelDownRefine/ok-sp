@@ -38,6 +38,30 @@ def _global_title_point(boxes):
     return TITLE_ENTRY_CENTER if server_labels else None
 
 
+def login_target(task, frame):
+    """识别标题入口，返回点击位置和是否为国际服。"""
+    from src.child_session_runtime import TITLE_ENTRY_CENTER, _title_screen
+
+    state, boxes = _title_screen(frame, task)
+    if state == 'title':
+        return TITLE_ENTRY_CENTER, False
+    if state == 'other' and (point := _global_title_point(boxes)):
+        return point, True
+
+
+def click_login(task, target, gate, size):
+    """核对绑定的客户端与标题页一致，再复用启动流程的点击保护。"""
+    from src.daily_flow.key_runtime import foreground_input
+
+    point, international = target
+    with foreground_input(task) as driver:
+        if game_start._global_install(driver.identity.path) != international:
+            return False
+        if driver.size != size:
+            raise RuntimeError("登录时客户区尺寸变化，取消点击")
+        return _click_title(task, driver, gate, point, international)
+
+
 def _title_target(frame, task, international):
     from src.child_session_runtime import TITLE_ENTRY_CENTER, _title_entry_snapshot, _title_screen
 
