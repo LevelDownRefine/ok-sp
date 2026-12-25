@@ -546,7 +546,7 @@ class GlobalLauncherTests(unittest.TestCase):
                 task = load_entry().BaseSPTask()
                 task.frame = np.zeros((720, 1280, 3), np.uint8)
                 task.main_page = Mock(return_value=None)
-                task.send_key, task.sleep, task.log_info = Mock(), Mock(), Mock()
+                task.sleep, task.log_info = Mock(), Mock()
                 task.next_frame = task.frame.copy
                 interaction = task.executor.interaction
                 window = interaction.capture.hwnd_window
@@ -560,7 +560,7 @@ class GlobalLauncherTests(unittest.TestCase):
                 window.bring_to_front.assert_called_once()
                 driver.click_client.assert_called_once()
                 driver.on_destroy.assert_called_once()
-                task.send_key.assert_not_called()
+                driver.send_reward_esc.assert_not_called()
 
     def test_child_session_does_not_send_host_input(self):
         from src.child_session_runtime import ChildSessionAdapter

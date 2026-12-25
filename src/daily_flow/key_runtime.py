@@ -28,3 +28,20 @@ def check_key_runtime(task):
     if getattr(task, 'paused', False) or getattr(executor, 'paused', False):
         raise RuntimeError('活动已暂停，停止按键')
     executor.check_enabled(check_pause=False)
+
+
+def return_to_world_step(task):
+    """用当前会话的输入驱动按一次 Esc，复核任务状态和窗口绑定。"""
+    driver = task.executor.interaction.foreground_input()
+
+    def guard():
+        check_key_runtime(task)
+        driver.check()
+
+    try:
+        driver.send_reward_esc(guard)
+    finally:
+        driver.on_destroy()
+        monitors = driver.hwnd_window.visible_monitors
+        if driver in monitors:
+            monitors.remove(driver)

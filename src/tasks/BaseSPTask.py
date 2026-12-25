@@ -1,6 +1,7 @@
 """白银之城任务共用的页面判断。"""
 from ok import BaseTask
 
+from src.daily_flow.key_runtime import return_to_world_step
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.resolution import normalize_frame
 
@@ -40,8 +41,8 @@ class BaseSPTask(BaseTask):
             return True
         if page != MENU and self.check_login(frame):
             return False
-        if esc:
-            self.send_key('esc', interval=2)
+        if esc and self.check_interval(2):
+            return_to_world_step(self)
         return False
 
     def check_login(self, frame=None):
