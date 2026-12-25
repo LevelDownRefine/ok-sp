@@ -18,6 +18,7 @@ import time
 from src.config import GAME_CLASS, GAME_EXE, child_selected
 from src.daily_flow.actions import default_lease_manager, refused
 from src.daily_flow.camera_turn import check_run, check_view_turn, turn
+from src.daily_flow.key_runtime import SPInteraction
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
@@ -976,7 +977,7 @@ def _child_probe_frame(capture, timeout):
         return None
 
 
-class ChildSessionAdapter:
+class ChildSessionAdapter(SPInteraction):
     """The object installed as the win interaction for ChildSession."""
 
     def __init__(self, capture, hwnd_window=None, client=None):

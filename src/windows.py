@@ -6,6 +6,7 @@ import psutil
 import win32process
 import win32gui
 import pywintypes
+from src.daily_flow.key_runtime import SPInteraction
 from src.wgc_compat import install as install_wgc_compat
 
 install_wgc_compat()
@@ -29,7 +30,7 @@ class 只读(DoNothingInteraction):
         super().__init__(capture)
 
 
-class 地产前台键鼠(只读):
+class 地产前台键鼠(SPInteraction, 只读):
     _fresh_task = False
 
     def __init__(self, capture, hwnd_window=None):
