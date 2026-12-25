@@ -23,3 +23,19 @@ class BaseSPTask(BaseTask):
     def in_menu(self, frame=None, mode='roam'):
         """判断当前帧是否在主菜单第一页。"""
         return self.main_page(frame, mode) == MENU
+
+    def ensure_main(self, esc=True, time_out=30):
+        """等待大世界稳定出现。esc=False 时只等待，不发送返回键。"""
+        if not self.wait_until(lambda: self.is_main(esc), time_out=time_out, settle_time=0.25):
+            raise RuntimeError('等待回到大世界超时')
+
+    def is_main(self, esc=True):
+        """检查当前帧，允许返回时对主菜单和未识别页面限频按 Esc。"""
+        frame = self.frame
+        if frame is None:
+            return False
+        if self.in_world(frame):
+            return True
+        if esc:
+            self.send_key('esc', interval=2)
+        return False

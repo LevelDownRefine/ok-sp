@@ -37,6 +37,37 @@ def load_entry():
 
 
 class CombatEntryTests(unittest.TestCase):
+    def test_only_world_finishes_main_check(self):
+        from src.daily_flow.modules import pc_ui
+        from src.daily_flow.modules.reward_ui import HOME, MENU, Snapshot
+
+        task = load_entry().BaseSPTask()
+        task.executor.feature_set = object()
+        task.send_key = Mock()
+        task.frame = None
+        self.assertFalse(task.is_main())
+        task.frame = object()
+        with patch.object(pc_ui, 'read_pc') as read:
+            read.return_value = Snapshot(HOME)
+            self.assertTrue(task.is_main())
+            task.send_key.assert_not_called()
+            for page in (Snapshot(MENU), Snapshot()):
+                read.return_value = page
+                self.assertFalse(task.is_main())
+                task.send_key.assert_called_once_with('esc', interval=2)
+                task.send_key.reset_mock()
+
+    def test_ensure_main_wait_only_times_out_without_esc(self):
+        task = load_entry().BaseSPTask()
+        task.frame = object()
+        task.in_world = Mock(return_value=False)
+        task.send_key = Mock()
+        task.wait_until = Mock(side_effect=lambda condition, **kwargs: condition())
+        with self.assertRaisesRegex(RuntimeError, '大世界超时'):
+            task.ensure_main(esc=False, time_out=120)
+        task.send_key.assert_not_called()
+        self.assertEqual(task.wait_until.call_args.kwargs, dict(time_out=120, settle_time=0.25))
+
     def test_main_page_reads_one_frame_and_rejects_overlays(self):
         from src.daily_flow.modules import pc_ui
         from src.daily_flow.modules.reward_ui import HOME, MENU, OVERLAY, Snapshot
