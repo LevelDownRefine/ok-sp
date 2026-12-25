@@ -357,6 +357,7 @@ class FlowTests(unittest.TestCase):
                     _check_binding=lambda: None, size=(1920, 1080), hwnd_window=window, target=7)
         info = {}
         task = NS(info_set=info.__setitem__, sleep=game.sleep, next_frame=game.next_frame,
+                  in_menu=lambda frame, mode: frame.place == MENU,
                   main_page=lambda frame, mode: frame.place if frame.place in (HOME, MENU) else None,
                   executor=NS(feature_set=None, method=NS(hwnd_window=window)))
         order = importer.Order(self.store, lambda *said: (seen if seen is not None else []).append(said))

@@ -232,7 +232,7 @@ class GachaRun:
         if here == SECOND:
             here = self.act(lambda: self.click('menu', ui.MENU_FIRST), self.at(SECOND), self.at(MENU), '主菜单没有翻回第一页')
         if here == MENU:
-            entry = lambda frame: self.place(frame) == MENU and ui.entry(frame, task)
+            entry = lambda frame: task.in_menu(frame, 'detective') and ui.entry(frame, task)
             point = self.wait(entry, 5, '主菜单里没找到「破幕」')
             here = self.act(lambda: self.click('stage', point), entry, self.at(STAGE), '没有打开破幕页')
         if here == STAGE:

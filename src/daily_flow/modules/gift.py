@@ -11,7 +11,7 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import gift_ui as ui
 from src.daily_flow.modules.gift_plan import DAILY_LIMIT, ENABLED, alike, budget, purchase, settings
-from src.daily_flow.modules.reward_ui import HOME, MENU
+from src.daily_flow.modules.reward_ui import HOME
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.resolution import supported_size
 
@@ -100,7 +100,7 @@ class GiftRun:
     def open_companions(self):
         """从大世界、主菜单或同谋页本身走到同谋页。"""
         task = self.task
-        entry = lambda frame: self.place(frame) == MENU and ui.find(frame, task, ui.ENTRY_AREA, '同谋')
+        entry = lambda frame: task.in_menu(frame, 'detective') and ui.find(frame, task, ui.ENTRY_AREA, '同谋')
         place, missing = self.wait(self.place, 10, '没有回到大世界或主菜单，没去送礼'), '主菜单里没找到「同谋」'
         if place == COMPANIONS:
             return
@@ -112,7 +112,7 @@ class GiftRun:
         """回到大世界。从同谋页要退两次，中间经过主菜单。"""
         for _ in range(3):
             self.back()
-            if self.wait(lambda frame: place if (place := self.place(frame)) in (HOME, MENU) else None, 8) == HOME:
+            if self.wait(lambda frame: self.task.main_page(frame, 'detective'), 8) == HOME:
                 return
         raise RuntimeError('送礼后没有回到大世界')
 
