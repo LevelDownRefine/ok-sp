@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules.bounty_ui import menu_entry
-from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, WindowTemporarilyBlocked
 from src.gacha import PROBLEMS, GachaError, record_ui as ui
@@ -213,8 +212,8 @@ class GachaRun:
     # ---- 走到记录页，再回大世界 ----
     def place(self, frame):
         """现在在哪；其他画面为 None。"""
-        page = read_pc(frame, self.task, self.task.executor.feature_set, 'detective').page
-        if page in (HOME, MENU):
+        page = self.task.main_page(frame, 'detective')
+        if page:
             return page
         return (BOX if ui.box(frame, self.task) else STAGE if ui.stage(frame, self.task) else
                 SECOND if menu_entry(frame, self.task) else None)

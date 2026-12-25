@@ -11,7 +11,6 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import gift_ui as ui
 from src.daily_flow.modules.gift_plan import DAILY_LIMIT, ENABLED, alike, budget, purchase, settings
-from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.resolution import supported_size
@@ -93,8 +92,8 @@ class GiftRun:
 
     def place(self, frame):
         """现在在哪：大世界、主菜单或同谋页，其他画面为 None。"""
-        page = read_pc(frame, self.task, self.task.executor.feature_set, 'detective').page
-        if page in (HOME, MENU):
+        page = self.task.main_page(frame, 'detective')
+        if page:
             return page
         return COMPANIONS if ui.companion(frame, self.task) else None
 
