@@ -247,12 +247,10 @@ class BackgroundCombatInput(WindowBinding):
         self.check()
 
     def check(self):
-        self._check_task()
         self._check_binding()
-
-    def clickable(self):
-        self.check()
         return True
+
+    clickable = check
 
     def _key_controller(self, key):
         return self, key
@@ -260,7 +258,7 @@ class BackgroundCombatInput(WindowBinding):
     def activity_keys(self, keys, seconds, guard, release_when=None):
         """战斗 QTE 只使用 F，沿用已有的短按和蓄力检查。"""
         if keys != ('f',):
-            raise RuntimeError('后台战斗只支持 F 键 QTE')
+            raise RuntimeError('不支持的操作')
         LiveInput.activity_keys(self, keys, seconds, guard, release_when)
 
     def press(self, key):
