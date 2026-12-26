@@ -80,19 +80,19 @@ class SPInteraction(PostMessageInteraction):
                 raise RuntimeError('输入目标已切换')
         return super().post(message, wParam, lParam, hwnd=binding.target)
 
-    def send_key(self, key, down_time=0.02):
-        with self.dispatch():
+    def send_key(self, key, down_time=0.02, *, binding=None):
+        with self.dispatch(binding):
             return super().send_key(key, down_time)
 
-    def click(self, x=-1, y=-1, **kwargs):
-        with self.dispatch() as binding:
+    def click(self, x=-1, y=-1, *, binding=None, **kwargs):
+        with self.dispatch(binding) as binding:
             w, h = binding.size
             if not (0 <= x < w and 0 <= y < h):
                 raise ValueError('点击目标超出游戏客户区')
             return super().click(x, y, **kwargs)
 
-    def scroll(self, x, y, scroll_amount):
-        with self.dispatch():
+    def scroll(self, x, y, scroll_amount, *, binding=None):
+        with self.dispatch(binding):
             return super().scroll(x, y, scroll_amount)
 
     def on_run(self):
@@ -121,18 +121,24 @@ class SPInteraction(PostMessageInteraction):
                 self._activated_hwnds = ()
         return driver(capture, refresh=initial)
 
+    def _task_input(self, driver, lease=None):
+        native = self._new_input(driver)
+        native.interaction = self
+        native.check_task = input_check(self, lease)
+        return native
+
     def foreground_input(self):
         from src.estate_live import LiveInput
-        return self._new_input(LiveInput)
+        return self._task_input(LiveInput)
 
     def background_input(self, lease):
         from functools import partial
-        from src.estate_live import BackgroundCombatInput
-        return self._new_input(partial(BackgroundCombatInput, self, input_check(self, lease)))
+        from src.estate_live import LiveInput
+        return self._task_input(partial(LiveInput, background=True), lease)
 
     def estate_input(self):
         from src.estate_input import EstateInput
-        return self._new_input(EstateInput)
+        return self._task_input(EstateInput)
 
 
 def configure(config):

@@ -816,14 +816,12 @@ def _controller(native, guard, on_attempt=None):
     import win32gui
     _check_manual_skills(guard)
     def controller(button):
+        pair = native._key_controller(button)
         if button not in ('left', 'right', 'middle'):
             if _cursor_covered(native):
                 raise CursorCovered('鼠标所在位置被其他窗口遮挡')
-            pair = native._key_controller(button)
         else:
-            from pynput import mouse
             import time
-            pair = mouse.Controller(), native.get_mouse_button(button)
             for attempt in range(4):
                 pos = win32gui.GetCursorPos()
                 x, y = win32gui.ScreenToClient(native.target, pos)

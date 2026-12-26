@@ -247,31 +247,33 @@ class WindowBinding:
         raise hard_stop('检测到按键或鼠标持续按下，停止输入。')
 
 
-class BackgroundCombatInput(WindowBinding):
-    """战斗持键接口，复用桌面交互实例，不创建物理键鼠控制器。"""
-    is_background = True
+class LiveInput(PynputInteraction, WindowBinding):
+    acting = False
+    is_background = False
+    _no_steal_focus = False
 
-    def __init__(self, interaction, check, capture, *, refresh=False):
-        super().__init__(capture, refresh=refresh)
-        self.interaction = interaction
-        self.check_task = check
+    def __init__(self, capture, *, refresh=False, no_steal_focus=False, background=False):
+        WindowBinding.__init__(self, capture, refresh=refresh)
+        self.is_background = background
         self._lock = threading.RLock()
-        self.check()
-
-    def check(self):
-        self._check_binding()
-        return True
-
-    clickable = check
+        self._no_steal_focus = no_steal_focus
+        self._training_scrolled = False
+        self.pending = None
+        window = capture.hwnd_window
+        try:
+            if not background:
+                super().__init__(capture, window, keep_on_top=False)
+            self.point = None
+            self._click_tol = 0
+            if refresh and not background and not self._no_steal_focus:
+                self._wait_initial_foreground()
+            self.check()
+        except BaseException:
+            self.on_destroy()
+            raise
 
     def _key_controller(self, key):
         return self, key
-
-    def activity_keys(self, keys, seconds, guard, release_when=None):
-        """战斗 QTE 只使用 F，沿用已有的短按和蓄力检查。"""
-        if keys != ('f',):
-            raise RuntimeError('不支持的操作')
-        LiveInput.activity_keys(self, keys, seconds, guard, release_when)
 
     def press(self, key):
         with self._lock, self.interaction.dispatch(self):
@@ -288,28 +290,17 @@ class BackgroundCombatInput(WindowBinding):
             else:
                 self.interaction.send_key_up(key)
 
+    def send_key(self, key, down_time=.02):
+        self.check()
+        self.interaction.send_key(key, down_time, binding=self)
 
-class LiveInput(PynputInteraction, WindowBinding):
-    acting = False
-    is_background = False
-    _no_steal_focus = False
+    def click(self, *, name=None, down_time=.01):
+        self.clickable()
+        self.interaction.click(*self.point, name=name, down_time=down_time, binding=self)
 
-    def __init__(self, capture, *, refresh=False, no_steal_focus=False):
-        WindowBinding.__init__(self, capture, refresh=refresh)
-        self._no_steal_focus = no_steal_focus
-        self._training_scrolled = False
-        self.pending = None
-        window = capture.hwnd_window
-        try:
-            super().__init__(capture, window, keep_on_top=False)
-            self.point = None
-            self._click_tol = 0
-            if refresh and not self._no_steal_focus:
-                self._wait_initial_foreground()
-            self.check()
-        except BaseException:
-            self.on_destroy()
-            raise
+    def scroll(self, x, y, scroll_amount):
+        self.clickable()
+        self.interaction.scroll(x, y, scroll_amount, binding=self)
 
     def on_destroy(self):
         monitors = getattr(self.hwnd_window, 'visible_monitors', ())
@@ -363,6 +354,8 @@ class LiveInput(PynputInteraction, WindowBinding):
 
     def check(self):
         self._check_binding()
+        if self.is_background:
+            return
         if win32gui.GetForegroundWindow() != self.target:
             if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
                 raise hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。')
@@ -372,6 +365,8 @@ class LiveInput(PynputInteraction, WindowBinding):
 
     def clickable(self):
         self.check()
+        if self.is_background:
+            return True
         if self._any_input_held():
             raise hard_stop('检测到按键或鼠标按下，停止输入。')
         if self.point is not None:

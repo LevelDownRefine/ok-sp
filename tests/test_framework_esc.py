@@ -91,6 +91,27 @@ class FrameworkEscTest(unittest.TestCase):
             self.task.send_key('esc')
         self.post.assert_called_once()
 
+    def test_foreground_uses_same_window_messages(self):
+        import win32con as wm
+        with (patch('win32gui.GetForegroundWindow', return_value=123),
+              patch('win32gui.GetCursorPos', return_value=(50, 60)),
+              patch('win32gui.WindowFromPoint', return_value=123),
+              patch('win32gui.ClientToScreen', return_value=(50, 60)),
+              patch('win32gui.ScreenToClient', return_value=(50, 60)),
+              patch('win32gui.IsWindow', return_value=True), acquire_window_lease()):
+            self.capture.get_abs_cords.return_value = (50, 60)
+            native = self.host.foreground_input()
+            native.point = (50, 60)
+            native.click(name='menu')
+            native.scroll(50, 60, -1)
+            native.send_key('esc')
+            native.press('left')
+            native.release('left')
+        messages = (wm.WM_ACTIVATE, wm.WM_MOUSEMOVE, wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP,
+                    wm.WM_MOUSEWHEEL, wm.WM_KEYDOWN, wm.WM_KEYUP,
+                    wm.WM_ACTIVATE, wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP)
+        self.assertEqual([c.args[:2] for c in self.post.call_args_list], [(123, m) for m in messages])
+
     def test_background_combat_uses_window_messages_and_releases_after_stop(self):
         import win32con as wm
         from concurrent.futures import ThreadPoolExecutor

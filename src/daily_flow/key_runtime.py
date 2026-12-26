@@ -51,14 +51,16 @@ def input_check(interaction, lease):
     from src.daily_flow.actions import refused
 
     executor = og.executor
-    task = executor.current_task
+    task = getattr(executor, "current_task", None)
 
     def check():
-        lease.assert_valid()
+        if lease is not None:
+            lease.assert_valid()
         if (task is None or not executor.is_executor_thread() or executor.current_task is not task
                 or executor.interaction is not interaction):
             raise refused('任务或会话已切换，停止输入')
         check_key_runtime(task)
 
-    check()
+    if lease is not None:
+        check()
     return check

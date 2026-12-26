@@ -242,8 +242,8 @@ class FocusReclaimTests(unittest.TestCase):
         self.assertGreaterEqual(state['now'], 2.0)
 
     def test_background_mode_skips_reclaim_and_f10_stops_both_modes(self):
-        obj_bg = object.__new__(estate_live.BackgroundCombatInput)
-        obj_bg._check_binding = MagicMock()
+        obj_bg = self._make_stub()
+        obj_bg.is_background = True
         obj_bg.point = (500, 500)
         with patch.object(estate_live, '_reclaim_enabled', return_value=True), \
                 patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999), \
@@ -254,8 +254,9 @@ class FocusReclaimTests(unittest.TestCase):
             self.assertIsNone(INTERRUPTIONS.reclaim)
         focus.assert_not_called()
 
-        for driver in (estate_live.BackgroundCombatInput, estate_live.LiveInput):
-            obj = object.__new__(driver)
+        for mode in (True, False):
+            obj = object.__new__(estate_live.LiveInput)
+            obj.is_background = mode
             obj.target = 100
             obj.size = (1920, 1080)
             obj.identity = None
