@@ -1,5 +1,5 @@
 """持键生命周期与非阻塞停止检查，供各任务复用。"""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from time import monotonic, sleep
 
 
@@ -47,11 +47,3 @@ def input_check(interaction, lease):
 
     check()
     return check
-
-
-@contextmanager
-def input_guard(interaction):
-    from src.daily_flow.actions import acquire_window_lease
-
-    with acquire_window_lease() as lease:
-        yield input_check(interaction, lease)

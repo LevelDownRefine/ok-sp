@@ -1,5 +1,5 @@
 """将窗口元数据查询限制在程序路径，不查询命令行。"""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 import win32con
 import threading
@@ -8,7 +8,7 @@ import psutil
 import win32process
 import win32gui
 import pywintypes
-from src.daily_flow.key_runtime import input_check, input_guard
+from src.daily_flow.key_runtime import input_check
 from src.wgc_compat import install as install_wgc_compat
 
 install_wgc_compat()
@@ -49,21 +49,22 @@ class SPInteraction(PostMessageInteraction):
         super().on_destroy()
 
     @contextmanager
-    def _input(self):
+    def dispatch(self, binding=None):
+        """普通输入独占一次窗口，战斗沿用整场绑定，计时线程也能松键。"""
+        from src.daily_flow.actions import acquire_window_lease
         from src.estate_live import WindowBinding
-        with input_guard(self) as check:
-            binding = self._new_input(WindowBinding)
-            with self.dispatch(check, binding):
-                yield binding
 
-    @contextmanager
-    def dispatch(self, check, binding):
-        """战斗沿用整场租约，计时线程也能向原窗口松键。"""
-        self._operation.active = check, binding
-        try:
-            yield
-        finally:
-            del self._operation.active
+        with ExitStack() as stack:
+            if binding is None:
+                check = input_check(self, stack.enter_context(acquire_window_lease()))
+                binding = self._new_input(WindowBinding)
+            else:
+                check = binding.check_task
+            self._operation.active = check, binding
+            try:
+                yield binding
+            finally:
+                del self._operation.active
 
     def post(self, message, wParam, lParam, hwnd=None):
         active = getattr(self._operation, 'active', None)
@@ -80,18 +81,18 @@ class SPInteraction(PostMessageInteraction):
         return super().post(message, wParam, lParam, hwnd=binding.target)
 
     def send_key(self, key, down_time=0.02):
-        with self._input():
+        with self.dispatch():
             return super().send_key(key, down_time)
 
     def click(self, x=-1, y=-1, **kwargs):
-        with self._input() as binding:
+        with self.dispatch() as binding:
             w, h = binding.size
             if not (0 <= x < w and 0 <= y < h):
                 raise ValueError('点击目标超出游戏客户区')
             return super().click(x, y, **kwargs)
 
     def scroll(self, x, y, scroll_amount):
-        with self._input():
+        with self.dispatch():
             return super().scroll(x, y, scroll_amount)
 
     def on_run(self):

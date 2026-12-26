@@ -16,9 +16,9 @@ import threading
 import time
 
 from src.config import GAME_CLASS, GAME_EXE, child_selected
-from src.daily_flow.actions import default_lease_manager, refused
+from src.daily_flow.actions import acquire_window_lease, default_lease_manager, refused
 from src.daily_flow.camera_turn import check_run, check_view_turn, turn
-from src.daily_flow.key_runtime import input_guard
+from src.daily_flow.key_runtime import input_check
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
@@ -1078,7 +1078,8 @@ class ChildSessionAdapter:
         """子会话只通过 Agent 发送返回键。"""
         if key not in ('esc', 'ESC') or down_time != 0.02:
             raise ValueError('仅支持默认时长的 Esc')
-        with input_guard(self) as check:
+        with acquire_window_lease() as lease:
+            check = input_check(self, lease)
             driver = self.foreground_input()
             try:
                 driver.send_reward_esc(check)

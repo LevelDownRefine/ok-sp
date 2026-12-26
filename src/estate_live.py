@@ -242,7 +242,7 @@ class BackgroundCombatInput(WindowBinding):
     def __init__(self, interaction, check, capture, *, refresh=False):
         super().__init__(capture, refresh=refresh)
         self.interaction = interaction
-        self._check_task = check
+        self.check_task = check
         self._lock = threading.RLock()
         self.check()
 
@@ -262,7 +262,7 @@ class BackgroundCombatInput(WindowBinding):
         LiveInput.activity_keys(self, keys, seconds, guard, release_when)
 
     def press(self, key):
-        with self._lock, self.interaction.dispatch(self._check_task, self):
+        with self._lock, self.interaction.dispatch(self):
             self.interaction.try_activate(force=True)
             if key in ('left', 'right', 'middle'):
                 self.interaction.mouse_down(self.size[0] // 2, self.size[1] // 2, key=key)
@@ -270,7 +270,7 @@ class BackgroundCombatInput(WindowBinding):
                 self.interaction.send_key_down(key, activate=False)
 
     def release(self, key):
-        with self._lock, self.interaction.dispatch(self._check_task, self):
+        with self._lock, self.interaction.dispatch(self):
             if key in ('left', 'right', 'middle'):
                 self.interaction.mouse_up(key=key)
             else:
