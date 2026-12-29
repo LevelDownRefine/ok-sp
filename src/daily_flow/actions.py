@@ -1,4 +1,5 @@
 """输入与动作核验入口。窗口租约仍可从本模块导入。"""
+from contextlib import contextmanager
 import logging
 from typing import Any, Callable, Protocol, Sequence
 
@@ -8,6 +9,23 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.window_lease import (LeaseBusy, WindowLease, WindowLeaseManager,
                                          acquire_window_lease, default_lease_manager)
 from src.daily_flow import click_policy
+
+
+@contextmanager
+def task_input(task):
+    """为当前操作取得输入驱动，结束时释放驱动并取消窗口监听。窗口租约由调用方管理。"""
+    native = task.executor.interaction.foreground_input()
+    try:
+        yield native
+    finally:
+        destroy = getattr(native, 'on_destroy', None)
+        try:
+            if callable(destroy):
+                destroy()
+        finally:
+            monitors = native.hwnd_window.visible_monitors
+            if native in monitors:
+                monitors.remove(native)
 
 
 def refused(message: str, error: type = RuntimeError) -> Exception:
