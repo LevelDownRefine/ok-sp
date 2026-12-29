@@ -922,19 +922,10 @@ class HotelFlowTests(unittest.TestCase):
     def test_second_buff_group_not_blocked_when_first_group_has_unknown_catalog_card(self):
         raw_one = ('未知新卡甲', '未知新卡乙', '未知新卡丙')
         raw_two = ('地窖新酒', '锋利的兵刃', '须臾繁华')
-        raw_seq = iter([raw_one, raw_one, raw_one, raw_two, raw_two])
         scenes = [scene('start', (5, 12), 'I')] + [
             scene(k) for k in ('l', 'lc', 'lc', 'unknown', 'l', 'lc', 'l2', 'lc2', 'l2', 'lc2', 'paid')
         ]
-        orig_group = hotel.hotel_cards.group_names
-
-        def fake_group(frame, task, kind):
-            names = orig_group(frame, task, kind)
-            return None if names == ('甲', '乙', '丙') else names
-
-        with patch.object(hotel.hotel_cards, 'group_names', side_effect=fake_group), \
-                patch.object(hotel.hotel_cards, 'card_names', side_effect=lambda *_a: next(raw_seq, raw_two)):
-            _, act = self.simulate(scenes)
+        _, act = self.simulate(scenes, card_names=lambda f, t, k: raw_two if f[0].endswith('2') else raw_one)
         self.assertEqual(act, ['f'] + ['2', 'f'] * 2)
 
     def test_reward_line_alone_does_not_mark_elite_room_won_without_combat(self):
@@ -2644,7 +2635,7 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertEqual('w' in actions, should_walk)
 
     def test_second_buff_group_with_unknown_catalog_cards_proceeds_immediately(self):
-        """第二组增益含词库未收录新卡时，signature_for 兜底 _raw_card_names 立即确认，不等 GROUP_WAIT。"""
+        """第二组增益含词库未收录新卡时，用原始标题区分新组，不等 GROUP_WAIT。"""
         first = ('地窖新酒', '锋利的兵刃', '须臾繁华')
         second = ('星辉微光', '霜刃契约', '极光之镜')
         scenes = [scene('start', (5, 12), 'I')] + [
