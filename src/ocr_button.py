@@ -26,7 +26,7 @@ def read_screen():
         if frame is None:  # 不能把空画面交给 ocr，它会自己去取没遮过的
             return alert_error('没有收到画面，请检查绑定、窗口状态和截图方式。')
         view = blur_diagnostic_frame(frame, og)
-        if view is frame:  # 遮挡设置缺失、出错或区域无效时，框架原样交回同一张画面
+        if view is None:
             return alert_error('没能遮住左下角的 UID，这次没有认字。')
         result = og.executor.get_all_tasks()[0].ocr(frame=view, log=True, screenshot=True)
         alert_info(diagnostics._tr(f'OCR success (Logged): {result}'))
