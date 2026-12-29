@@ -1,7 +1,6 @@
 from ok import BaseTask, og
 from ok.ui.qt.kit import icon
-from ok.util.blur import apply_blur_areas, get_blur_algorithm
-from src.vision import recognized_text
+from src.vision import blur_diagnostic_frame, recognized_text
 
 
 class ScreenReadTask(BaseTask):
@@ -24,8 +23,7 @@ class ScreenReadTask(BaseTask):
             return
         # 诊断预览和整屏 OCR 都可能展示/复制 UID：先对副本应用框架原生模糊。
         # 不修改原始识别帧，其他任务的识别不受影响。
-        view = apply_blur_areas(frame, og.config.get('blur_area'),
-                                get_blur_algorithm(getattr(og, 'global_config', None)))
+        view = blur_diagnostic_frame(frame, og)
         threshold = self.config['最低置信度（%）'] / 100
         texts = recognized_text(self.ocr(frame=view, threshold=threshold,
                                          log=False, screenshot=False))
