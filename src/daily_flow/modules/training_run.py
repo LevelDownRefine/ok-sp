@@ -23,7 +23,7 @@ from src.daily_flow.modules.training_reward_walk import RewardSpots, walk_reward
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
 from src.daily_flow.modules.training_reward_vision import (
-    GLOW_SHAPES, glow_marker, key_inside, mark_shape, observe_reward_marker, prompt_key, take_label)
+    GLOW_SHAPES, glow_marker, hud_key, mark_shape, observe_reward_marker, prompt_key, take_label)
 from src.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
@@ -106,6 +106,16 @@ def _require_foreground_training(native):
         raise RuntimeError('后台输入模式不支持自动历练，未发送输入')
 
 
+def _plain_key(frame, features):
+    key = features.get_feature_by_name(frame, 'sp_auto_training_reward_f')
+    return key is not None and prompt_key(frame, key.mat)
+
+
+def _soft_take_label(frame, features):
+    label = features.get_feature_by_name(frame, 'sp_auto_training_take')
+    return take_label(frame, label.mat) if label is not None else None
+
+
 def _walk_reward_ui(frame, features):
     """冲刺途中只看领奖提示或单倍/双倍面板的模板特征，不做 OCR、不读精力、不决定领取。
 
@@ -117,12 +127,8 @@ def _walk_reward_ui(frame, features):
                                                    (x/1920, y/1080, r/1920, b/1080)),
                           threshold)
 
-    def plain_key():
-        return (features.feature_exists('sp_auto_training_reward_f')
-                and prompt_key(frame, features.feature_dict['sp_auto_training_reward_f'].mat))
-
     # 与 recognize 的 reward_prompt 分支同源，优先用便宜的键帽内芯判断；模板命中也算。
-    plain = plain_key()
+    plain = _plain_key(frame, features)
     if plain:
         key = True
     else:
@@ -130,8 +136,8 @@ def _walk_reward_ui(frame, features):
                    or mark('reward_f', 896, 504, 986, 628, .85))
     if key:
         take = mark('take', 1021, 505, 1223, 630, .84)
-        if (not take and plain and features.feature_exists('sp_auto_training_take')):
-            take = take_label(frame, features.feature_dict['sp_auto_training_take'].mat)
+        if not take and plain:
+            take = _soft_take_label(frame, features)
         if take:
             return 'reward_prompt'
     # 领奖面板的 payout 标题区域独立于大世界；命中即先停，具体单/双倍由停稳后的完整识别决定。
@@ -153,9 +159,7 @@ def _walk_world_hud(frame, features):
                           threshold)
 
     corner = hit('hud_alt', 1780, 77, 1895, 135, .81) or hit('hud_esc', 1780, 77, 1895, 135, .81)
-    on_foot = hit('hud_h', 310, 25, 365, 88, .84)
-    if not on_foot and features.feature_exists('sp_auto_hud_h'):
-        on_foot = key_inside(frame, features.feature_dict['sp_auto_hud_h'].mat)
+    on_foot = hit('hud_h', 310, 25, 365, 88, .84) or hud_key(frame, features)
     return bool(corner and on_foot)
 
 
@@ -663,8 +667,9 @@ def _double_badge_visible(frame, task, features=None) -> bool:
     if cv2.countNonZero(orange) < 150:
         return False
     fs = features or getattr(getattr(task, 'executor', None), 'feature_set', None)
-    if fs is not None and fs.feature_exists('sp_auto_training_double'):
-        tmpl = fs.feature_dict['sp_auto_training_double'].mat
+    feature = fs.get_feature_by_name(frame, 'sp_auto_training_double') if fs is not None else None
+    if feature is not None:
+        tmpl = feature.mat
         if tmpl is not None and tmpl.shape[0] >= 28 and tmpl.shape[1] >= 48:
             # 模板底部 y>=28 混入了实战锻炼某道具的金角；只裁纯橙色「双倍」角标区在整行居中搜索。
             badge = tmpl[7:28, 5:48, :3]
@@ -2545,7 +2550,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
                 # 选中时蓝色底板会变亮，用同一门槛复核灰度字形。
                 return unique_hit(frame, features, spec, threshold, gray=True)
             if not point and reward and name == 'training_take' and plain_key():
-                return take_label(frame, features.feature_dict['sp_auto_training_take'].mat)
+                return _soft_take_label(frame, features)
             return point
 
         def edge_hit(name,x,y,r,b,threshold):
@@ -2553,22 +2558,23 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
                               threshold, gray=True)
 
         def glow():
-            names = ['sp_auto_'+k for k in GLOW_SHAPES]
-            if not all(features.feature_exists(k) for k in names):  # 同时触发模板加载
-                return None
-            return glow_marker(frame, [features.feature_dict[k].mat for k in names])
+            templates = []
+            for name in GLOW_SHAPES:
+                feature = features.get_feature_by_name(frame, 'sp_auto_'+name)
+                if feature is None:
+                    return None
+                templates.append(feature.mat)
+            return glow_marker(frame, templates)
 
         def shape(box):
-            return (features.feature_exists('sp_auto_training_mark')
-                    and mark_shape(frame, features.feature_dict['sp_auto_training_mark'].mat, box))
+            mark = features.get_feature_by_name(frame, 'sp_auto_training_mark')
+            return mark is not None and mark_shape(frame, mark.mat, box)
 
         def bright_key():
-            return (features.feature_exists('sp_auto_hud_h')
-                    and key_inside(frame, features.feature_dict['sp_auto_hud_h'].mat))
+            return hud_key(frame, features)
 
         def plain_key():
-            return (features.feature_exists('sp_auto_training_reward_f')
-                    and prompt_key(frame, features.feature_dict['sp_auto_training_reward_f'].mat))
+            return _plain_key(frame, features)
 
         evidence = {} if reward else None
         if not reward:

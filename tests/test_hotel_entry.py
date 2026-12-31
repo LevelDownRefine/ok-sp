@@ -544,7 +544,8 @@ class HotelEntryTests(unittest.TestCase):
     def test_world_with_only_the_inside_of_tab_visible(self):
         from tests.test_training_reward_glow import template
         key = template('hud_tab')
-        features = SimpleNamespace(feature_dict={'sp_auto_hud_tab': SimpleNamespace(mat=key)})
+        keys = {'sp_auto_hud_tab': SimpleNamespace(mat=key)}
+        features = SimpleNamespace(get_feature_by_name=lambda frame, name: keys.get(name))
         self.task.executor = SimpleNamespace(feature_set=features)
         def read():
             return entry.entry_action(self.frame, self.task,
@@ -574,11 +575,11 @@ class HotelEntryTests(unittest.TestCase):
         import cv2
         mark = cv2.imread('assets/templates/sp_auto_settings_close_1920x1080_1815_30.png')
         self.assertFalse(entry.page_open(self.frame, self.task))
-        loaded = {}
-        def exists(name):  # 和框架一样，用到才加载
-            loaded[name] = SimpleNamespace(mat=mark)
-            return True
-        self.task.executor = SimpleNamespace(feature_set=SimpleNamespace(feature_dict=loaded, feature_exists=exists))
+        def lookup(frame, name):
+            self.assertEqual(frame.shape, self.frame.shape)
+            self.assertEqual(name, 'sp_auto_settings_close')
+            return SimpleNamespace(mat=mark)
+        self.task.executor = SimpleNamespace(feature_set=SimpleNamespace(get_feature_by_name=lookup))
         rng = np.random.default_rng(3)
         self.frame[:] = rng.integers(0, 90, self.frame.shape, np.uint8)
         self.assertFalse(entry.page_open(self.frame, self.task))

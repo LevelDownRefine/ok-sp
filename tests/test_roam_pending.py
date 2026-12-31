@@ -218,8 +218,10 @@ class Executor:
         self.game, self._last_frame_time = game, 0
         self.interaction = SimpleNamespace(foreground_input=lambda: native)
         self.method = SimpleNamespace(hwnd_window=native.hwnd_window)
-        self.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True, feature_dict={
-            f'sp_auto_{name}': SimpleNamespace(mat=np.full((40, 120, 3), 200, np.uint8)) for name in ('roam', 'todo_training')})
+        titles = {f'sp_auto_{name}': SimpleNamespace(mat=np.full((40, 120, 3), 200, np.uint8))
+                  for name in ('roam', 'todo_training')}
+        self.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True,
+                                           get_feature_by_name=lambda frame, name: titles.get(name))
         self.ocr_lib = lambda name: SimpleNamespace(ocr=game.number)
         self.exit_event, self.check_enabled = SimpleNamespace(is_set=lambda: False), lambda: None
 

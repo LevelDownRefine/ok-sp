@@ -4,7 +4,6 @@
 用 OK FeatureSet 替身按给定分数和阈值返回，分数取维护者离线测得的量级（size≈.819、
 d3≈.81、p4≈.93）。时钟、窗口与截图均为替身，FrameGate 与 run_activity 为真实实现。
 """
-from collections import defaultdict
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -60,7 +59,7 @@ class Features:
     def __init__(self, scene_of):
         self.scene_of = scene_of
         mat = np.tile((np.arange(8, dtype=np.uint8)*30)[None, :, None], (8, 1, 3))
-        self.feature_dict = defaultdict(lambda: NS(mat=mat))
+        self.mark = NS(mat=mat)
         self.log = []
 
     def check_size(self, frame):
@@ -70,7 +69,7 @@ class Features:
         return True
 
     def get_feature_by_name(self, frame, name):
-        return self.feature_dict.get(name)
+        return self.mark if self.feature_exists(name) else None
 
     def find_feature(self, frame, name, threshold=0, x=0, y=0, to_x=1, to_y=1, limit=2, **kw):
         box = (round(x*1920), round(y*1080), round(to_x*1920), round(to_y*1080))

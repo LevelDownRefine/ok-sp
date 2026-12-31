@@ -185,7 +185,10 @@ class LeaveReader:
             return None
         for name, area in self.HEADERS.items():
             if point := hit(name, *area):
-                mark = task.executor.feature_set.feature_dict['sp_auto_' + name].mat
+                feature = task.executor.feature_set.get_feature_by_name(frame, 'sp_auto_' + name)
+                if feature is None:
+                    return Snapshot()
+                mark = feature.mat
                 (h, w), (x, y) = mark.shape[:2], point
                 shown = frame[max(0, y-h//2):y+h//2, max(0, x-w//2):x+w//2, :3]
                 covered = shown.mean() < mark.mean() * .85 or dialog_buttons(frame)

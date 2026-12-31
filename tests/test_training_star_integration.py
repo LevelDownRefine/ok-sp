@@ -953,9 +953,8 @@ class WalkRewardUiTests(unittest.TestCase):
         names = ("sp_auto_training_reward_f", "sp_auto_training_take",
                  "sp_auto_training_interact", "sp_auto_training_reward_f",
                  "sp_auto_training_payout")
-        self.features = SimpleNamespace(
-            feature_exists=lambda name: name in names,
-            feature_dict={name: SimpleNamespace(mat=name) for name in names})
+        marks = {name: SimpleNamespace(mat=name) for name in names}
+        self.features = SimpleNamespace(get_feature_by_name=lambda frame, name: marks.get(name))
         self.frame = object()
 
     def test_plain_key_with_take_text_fallback_returns_prompt(self):
