@@ -140,11 +140,12 @@ class GachaRun(PageRun):
         # 上次只补全了较新的几页，翻到它们时还得往下找暂存的旧组。
         pieces = fragments(old) if old else ()
         earliest = min((piece['pulls'][0]['time'] for piece in pieces if piece['pulls']), default=None)
-        for again in range(TRIES):
+        for _ in range(TRIES):
             reading, number, total = Reading(pool.id, saved), 1, 0
             try:
-                if again:
-                    self.reset(name, why != BLANK)
+                if before is not None:
+                    _, previous_reason = before
+                    self.reset(name, previous_reason != BLANK)
                 page = self.first(name)
                 while True:
                     total = page.total
