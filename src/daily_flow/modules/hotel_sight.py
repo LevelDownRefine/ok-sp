@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from src.daily_flow.reconnect import monotonic
+from src.daily_flow.scene_motion import is_still, scene_tiles
 from src.daily_flow.modules.hotel_door import counter
 from src.daily_flow.modules.hotel_gate import Gates
 from src.daily_flow.modules.hotel_walk import GATE, Door, Look
@@ -380,12 +381,7 @@ class DoorEyes:
     # ---- 画面动没动 ----
     def _still(self, frame, now):
         """与 0.12 秒以前的画面比，人物以外几乎没变。隔得太近时走动也变得很少，所以不直接比上一张。"""
-        gray = cv2.cvtColor(frame[160:800, 480:1680, :3], cv2.COLOR_BGR2GRAY)
-        gray = cv2.resize(gray, (150, 80), interpolation=cv2.INTER_AREA).astype('float32')
-        tiles = gray.reshape(8, 10, 15, 10).transpose(0, 2, 1, 3).reshape(120, 100)
+        tiles = scene_tiles(frame)
         before = next((old for t, old in reversed(self.past) if now-t >= .12), None)
         self.past.append((now, tiles))
-        if before is None:
-            return False
-        rich = np.minimum(before.std(axis=1), tiles.std(axis=1)) >= 4
-        return bool(rich.sum() >= 30 and np.median(abs(tiles-before).mean(axis=1)[rich]) <= 2.5)
+        return is_still(before, tiles, threshold=2.5)

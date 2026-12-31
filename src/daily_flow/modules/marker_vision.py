@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 
 from src.daily_flow.ocr import read_region_words
+from src.daily_flow.scene_motion import is_still, scene_tiles
 
 QUEST, BOUNTY, PATROL = 'quest', 'bounty', 'patrol'
 
@@ -323,11 +324,6 @@ class Stillness:
         self.last = None
 
     def __call__(self, frame):
-        gray = cv2.cvtColor(frame[160:800, 480:1680, :3], cv2.COLOR_BGR2GRAY)
-        gray = cv2.resize(gray, (150, 80), interpolation=cv2.INTER_AREA).astype('float32')
-        tiles = gray.reshape(8, 10, 15, 10).transpose(0, 2, 1, 3).reshape(120, 100)
+        tiles = scene_tiles(frame)
         before, self.last = self.last, tiles
-        if before is None:
-            return False
-        rich = np.minimum(before.std(axis=1), tiles.std(axis=1)) >= 4
-        return bool(rich.sum() >= 30 and np.median(abs(tiles-before).mean(axis=1)[rich]) <= 3)
+        return is_still(before, tiles, threshold=3)
