@@ -212,13 +212,7 @@ def choose(cards, st, need):
         return actions[0]
 
     # 3. 带记忆化的多回合蒙特卡洛推演（支持中途淘汰弱候选加速）。
-    @lru_cache(None)
-    def make_state(last, pairs, fives):
-        ks = [dict(k) for k in s['knowers']]
-        for k in ks:
-            if k['name'] in ('双射之冠', '饱和集'):
-                k['red'] = k.get('red', 0) + (8 * pairs if k['name'] == '双射之冠' else 4 * fives)
-        return dict(s, knowers=ks, last_play=last)
+    make_state = mc.growth_states(s)
 
     @lru_cache(16384)
     def score_combo(combo, last, d, pairs, fives):

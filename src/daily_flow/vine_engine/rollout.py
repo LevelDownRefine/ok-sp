@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
 """Shared deterministic multi-play search, independent of simulator and GUI."""
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from functools import lru_cache
 from itertools import combinations
 import random
@@ -134,7 +135,8 @@ def kicker_moves(cards, st, choices, base):
     return result
 
 
-def scorer(st):
+def growth_states(st: dict) -> Callable[[bool, int, int], dict]:
+    """为本次推演创建局面查询函数，按末手标志、双射之冠和饱和集的成长次数缓存。"""
     @lru_cache(None)
     def state(last, pairs, fives):
         ks = [dict(k) for k in st['knowers']]
@@ -142,6 +144,12 @@ def scorer(st):
             if k['name'] in ('双射之冠','饱和集'):
                 k['red'] = k.get('red',0)+(8*pairs if k['name']=='双射之冠' else 4*fives)
         return dict(st, knowers=ks, last_play=last)
+
+    return state
+
+
+def scorer(st):
+    state = growth_states(st)
 
     @lru_cache(16384)
     def score(combo, last, disc, pairs, fives):
