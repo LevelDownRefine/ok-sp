@@ -24,7 +24,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 
-TEMPLATE_MANIFEST = '389925faedd7a2e95c6d204bb2ea5a126b47d3ac53438b69412b8a3ac648bd9d'
+TEMPLATE_MANIFEST = '3e1559b25f65b1825189032c589bfdd7504927f5f73fe067cd273c82e3af33eb'
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = 'ok-sp'
@@ -126,10 +126,9 @@ def approved_templates(manifest):
         digest, name = row.split('  ')
         if not re.fullmatch(r'[0-9a-f]{64}', digest):
             raise ValueError('非法模板摘要')
-        match = re.fullmatch(r'(sp_auto_[a-zA-Z0-9_]+)_1920x1080_\d+_\d+\.png', name)
-        if not match:
+        if not re.fullmatch(r'(?:sp_auto_[a-zA-Z0-9_]+_1920x1080_\d+_\d+|sheets/[a-zA-Z0-9_]+)\.png', name):
             raise ValueError('非法模板名')
-        key = match[1].casefold()
+        key = name.rsplit('_1920x1080_', 1)[0].casefold()
         if key in keys:
             raise ValueError('模板识别名重复')
         keys.add(key)
@@ -892,7 +891,7 @@ def preflight(root, version, channel=None):
     def templates():
         approved = approved_templates((root/'assets/templates.sha256').read_bytes())
         folder = root/'assets/templates'
-        present = {p.name for p in folder.iterdir() if p.is_file()} if folder.is_dir() else set()
+        present = {p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file()}
         errors = []
         if present != set(approved):
             errors.append(f'模板目录与清单不符；缺 {_few(set(approved) - present) or "无"}；'
