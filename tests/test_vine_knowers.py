@@ -83,6 +83,15 @@ class KnowerTests(unittest.TestCase):
                     r = advise.evaluate(cards.split(), st)
                     self.assertEqual((r['传闻'], r['可信度'], r['分数']), (blue, red, blue*red))
 
+    def test_rollout_growth_is_independent_for_each_branch(self):
+        knowers = [dict(name='双射之冠', red=8), dict(name='饱和集', red=4)]
+        state = rollout.growth_states(dict(knowers=knowers))
+        first, last = state(False, 1, 0), state(True, 0, 2)
+        self.assertEqual((first['last_play'], last['last_play']), (False, True))
+        self.assertEqual([k['red'] for k in first['knowers']], [16, 4])
+        self.assertEqual([k['red'] for k in last['knowers']], [8, 12])
+        self.assertEqual([k['red'] for k in knowers], [8, 4])
+
     def test_all_nine_levels_include_upgrades_to_other_hands(self):
         st = dict(levels={'散证': [20, 3]}, knowers=held('公信之冠'))
         self.assertEqual(advise.evaluate(['AS'], st)['可信度'], 23)
