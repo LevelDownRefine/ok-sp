@@ -19,7 +19,7 @@ from src.daily_flow.modules.hotel_walk import GATE, Door, Look
 from src.daily_flow.key_vision import F_TEMPLATE as KEY, f_prompt
 
 ASSETS = Path(__file__).resolve().parents[3]/'assets/templates'
-MARKS = 'sp_auto_hotel_marks_1920x1080_0_0.png'        # 每行一种标记，字高 48，名字中心在 (132, 140)
+MARKS = 'sheets/hotel_marks.png'                       # 每行一种标记，字高 48，名字中心在 (132, 140)
 PROMPT = 'sp_auto_hotel_prompt_1920x1080_78_294.png'   # 「选择一扇门进入下一房间」，字和描边以外为 0
 WORDS = (0, 45), (61, 104), (103, 147), (181, 228)     # 其中「选择」「扇门」「进入」「房间」各占哪几列
 ROW, FULL = 164, 48

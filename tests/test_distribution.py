@@ -105,7 +105,7 @@ class DistributionTests(TestCase):
         folder = ROOT/'assets/templates'
         manifest = (ROOT/'assets/templates.sha256').read_bytes()
         approved = approved_templates(manifest)
-        self.assertEqual({p.name for p in folder.iterdir() if p.is_file()}, set(approved))
+        self.assertEqual({p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file()}, set(approved))
         for filename, digest in approved.items():
             self.assertEqual(hashlib.sha256((folder/filename).read_bytes()).hexdigest(), digest)
         keys = {name.rsplit('_1920x1080_', 1)[0] for name in approved}
@@ -135,7 +135,7 @@ class DistributionTests(TestCase):
                 with patch('tools.verify_release.TEMPLATE_MANIFEST', digest(manifest)):
                     verify_templates(bundle, '')
 
-        a, b = 'sp_auto_a_1920x1080_1_1.png', 'sp_auto_b_1920x1080_2_2.png'
+        a, b = 'sp_auto_a_1920x1080_1_1.png', 'sheets/b.png'
         files = {a: a.encode(), b: b.encode()}
         check([a], {a: a.encode()})
         check([a, b], files)
@@ -144,6 +144,7 @@ class DistributionTests(TestCase):
             check([a, alias], {a: a.encode(), alias: alias.encode()})
         for names, supplied in [
             ([], {}), ([a, a], {a: a.encode()}),
+            (['sheets/../b.png'], {'sheets/../b.png': b'sheets/../b.png'}),
             ([a, b], {a: a.encode()}), ([a], files), ([a, b], {**files, b: b'changed'}),
         ]:
             with self.subTest(names=names, files=list(supplied)), self.assertRaises(ValueError):
