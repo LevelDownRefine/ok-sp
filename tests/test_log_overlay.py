@@ -222,22 +222,24 @@ class AlertTests(unittest.TestCase):
         self.assertTrue(self.look())
         self.assertEqual((self.widget.rect_now, self.widget.notice), (normal, ()))
 
-    def test_minimized_overlay_repaints_without_taking_focus(self):
+    def test_restored_overlay_repaints_without_taking_focus(self):
         lo.alert(self.LINES)
         self.assertTrue(self.look())
         gui, con = sys.modules['win32gui'], sys.modules['win32con']
         self.widget.winId = lambda: self.OURS
-        self.widget.update = Mock()
-        gui.IsIconic = lambda hwnd: hwnd == self.OURS
         gui.GetWindowRect = lambda hwnd: self.widget.rect_now
-        gui.ShowWindow, gui.SetWindowPos = Mock(), Mock()
         con.SW_SHOWNOACTIVATE = 4
-        self.assertTrue(self.look())
-        gui.ShowWindow.assert_called_once_with(self.OURS, con.SW_SHOWNOACTIVATE)
         x, y, right, bottom = self.widget.rect_now
-        gui.SetWindowPos.assert_called_once_with(self.OURS, con.HWND_TOPMOST, x, y, right-x, bottom-y,
-                                                con.SWP_NOACTIVATE | con.SWP_NOOWNERZORDER)
-        self.widget.update.assert_called_once()
+        for name, query in (('IsIconic', lambda hwnd: hwnd == self.OURS),
+                            ('IsWindowVisible', lambda hwnd: hwnd != self.OURS)):
+            with self.subTest(query=name), patch.object(gui, name, query):
+                self.widget.update = Mock()
+                gui.ShowWindow, gui.SetWindowPos = Mock(), Mock()
+                self.assertTrue(self.look())
+                gui.ShowWindow.assert_called_once_with(self.OURS, con.SW_SHOWNOACTIVATE)
+                gui.SetWindowPos.assert_called_once_with(self.OURS, con.HWND_TOPMOST, x, y, right-x, bottom-y,
+                                                        con.SWP_NOACTIVATE | con.SWP_NOOWNERZORDER)
+                self.widget.update.assert_called_once()
 
     def test_our_own_window_may_cover_the_game_but_other_programs_hide_it(self):
         lo.alert(self.LINES)
