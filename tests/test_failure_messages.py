@@ -137,7 +137,8 @@ class CoffeeRunTests(unittest.TestCase):
         task = self.module.CoffeeTask()
         task.player, task.templates = Player, ()
         native = Native()
-        executor = NS(method=NS(hwnd_window=window), feature_set=NS(check_size=lambda f: True), _last_frame_time=0,
+        features = NS(check_size=lambda frame: True, get_feature_by_name=lambda frame, name: None)
+        executor = NS(method=NS(hwnd_window=window), feature_set=features, _last_frame_time=0,
                       check_enabled=lambda **k: None, exit_event=Event(), interaction=NS(foreground_input=lambda: native))
         task.executor = executor
 
