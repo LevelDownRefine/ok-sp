@@ -36,7 +36,7 @@ WEEKLY_TOGGLE = '自动重案回顾'
 
 
 def check_camera_input(daily, modules, more, config):
-    if not background_clicks(daily.executor.interaction):
+    if not background_clicks(getattr(getattr(daily, 'executor', None), 'interaction', None)):
         return
     for module in modules:
         if module.module_id in (DailyTraining.module_id, weekly_review_runner.WeeklyReviewModule.module_id):
