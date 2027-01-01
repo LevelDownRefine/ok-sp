@@ -123,9 +123,7 @@ def _walk_reward_ui(frame, features):
     sample(True) 仍要按原流程识别页面、读数并核验奖励，不能拿这里的粗判去提交。
     """
     def mark(name, x, y, r, b, threshold=.90):
-        return unique_hit(frame, features, Feature('sp_auto_training_'+name,
-                                                   (x/1920, y/1080, r/1920, b/1080)),
-                          threshold)
+        return unique_hit(frame, features, Feature.auto('training_' + name, x, y, r, b), threshold)
 
     # 与 recognize 的 reward_prompt 分支同源，优先用便宜的键帽内芯判断；模板命中也算。
     plain = _plain_key(frame, features)
@@ -154,9 +152,7 @@ def _walk_world_hud(frame, features):
     ``should_release`` 提前松键，再由现有的有限新帧完整识别去确认。
     """
     def hit(name, x, y, r, b, threshold):
-        return unique_hit(frame, features, Feature('sp_auto_'+name,
-                                                   (x/1920, y/1080, r/1920, b/1080)),
-                          threshold)
+        return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold)
 
     corner = hit('hud_alt', 1780, 77, 1895, 135, .81) or hit('hud_esc', 1780, 77, 1895, 135, .81)
     on_foot = hit('hud_h', 310, 25, 365, 88, .84) or hud_key(frame, features)
@@ -2544,7 +2540,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
         frame = capture()
 
         def hit(name,x,y,r,b,threshold=.90):
-            spec = Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080))
+            spec = Feature.auto(name, x, y, r, b)
             point = unique_hit(frame, features, spec, threshold)
             if not point and name == 'training_prep_entry':
                 # 选中时蓝色底板会变亮，用同一门槛复核灰度字形。
@@ -2554,8 +2550,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
             return point
 
         def edge_hit(name,x,y,r,b,threshold):
-            return unique_hit(frame,features,Feature('sp_auto_'+name, (x/1920,y/1080,r/1920,b/1080)),
-                              threshold, gray=True)
+            return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold, gray=True)
 
         def glow():
             templates = []

@@ -540,8 +540,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
 
     def nav_matcher(frame):
         def hit(name, x, y, r, b, threshold=.90):
-            return unique_hit(frame, features, Feature('sp_auto_'+name,
-                               (x/1920, y/1080, r/1920, b/1080)), threshold)
+            return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold)
         return hit
 
     def matcher(frame):

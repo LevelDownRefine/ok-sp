@@ -256,7 +256,7 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
 
         def hit(key,x,y,r,b,threshold):
             nonlocal screen
-            spec = Feature('sp_auto_'+key,(x/1920,y/1080,r/1920,b/1080))
+            spec = Feature.auto(key, x, y, r, b)
             point = unique_hit(screen, features, spec, threshold)
             if not point and not recognize and key in ('settings_empty', 'settings_empty_lower'):
                 # 900p 放大后空圈会错半个像素，和键帽一样放大对齐，仍要认到空圈。
