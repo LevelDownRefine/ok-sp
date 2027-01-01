@@ -110,7 +110,7 @@ def first_gift(frame, task, find):
         return leave
 
 
-def _order(frame, find, *, features=None, report=None):
+def _order(frame, find, *, task=None, report=None):
     # 在首行整条搜索各图标。杯型、配料和雪顶都可以省略；
     # 图标位置只用于排除重叠和检查漏认，不决定它是什么。
     groups = (_BEANS, _CUPS, _LIQUIDS, ('ice',), _SYRUPS, ('cream',))
@@ -143,7 +143,7 @@ def _order(frame, find, *, features=None, report=None):
         if x == 204 or any(abs(at - x) < 46 for at in positions):
             key, detail = None, '图标没有落在格子正中'
         else:
-            key, detail = recover_addin(frame, features, x)
+            key, detail = recover_addin(frame, task, x)
         if key == 'water':
             # 热水与牛奶同组。补认时保持与常规识别相同的顺序。
             if any(k in _LIQUIDS for k in items) or any(
@@ -397,13 +397,12 @@ class Player:
             def report(detail):
                 self._tell(task, '咖啡订单复核', detail)
 
-            features = getattr(getattr(task, 'executor', None), 'feature_set', None)
-            order = self.order or _order(frame, find, features=features, report=report)
+            order = self.order or _order(frame, find, task=task, report=report)
             # 确认是瓶子但口味待定时，仅允许选择明确的豆和杯，不缓存、不翻页。
             if not order or ('?' in order and (not beans or not any(k in _CUPS for k in order))):
                 why = self.order_note
                 if why == '未匹配咖啡豆' and frame[244:306, 173:235, :3].std() > 15:
-                    why = '第1格 · ' + recover_addin(frame, features, 204)[1]
+                    why = '第1格 · ' + recover_addin(frame, task, 204)[1]
                 return self._unread(task, why)
             self.heated = False
             self.foam_armed = True
