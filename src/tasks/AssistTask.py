@@ -49,7 +49,7 @@ class Assist(TriggerTask):
         return bool(window and window.hwnd) and win32gui.GetForegroundWindow() == window.hwnd
 
     def wants_background(self):
-        return background_clicks(self)
+        return background_clicks(self.executor.interaction)
 
     def can_run_window(self):
         if not self.wants_background():

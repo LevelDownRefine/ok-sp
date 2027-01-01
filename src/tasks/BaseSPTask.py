@@ -5,8 +5,8 @@ from src.daily_flow import mode_prompt
 from src.daily_flow.modules.reward_ui import HOME, MENU
 
 
-def background_clicks(task):
-    interaction = getattr(getattr(task, 'executor', None), 'interaction', None)
+def background_clicks(interaction) -> bool:
+    """当前交互对象是否启用全局后台点击，不含任务自己的后台开关。"""
     return getattr(interaction, 'post_enabled', lambda: False)() is True
 
 

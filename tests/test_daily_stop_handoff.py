@@ -73,6 +73,7 @@ class DailyStopHandoffTests(unittest.TestCase):
         from src.tasks import DailyUnifiedTask as entry
         step = Step('mail', ['popup_home'])
         task = self.task
+        task.executor = SimpleNamespace(interaction=None)
         task.config = {'咖啡工坊': True, '保存执行报告': False}
         task.clear_results = Mock()
         task.build_modules = Mock(return_value=[step])

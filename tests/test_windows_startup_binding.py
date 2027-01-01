@@ -135,6 +135,19 @@ class GameDeviceStartTest(unittest.TestCase):
         executor.interaction.capture.hwnd_window.bring_to_front.assert_not_called()
         executor.interaction.foreground_input.assert_not_called()
 
+    def test_global_background_login_takes_priority_over_following_task(self):
+        from src.tasks.LauncherTask import LauncherTask
+        following = Mock(enabled=True)
+        executor = Mock(lock=threading.Lock(), paused=False, onetime_task_queue=[following])
+        task = LauncherTask(executor, SimpleNamespace(start_controller=self.ctrl))
+        task._enabled = True
+        executor.interaction.post_enabled.return_value = True
+        with patch('src.tasks.LauncherTask.enter_game') as login:
+            task.run()
+        login.assert_called_once_with(executor.interaction, task, already_running=True, background=True)
+        following.wants_background.assert_not_called()
+        executor.interaction.capture.hwnd_window.bring_to_front.assert_not_called()
+
     def test_login_task_uses_connection_result_and_blocks_daily_on_failure(self):
         from src.tasks.LauncherTask import LauncherTask
         executor, daily = Mock(), Mock()

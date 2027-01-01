@@ -49,7 +49,7 @@ class CombatTask(stop_outcome.StopReport, BaseSPTask):
         return task_settings.rename(raw, config, combat.RENAMED)
 
     def check_exit_policy(self):
-        if self.needs_camera and background_clicks(self):
+        if self.needs_camera and background_clicks(self.executor.interaction):
             stop_for_camera(self, self.name)
         if (getattr(self, 'exit_after_task', False)
                 or getattr(self.executor, 'exit_after_task', False)
