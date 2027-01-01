@@ -51,9 +51,7 @@ class CombatTask(stop_outcome.StopReport, BaseSPTask):
     def check_exit_policy(self):
         if self.needs_camera and background_clicks(self):
             stop_for_camera(self, self.name)
-        if (getattr(self, 'exit_after_task', False)
-                or getattr(self.executor, 'exit_after_task', False)
-                or self.config.get('Exit After Task')):
+        if self.exit_after_task_enabled():
             self.log_warning('战斗任务不允许完成后退出游戏，请先关闭该设置。', screenshot=False)
             raise TaskDisabledException()
 

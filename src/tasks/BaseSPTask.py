@@ -40,3 +40,9 @@ class BaseSPTask(BaseTask):
     def in_menu(self, frame=None, mode='roam'):
         """判断当前帧是否在主菜单第一页。"""
         return self.main_page(frame, mode) == MENU
+
+    def exit_after_task_enabled(self) -> bool:
+        """检查任务、执行器或任务配置中是否启用了「完成后退出」。"""
+        return bool(getattr(self, 'exit_after_task', False)
+                    or getattr(self.executor, 'exit_after_task', False)
+                    or getattr(self, 'config', {}).get('Exit After Task'))

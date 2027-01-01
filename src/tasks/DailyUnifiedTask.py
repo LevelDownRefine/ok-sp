@@ -328,8 +328,7 @@ class DailyUnifiedTask(BaseSPTask):
     def check_exit_policy(self):
         if self.executor.exit_event.is_set():
             raise FinishedException()
-        if (getattr(self, 'exit_after_task', False) or getattr(self.executor, 'exit_after_task', False)
-                or getattr(self, 'config', {}).get('Exit After Task')):
+        if self.exit_after_task_enabled():
             self.log_warning('一键日常不允许完成后退出游戏，请先关闭该设置。', screenshot=False)
             raise TaskDisabledException()
         gateway = getattr(self, '_training_gateway', None)
